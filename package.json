@@ -1,0 +1,19 @@
+{
+  "name": "claude-board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local kanban over every Claude Code session on this machine, with attachable terminals and an inbox for decisions",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js",
+    "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.23.1"
+  }
+}

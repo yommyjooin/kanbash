@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ko">
+	<head>
+		<meta charset="utf-8" />
+		<title>Claude Board</title>
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="/vendor/xterm.css" />
+		<link rel="stylesheet" href="/style.css" />
+	</head>
+	<body>
+		<header class="topbar">
+			<div class="brand">Claude Board</div>
+			<div class="counts" id="counts"></div>
+			<input id="filter" class="input" placeholder="이름·폴더·브랜치 검색" />
+			<label class="toggle"><input type="checkbox" id="showArchived" /> 보관함 포함</label>
+			<span class="muted small" id="updated"></span>
+			<div class="spacer"></div>
+			<button class="btn" id="btnComms">통신 현황</button>
+			<button class="btn" id="btnInbox">알림함 <span class="badge" id="inboxCount">0</span></button>
+			<button class="btn primary" id="btnNew">+ 새 태스크</button>
+		</header>
+		<div class="error-bar" id="errorBar" hidden></div>
+		<main class="board" id="board"></main>
+
+		<!-- Card drawer -->
+		<aside class="drawer" id="drawer" hidden>
+			<div class="drawer-head">
+				<div class="drawer-title">
+					<div class="title" id="dTitle"></div>
+					<div class="muted small" id="dSub"></div>
+				</div>
+				<div class="drawer-actions" id="dActions"></div>
+				<button class="btn icon" id="dClose" title="닫기 (Esc)">✕</button>
+			</div>
+			<nav class="tabs" id="dTabs">
+				<button data-tab="terminal" class="active">터미널</button>
+				<button data-tab="overview">개요</button>
+				<button data-tab="spec">해야 할 일 · 완료 조건</button>
+				<button data-tab="agents">에이전트 · 통신</button>
+				<button data-tab="timeline">타임라인</button>
+			</nav>
+			<section class="tab-body" id="tab-terminal">
+				<div class="term-bar" id="termBar"></div>
+				<div class="term-wrap"><div id="term"></div><div class="term-overlay" id="termOverlay" hidden></div></div>
+			</section>
+			<section class="tab-body scroll" id="tab-overview" hidden></section>
+			<section class="tab-body scroll" id="tab-spec" hidden></section>
+			<section class="tab-body scroll" id="tab-agents" hidden></section>
+			<section class="tab-body scroll" id="tab-timeline" hidden></section>
+		</aside>
+
+		<!-- Inbox -->
+		<aside class="panel" id="inbox" hidden>
+			<div class="panel-head">
+				<div class="title">내 확인이 필요한 일</div>
+				<button class="btn small" id="btnNotify">브라우저 알림 켜기</button>
+				<button class="btn icon" data-close="inbox">✕</button>
+			</div>
+			<div class="panel-body" id="inboxList"></div>
+		</aside>
+
+		<!-- Comms -->
+		<aside class="panel wide" id="comms" hidden>
+			<div class="panel-head">
+				<div class="title">에이전트 통신 현황</div>
+				<button class="btn icon" data-close="comms">✕</button>
+			</div>
+			<div class="panel-body" id="commsBody"></div>
+		</aside>
+
+		<!-- New task -->
+		<div class="modal-backdrop" id="newModal" hidden>
+			<form class="modal" id="newForm">
+				<div class="modal-head">
+					<div class="title">새 태스크</div>
+					<button type="button" class="btn icon" data-close="newModal">✕</button>
+				</div>
+				<div class="grid2">
+					<label>제목 <input class="input h10" name="title" required maxlength="80" placeholder="BJM-123 slug" /></label>
+					<label
+						>폴더 <input class="input h10" name="cwd" required list="cwdList" placeholder="~/Development/benjamin-fe" />
+						<datalist id="cwdList"></datalist>
+					</label>
+				</div>
+				<label>목표 <textarea name="goal" rows="3" placeholder="이 세션이 끝내야 하는 일"></textarea></label>
+				<div class="grid2">
+					<label>해야 할 일 (한 줄에 하나) <textarea name="dos" rows="4"></textarea></label>
+					<label>하지 말아야 할 일 <textarea name="donts" rows="4"></textarea></label>
+					<label>완료 조건 <textarea name="done" rows="4"></textarea></label>
+					<label>확인 방법 <textarea name="verify" rows="4"></textarea></label>
+				</div>
+				<div class="grid2">
+					<label
+						>권한 모드
+						<select class="input h10" name="permissionMode">
+							<option value="">기본 설정</option>
+							<option value="auto">auto</option>
+							<option value="acceptEdits">acceptEdits</option>
+							<option value="plan">plan</option>
+							<option value="default">default</option>
+						</select>
+					</label>
+					<label
+						>모델
+						<select class="input h10" name="model">
+							<option value="">기본 설정</option>
+							<option value="opus">opus</option>
+							<option value="sonnet">sonnet</option>
+							<option value="haiku">haiku</option>
+						</select>
+					</label>
+				</div>
+				<div class="form-error" id="newError"></div>
+				<div class="modal-foot">
+					<button type="submit" class="btn h10" value="backlog">대기열에 추가</button>
+					<button type="submit" class="btn primary h10" value="start">추가하고 바로 시작</button>
+				</div>
+			</form>
+		</div>
+
+		<script src="/vendor/xterm.js"></script>
+		<script src="/vendor/addon-fit.js"></script>
+		<script src="/app.js"></script>
+	</body>
+</html>
