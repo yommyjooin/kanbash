@@ -12,6 +12,7 @@
 			<div class="brand">Claude Board</div>
 			<div class="counts" id="counts"></div>
 			<input id="filter" class="input" placeholder="이름·폴더·브랜치 검색" />
+			<label class="toggle" title="같은 저장소의 세션(워크트리 포함)을 한 묶음으로 보여 줍니다"><input type="checkbox" id="groupRepo" /> 저장소별 묶기</label>
 			<label class="toggle" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> 보관함 포함</label>
 			<span class="muted small" id="updated"></span>
 			<div class="spacer"></div>
@@ -88,6 +89,7 @@
 		<aside class="panel wide" id="comms" hidden>
 			<div class="panel-head">
 				<div class="title">에이전트 통신 현황</div>
+				<button class="btn primary small" data-converse="">+ 세션 간 대화 시작</button>
 				<button class="btn icon" data-close="comms">✕</button>
 			</div>
 			<div class="panel-body" id="commsBody"></div>
@@ -122,6 +124,34 @@
 				</table>
 			</div>
 		</aside>
+
+		<!-- Session-to-session message -->
+		<div class="modal-backdrop" id="converseModal" hidden>
+			<form class="modal narrow" id="converseForm">
+				<div class="modal-head">
+					<div class="title">다른 세션에 말 걸기</div>
+					<button type="button" class="btn icon" data-close="converseModal">✕</button>
+				</div>
+				<p class="muted small lead-text">
+					보드가 <b>보내는 세션</b>에게 지시를 넣으면, 그 세션이 <span class="mono">ListAgents</span>로 상대를 찾아
+					<span class="mono">SendMessage</span>로 보냅니다. 받는 세션에는 "다른 세션이 보낸 메시지"로 도착해, 사용자 지시와 구분됩니다.
+				</p>
+				<div class="converse-pair">
+					<label>보내는 세션 <select class="input h10" name="from" id="cvFrom"></select></label>
+					<button type="button" class="btn icon swap" id="cvSwap" title="방향 바꾸기">⇄</button>
+					<label>받는 세션 <select class="input h10" name="to" id="cvTo"></select></label>
+				</div>
+				<div class="notice" id="cvNote" hidden></div>
+				<label>보낼 내용 <textarea name="message" rows="5" required placeholder="예: 0008 마이그레이션을 dev에 적용했는지, 적용했다면 revision 번호를 알려 주세요."></textarea></label>
+				<label class="toggle"><input type="checkbox" name="reportBack" checked /> 답이 오면 보내는 세션이 나에게 요약해 주기</label>
+				<details class="preview"><summary>보내는 세션에 들어갈 지시 미리보기</summary><pre id="cvPreview"></pre></details>
+				<div class="form-error" id="cvError"></div>
+				<div class="modal-foot">
+					<button type="button" class="btn h10" data-close="converseModal">취소</button>
+					<button type="submit" class="btn primary h10" id="cvSubmit">보내기</button>
+				</div>
+			</form>
+		</div>
 
 		<!-- New task -->
 		<div class="modal-backdrop" id="newModal" hidden>

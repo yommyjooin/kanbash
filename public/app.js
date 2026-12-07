@@ -30,6 +30,8 @@ let board = { cards: [], edges: [], inbox: [] };
 let detailKey = null;
 let detailJob = null;
 let activeTab = 'overview';
+let subFilter = 'all';
+let highlightTool = null;
 let seenInbox = null;
 let notifyOn = store.get('cb_notify', false);
 let repos = [];
@@ -111,14 +113,56 @@ function renderBoard() {
 		const list = cards
 			.filter((c) => c.column === col.id)
 			.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
 		return `<div class="column ${col.id}">
 			<div class="column-head">${esc(col.label)} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
-			<div class="column-body">${list.map((c) => cardHtml(c, openKeys.has(c.key))).join('') || '<div class="empty">없음</div>'}</div>
+			<div class="column-body">${body || '<div class="empty">없음</div>'}</div>
 		</div>`;
 	}).join('');
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
 	$('#counts').innerHTML = `<span class="chip working">진행 ${cards.filter((c) => c.column === 'working').length}</span>
 		<span class="chip needs">확인 필요 ${cards.filter((c) => c.column === 'needs').length}</span>`;
+}
+
+// Worktree sessions count under their original repository.
+function groupedHtml(list, openKeys) {
+	const groups = new Map();
+	for (const c of list) {
+		const k = c.repoName || short(c.cwd);
+		if (!groups.has(k)) groups.set(k, []);
+		groups.get(k).push(c);
+	}
+	return [...groups]
+		.map(
+			([name, cards]) => `<div class="repo-group"><div class="repo-head" title="${esc(short(cards[0].repo || cards[0].cwd))}">${esc(name)} · ${cards.length}</div>
+			${cards.map((c) => cardHtml(c, openKeys.has(c.key))).join('')}</div>`,
+		)
+		.join('');
+}
+
+function since(iso) {
+	if (!iso) return '';
+	const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+	return m < 1 ? '방금 시작' : m < 60 ? `${m}분째` : `${Math.floor(m / 60)}시간 ${m % 60}분째`;
+}
+const SUB_LABEL = { running: '실행 중', done: '완료', failed: '실패', stopped: '중지됨', stale: '응답 없음' };
+
+function subsHtml(c) {
+	const s = c.subagents;
+	if (!s || !s.total) return '';
+	const rows = s.active
+		.map(
+			(a) => `<div class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ' · 워크트리' : ''} — 클릭하면 상세">
+			<span class="dot ${a.status}"></span><span class="type">${esc(a.type)}</span><span class="desc">${a.worktree ? '⑂ ' : ''}${esc(a.description)}</span>
+			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(SUB_LABEL[a.status])}</span></div>`,
+		)
+		.join('');
+	const parts = [];
+	if (s.running) parts.push(`<span class="run">실행 ${s.running}</span>`);
+	if (s.failed) parts.push(`<span class="fail">실패 ${s.failed}</span>`);
+	if (s.stopped) parts.push(`<span>중지 ${s.stopped}</span>`);
+	parts.push(`<span>완료 ${s.done}</span>`);
+	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="서브에이전트 전체 보기" style="grid-template-columns:auto 1fr"><span>🤖 서브에이전트 ${s.total}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
 }
 
 function stateChip(c) {
@@ -133,23 +177,29 @@ function cardHtml(c, inPane) {
 	const kind = c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
 	const comm = [];
-	if (c.subagents.total) comm.push(`🤖 ${c.subagents.running ? c.subagents.running + '/' : ''}${c.subagents.total}`);
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(`⇄ 세션 ${c.messages.session}`);
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" title="클릭: 터미널 열기 · 끌어서 패널에 놓기: 원하는 쪽에 분할">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="상세 · 스펙 · 통신">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}<span class="chip">${kind}</span>${c.live === false && c.kind !== 'board' ? '<span>종료됨</span>' : ''}
+		<div class="card-meta">${stateChip(c)}<span class="chip">${kind}</span>${c.worktree ? `<span class="chip wt" title="워크트리 ${esc(short(c.worktree.path))} · 원래 저장소 ${esc(short(c.repo))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? '<span>종료됨</span>' : ''}
 			<span title="${esc(c.cwd)}">${esc(short(c.cwd).split('/').slice(-2).join('/'))}</span>${c.branch && c.branch !== 'HEAD' ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="태스크 ${c.progress.done}/${c.progress.total}"><div style="width:${pct}%"></div></div><div class="card-meta">태스크 ${c.progress.done}/${c.progress.total}</div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
-		<div class="card-meta">${comm.map((x) => `<span>${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
+		${subsHtml(c)}
+		<div class="card-meta">${comm.map((x) => `<span title="${x.startsWith('↔') ? '세션 안 에이전트 메시지' : '다른 세션과 주고받은 메시지'}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
 	</div>`;
 }
 
 $('#board').addEventListener('click', (e) => {
+	const sub = e.target.closest('[data-sub]');
+	if (sub) {
+		highlightTool = sub.dataset.tool || null;
+		subFilter = 'all';
+		return openDetails(sub.dataset.sub, 'agents');
+	}
 	const info = e.target.closest('[data-info]');
 	if (info) return openDetails(info.dataset.info);
 	const card = e.target.closest('.card');
@@ -164,6 +214,11 @@ $('#board').addEventListener('dragstart', (e) => {
 });
 $('#filter').addEventListener('input', renderBoard);
 $('#showArchived').addEventListener('change', renderBoard);
+$('#groupRepo').checked = store.get('cb_group', false);
+$('#groupRepo').addEventListener('change', () => {
+	store.set('cb_group', $('#groupRepo').checked);
+	renderBoard();
+});
 
 // =====================================================================================
 // Details drawer (covers the board only)
@@ -191,6 +246,7 @@ function renderDrawerHead(c) {
 		.filter(Boolean)
 		.join(' · ');
 	const acts = [`<button class="btn primary" data-act="terminal">터미널 열기</button>`];
+	if (c.kind !== 'board') acts.push(`<button class="btn" data-act="converse" title="이 세션이 다른 세션에 메시지를 보내게 합니다">다른 세션에 말 걸기</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">세션 중지</button>`);
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">삭제</button>`);
 	acts.push(
@@ -205,6 +261,7 @@ $('#dActions').addEventListener('click', async (e) => {
 	if (!act || !c) return;
 	try {
 		if (act === 'terminal') return openCardPane(c.key);
+		if (act === 'converse') return openConverse(c.key);
 		if (act === 'stop') {
 			if (!confirm(`"${c.name}" 세션을 중지할까요? 진행 중인 작업이 멈춥니다.`)) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
@@ -422,22 +479,39 @@ async function renderDetail(c, tab) {
 		return;
 	}
 	const peers = d.messageList.filter((m) => m.scope === 'session');
+	const subs = d.subagentList;
+	const counts = Object.fromEntries(['running', 'failed', 'stopped', 'stale', 'done'].map((k) => [k, subs.filter((a) => a.status === k).length]));
+	const shown = subs.filter((a) => subFilter === 'all' || a.status === subFilter || (subFilter === 'stopped' && a.status === 'stale'));
+	const chip = (k, label, n) => `<span class="chip ${subFilter === k ? 'on' : ''}" data-filter="${k}">${label} ${n}</span>`;
+	const dur = (a) => {
+		const end = a.endedAt || (a.status === 'running' ? new Date().toISOString() : a.lastActivity);
+		if (!a.startedAt || !end) return '';
+		const m = Math.round((Date.parse(end) - Date.parse(a.startedAt)) / 60000);
+		return m < 1 ? '1분 미만' : `${m}분`;
+	};
 	el.innerHTML = `
+		<div class="sec"><h3>서브에이전트</h3>
+		<div class="filter-chips">${chip('all', '전체', subs.length)}${chip('running', '실행 중', counts.running)}${chip('failed', '실패', counts.failed)}${chip('stopped', '중지·응답 없음', counts.stopped + counts.stale)}${chip('done', '완료', counts.done)}</div>
+		${
+			shown.length
+				? `<table class="list"><tr><th></th><th>타입</th><th>설명</th><th>모델</th><th>위치</th><th>시작</th><th>걸린 시간</th></tr>${shown
+						.map(
+							(a) => `<tr class="sub-main ${a.toolUseId === highlightTool ? 'highlight' : ''}" data-tool="${esc(a.toolUseId)}" title="클릭하면 마지막 응답을 펼칩니다">
+								<td><span class="dot ${a.status}" title="${esc(SUB_LABEL[a.status])}"></span></td><td>${esc(a.type)}${a.background ? ' <span class="muted small">bg</span>' : ''}</td>
+								<td>${esc(a.description)}${a.status === 'failed' || a.status === 'stopped' || a.status === 'stale' ? ` <span class="chip ${a.status === 'failed' ? 'failed' : ''}">${esc(SUB_LABEL[a.status])}</span>` : ''}</td>
+								<td>${esc(a.model || '')}</td>
+								<td>${a.worktree ? `<span class="chip wt" title="${esc(short(a.cwd))}">⑂ 워크트리</span>` : a.cwd && a.cwd !== c.cwd ? `<span class="mono small" title="세션과 다른 폴더에서 실행">${esc(short(a.cwd))}</span>` : '<span class="muted">세션 폴더</span>'}${a.branch && a.branch !== c.branch ? ` <span class="mono small">${esc(a.branch)}</span>` : ''}</td>
+								<td class="mono">${esc(ago(a.startedAt || a.lastActivity))}</td><td class="mono">${esc(dur(a))}</td></tr>
+							<tr class="sub-more" data-more="${esc(a.toolUseId)}" ${a.toolUseId === highlightTool ? '' : 'hidden'}><td></td><td colspan="6">${a.summary ? `<div class="muted small">${esc(a.summary)}</div>` : ''}${a.error ? `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none;background:var(--failed-bg);color:var(--failed)">실패 이유: ${esc(a.error)}</div>` : ''}${a.lastText || !a.error ? `<pre class="pre">${esc(a.lastText || '마지막 응답 기록이 없습니다.')}</pre>` : ''}</td></tr>`,
+						)
+						.join('')}</table>`
+				: '<div class="muted">해당하는 서브에이전트가 없습니다.</div>'
+		}</div>
 		<div class="sec"><h3>세션 간 통신 (${peers.length})</h3>${
 			peers.length
 				? `<table class="list"><tr><th>방향</th><th>상대 세션</th><th>요약</th><th>시각</th></tr>${peers.map(msgRow).join('')}</table>`
 				: '<div class="muted">이 세션은 다른 세션과 메시지를 주고받지 않았습니다.</div>'
-		}</div>
-		<div class="sec"><h3>서브에이전트 (${d.subagentList.length})</h3>${
-			d.subagentList.length
-				? `<table class="list"><tr><th>타입</th><th>설명</th><th>모델</th><th>상태</th><th>시각</th></tr>${d.subagentList
-						.map(
-							(a) =>
-								`<tr><td>${esc(a.type)}</td><td>${esc(a.description)}</td><td>${esc(a.model || '')}</td><td>${a.finished ? '<span class="chip done">완료</span>' : '<span class="chip working">실행 중</span>'}</td><td class="mono">${esc(ago(a.at))}</td></tr>`,
-						)
-						.join('')}</table>`
-				: '<div class="muted">서브에이전트가 없습니다.</div>'
-		}</div>
+		}<div style="margin-top:8px"><button class="btn small" data-converse="${esc(c.key)}">다른 세션에 말 걸기</button></div></div>
 		<div class="sec"><h3>세션 내 에이전트 메시지 (${d.messageList.length - peers.length})</h3>${
 			d.messageList.length - peers.length
 				? `<table class="list"><tr><th>방향</th><th>상대</th><th>요약</th><th>시각</th></tr>${d.messageList
@@ -446,9 +520,24 @@ async function renderDetail(c, tab) {
 						.join('')}</table>`
 				: '<div class="muted">없음</div>'
 		}</div>`;
+	el.onclick = (e) => {
+		const f = e.target.closest('[data-filter]');
+		if (f) {
+			subFilter = f.dataset.filter;
+			return renderDetail(c, 'agents');
+		}
+		const row = e.target.closest('tr.sub-main');
+		if (row) {
+			const more = el.querySelector(`tr[data-more="${CSS.escape(row.dataset.tool)}"]`);
+			if (more) more.hidden = !more.hidden;
+		}
+	};
+	const hl = el.querySelector('tr.highlight');
+	if (hl) hl.scrollIntoView({ block: 'center' });
+	highlightTool = null;
 }
 function msgRow(m) {
-	return `<tr><td>${m.dir === 'out' ? '보냄 →' : '← 받음'}</td><td class="mono">${esc(m.peer)}</td><td>${esc(m.summary)}</td><td class="mono">${esc(ago(m.at))}</td></tr>`;
+	return `<tr><td>${m.dir === 'out' ? '보냄 →' : '← 받음'}</td><td class="mono">${esc(m.peer)}</td><td title="${esc(m.text || '')}">${esc(m.text || m.summary)}</td><td class="mono">${esc(ago(m.at))}</td></tr>`;
 }
 
 // =====================================================================================
@@ -496,6 +585,7 @@ function createPane(spec) {
 			<span class="pane-chip"></span><span class="pane-title" title="상세 보기"></span><span class="spacer"></span>
 			<button class="pane-btn" data-pa="right" title="오른쪽으로 분할 (⌘\\)">⫿</button>
 			<button class="pane-btn" data-pa="down" title="아래로 분할 (⌘⇧\\)">⊟</button>
+			<button class="pane-btn" data-pa="converse" title="이 세션이 다른 세션에 말 걸게 하기">💬</button>
 			<button class="pane-btn" data-pa="reconnect" title="다시 연결">↻</button>
 			<button class="pane-btn" data-pa="max" title="최대화 / 복원 (⌘⇧Enter)">⤢</button>
 			<button class="pane-btn" data-pa="close" title="닫기 (세션은 계속 실행)">✕</button>
@@ -510,6 +600,7 @@ function createPane(spec) {
 		else if (a === 'close') closePane(id);
 		else if (a === 'max') toggleMax(id);
 		else if (a === 'reconnect') connectPane(p, false, true);
+		else if (a === 'converse') openConverse(p.key);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
@@ -1032,7 +1123,7 @@ document.addEventListener(
 			return toggleMax(focusedId);
 		}
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -1095,34 +1186,47 @@ $('#btnNotify').addEventListener('click', async () => {
 	renderInbox();
 });
 
+// Messages between sessions, grouped into one thread per pair of sessions.
 function renderComms() {
 	const cards = board.cards.filter((c) => c.kind !== 'board' && (c.subagents.total || c.messages.subagent || c.messages.session));
-	const edges = board.edges || [];
+	const threads = new Map();
+	for (const e of board.edges || []) {
+		const k = [e.from, e.to].sort().join('|');
+		if (!threads.has(k)) threads.set(k, { a: e.from, aName: e.fromName, b: e.to, bName: e.toName, msgs: [] });
+		threads.get(k).msgs.push(e);
+	}
+	const list = [...threads.values()]
+		.map((t) => ({ ...t, msgs: t.msgs.sort((x, y) => String(x.at).localeCompare(String(y.at))) }))
+		.sort((x, y) => String(y.msgs.at(-1).at).localeCompare(String(x.msgs.at(-1).at)));
+	const link = (key, name) => (cardByKey(key) ? `<a href="#" data-goto="${esc(key)}" data-tab="agents">${esc(name)}</a>` : esc(name));
 	$('#commsBody').innerHTML = `
-		<div class="sec"><h3>세션 ↔ 세션 (${edges.length})</h3>${
-			edges.length
-				? `<table class="list"><tr><th>보낸 세션</th><th></th><th>받은 세션</th><th>요약</th><th>시각</th></tr>${edges
-						.slice()
-						.sort((a, b) => String(b.at).localeCompare(String(a.at)))
-						.map(
-							(e) =>
-								`<tr><td><a href="#" data-goto="${esc(e.from)}">${esc(e.fromName)}</a></td><td>→</td><td><a href="#" data-goto="${esc(e.to)}">${esc(e.toName)}</a></td><td>${esc(e.summary)}</td><td class="mono">${esc(ago(e.at))}</td></tr>`,
-						)
-						.join('')}</table>`
-				: '<div class="muted">지금 보이는 세션들 사이에 오간 메시지가 없습니다. 세션이 SendMessage로 다른 세션 이름을 부르거나 다른 세션의 메시지를 받으면 여기에 나타납니다.</div>'
+		<div class="sec"><h3>세션 ↔ 세션 대화 (${list.length})</h3>${
+			list.length
+				? list
+						.map((t) => {
+							const last = t.msgs.at(-1);
+							const waiting = t.msgs.every((m) => m.from === t.msgs[0].from);
+							return `<div class="convo"><div class="convo-head">${link(t.a, t.aName)} <span class="muted">⇄</span> ${link(t.b, t.bName)}
+								<span class="spacer"></span>${waiting ? '<span class="chip working">답 기다리는 중</span>' : '<span class="chip done">답 받음</span>'}<span class="muted small">${esc(ago(last.at))}</span></div>
+								${t.msgs.map((m) => `<div class="convo-msg" title="${esc(m.text)}"><span class="who">${m.from === t.a ? '→' : '←'}</span><span><b>${esc(m.fromName)}</b>: ${esc(m.text)}</span><span class="muted small">${esc(ago(m.at))}</span></div>`).join('')}</div>`;
+						})
+						.join('')
+				: `<div class="muted">아직 세션끼리 주고받은 메시지가 없습니다. 위의 "+ 세션 간 대화 시작"으로 한 세션이 다른 세션에 묻게 할 수 있습니다.</div>`
 		}</div>
-		<div class="sec"><h3>세션 안의 에이전트 ↔ 에이전트</h3>${
+		<div class="sec"><h3>세션 안의 에이전트</h3>${
 			cards.length
-				? `<table class="list"><tr><th>세션</th><th>상태</th><th>서브에이전트 (실행 중/전체)</th><th>세션 내 메시지</th><th>세션 간 메시지</th></tr>${cards
-						.sort((a, b) => b.subagents.running - a.subagents.running || String(b.updatedAt).localeCompare(String(a.updatedAt)))
+				? `<table class="list"><tr><th>세션</th><th>상태</th><th>서브에이전트</th><th>세션 내 메시지</th><th>세션 간 메시지</th></tr>${cards
+						.sort((a, b) => b.subagents.running - a.subagents.running || b.subagents.failed - a.subagents.failed || String(b.updatedAt).localeCompare(String(a.updatedAt)))
 						.map(
 							(c) =>
-								`<tr><td><a href="#" data-goto="${esc(c.key)}" data-tab="agents">${esc(c.title || c.name)}</a></td><td>${stateChip(c)}</td><td>${c.subagents.running}/${c.subagents.total}</td><td>${c.messages.subagent}</td><td>${c.messages.session}</td></tr>`,
+								`<tr><td><a href="#" data-goto="${esc(c.key)}" data-tab="agents">${esc(c.title || c.name)}</a></td><td>${stateChip(c)}</td>
+								<td><span class="sub-sum">${c.subagents.running ? `<span class="run">실행 ${c.subagents.running}</span>` : ''}${c.subagents.failed ? `<span class="fail">실패 ${c.subagents.failed}</span>` : ''}<span>전체 ${c.subagents.total}</span></span></td><td>${c.messages.subagent}</td><td>${c.messages.session}</td></tr>`,
 						)
 						.join('')}</table>`
 				: '<div class="muted">없음</div>'
 		}</div>`;
 }
+// The same message is seen twice when both ends are on the board (sender's SendMessage + receiver's inbox).
 $('#btnComms').addEventListener('click', () => {
 	togglePanelSide('comms');
 	if (!$('#comms').hidden) renderComms();
@@ -1134,6 +1238,110 @@ $('#commsBody').addEventListener('click', (e) => {
 	if (!cardByKey(a.dataset.goto)) return;
 	$('#comms').hidden = true;
 	openDetails(a.dataset.goto, a.dataset.tab || 'overview');
+});
+
+// =====================================================================================
+// Session ↔ session: the board asks the sender to use ListAgents + SendMessage
+// =====================================================================================
+function converseCandidates() {
+	return board.cards
+		.filter((c) => c.kind !== 'board' && c.live && !c.archived)
+		.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+function senderRoute(c) {
+	if (!c) return null;
+	const pane = [...panes.values()].find((p) => p.key === c.key && p.ws && p.ws.readyState === 1);
+	if (pane) return { kind: 'pane', pane };
+	if (c.jobId) return { kind: 'board' };
+	return { kind: 'copy' };
+}
+function openConverse(fromKey) {
+	const list = converseCandidates();
+	if (list.length < 2) return toast('말을 주고받으려면 실행 중인 세션이 두 개 이상 있어야 합니다.');
+	const opt = (c) => `<option value="${esc(c.key)}">${esc(c.title || c.name)} · ${esc(short(c.cwd).split('/').pop())}${c.kind === 'interactive' ? ' (다른 창)' : ''}</option>`;
+	$('#cvFrom').innerHTML = list.map(opt).join('');
+	$('#cvTo').innerHTML = list.map(opt).join('');
+	const from = list.find((c) => c.key === fromKey) || list[0];
+	$('#cvFrom').value = from.key;
+	$('#cvTo').value = (list.find((c) => c.key !== from.key) || list[0]).key;
+	$('#converseForm').message.value = '';
+	$('#cvError').textContent = '';
+	$('#converseModal').hidden = false;
+	syncConverse();
+	setTimeout(() => $('#converseForm').message.focus(), 0);
+}
+let previewTimer = null;
+async function syncConverse() {
+	const from = cardByKey($('#cvFrom').value);
+	const to = cardByKey($('#cvTo').value);
+	const route = senderRoute(from);
+	const note = $('#cvNote');
+	const same = from && to && from.key === to.key;
+	note.hidden = !(route && route.kind !== 'board') && !same;
+	note.textContent = same
+		? '보내는 세션과 받는 세션이 같습니다.'
+		: route && route.kind === 'pane'
+			? '보내는 세션이 터미널 칸에 열려 있어, 그 칸에 지시가 입력되는 모습을 바로 볼 수 있습니다.'
+			: route && route.kind === 'copy'
+				? `보내는 세션이 다른 터미널 창(pid ${from.pid})에서 실행 중이라 보드가 입력할 수 없습니다. "보내기"를 누르면 지시가 복사되니 그 창에 붙여넣으세요.`
+				: '';
+	$('#cvSubmit').textContent = route && route.kind === 'copy' ? '지시 복사' : '보내기';
+	$('#cvSubmit').disabled = same;
+	clearTimeout(previewTimer);
+	previewTimer = setTimeout(async () => {
+		const f = $('#converseForm');
+		try {
+			const r = await api('/api/converse', { method: 'POST', body: { from: f.from.value, to: f.to.value, message: f.message.value || '(보낼 내용)', reportBack: f.reportBack.checked, dryRun: true } });
+			$('#cvPreview').textContent = `${r.lead}\n\n[붙여넣기]\n${r.body}`;
+		} catch (e) {
+			$('#cvPreview').textContent = e.message;
+		}
+	}, 250);
+}
+['change', 'input'].forEach((ev) => $('#converseForm').addEventListener(ev, syncConverse));
+$('#cvSwap').addEventListener('click', () => {
+	const a = $('#cvFrom').value;
+	$('#cvFrom').value = $('#cvTo').value;
+	$('#cvTo').value = a;
+	syncConverse();
+});
+$('#converseForm').addEventListener('submit', async (e) => {
+	e.preventDefault();
+	const f = e.target;
+	const from = cardByKey(f.from.value);
+	const body = { from: f.from.value, to: f.to.value, message: f.message.value, reportBack: f.reportBack.checked };
+	const route = senderRoute(from);
+	const btn = $('#cvSubmit');
+	const label = btn.textContent;
+	btn.disabled = true;
+	btn.textContent = route.kind === 'board' ? '세션에 넣는 중…' : '보내는 중…';
+	$('#cvError').textContent = '';
+	try {
+		const msg = await api('/api/converse', { method: 'POST', body: { ...body, dryRun: true } });
+		if (route.kind === 'copy') {
+			await navigator.clipboard.writeText(`${msg.lead}\n\n${msg.body}`);
+			toast('지시를 복사했습니다. 보내는 세션의 터미널 창에 붙여넣으세요.');
+		} else if (route.kind === 'pane') {
+			const ws = route.pane.ws;
+			ws.send(JSON.stringify({ type: 'in', data: `${msg.lead}\x1b\r\x1b[200~${msg.body}\x1b[201~` }));
+			setTimeout(() => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'in', data: '\r' })), 400);
+			focusPane(route.pane.id);
+			toast('보내는 세션에 지시를 넣었습니다. 대화는 "통신 현황"에 나타납니다.');
+		} else {
+			await api('/api/converse', { method: 'POST', body });
+			toast('보내는 세션에 지시를 넣었습니다. 대화는 "통신 현황"에 나타납니다.');
+		}
+		$('#converseModal').hidden = true;
+	} catch (err) {
+		$('#cvError').textContent = err.message;
+	} finally {
+		btn.disabled = false;
+		btn.textContent = label;
+	}
+});
+document.addEventListener('click', (e) => {
+	const b = e.target.closest('[data-converse]');
+	if (b) openConverse(b.dataset.converse || detailKey);
 });
 
 // =====================================================================================

@@ -31,6 +31,8 @@ Docker is not used on purpose: the board must run the host `claude` binary with 
 | Inbox item | Something a session waits on you for |
 | Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
 | Interactive session | A session running in some terminal window; the board cannot take over that window |
+| Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
+| Worktree | A session or subagent working in `.claude/worktrees/<name>`. Grouped under its original repository |
 
 ## Columns
 
@@ -41,6 +43,44 @@ Docker is not used on purpose: the board must run the host `claude` binary with 
 | 내 확인 필요 | Anything in the card's needs list (see Inbox) |
 | 유휴 | Process alive, nothing pending |
 | 완료 · 중단 | Job `done`/`failed`/`stopped`, or the process is gone |
+
+## Subagents
+
+Each card lists up to 6 running or failed subagents and counts the rest. Click a row for the full list (the "에이전트 · 통신" tab, filterable).
+
+| Status | Rule (first match wins) |
+| --- | --- |
+| 완료 | `<task-notification>` with `completed`, or a foreground call returned a result |
+| 실패 | Notification `failed`, or the tool result is an error (the reason is shown) |
+| 중지 | Notification `stopped`/`killed` |
+| 응답 없음 | Still "running", but the parent session is gone or nothing moved for 15 min |
+| 실행 중 | Otherwise |
+
+A background subagent's tool result only says "launched". Its real end arrives later as a `<task-notification>` in the parent transcript.
+
+## Worktrees
+
+- A card working in `.claude/worktrees/<name>` gets a `⑂ <name>` chip.
+- A subagent counts as a worktree run when it was started with `isolation: "worktree"` or works in a different worktree than its parent.
+- "저장소별 묶기" groups cards by original repository (from the transcript's `worktree-state`, or the path before `/.claude/worktrees/`).
+
+## Session ↔ session messages
+
+"다른 세션에 말 걸기" (card details) or "+ 세션 간 대화 시작" (통신 현황) asks one session to message another.
+
+1. Pick the sender, the receiver and the message. "⇄" swaps the direction.
+2. The board types an instruction into the **sender**: find the receiver with `ListAgents`, then `SendMessage` the pasted text. "미리보기" shows the exact instruction.
+3. The receiver gets it as `<cross-session-message from="uds:/tmp/cc-socks/<pid>.sock" from-name="<name>">`, marked as coming from another session, not from the user.
+4. With "답이 오면 … 요약해 주기" on, the sender waits for the reply and summarizes it in its last message.
+5. 통신 현황 shows one thread per session pair: "답 기다리는 중" until the other side writes back, then "답 받음".
+
+| Sender | Delivery |
+| --- | --- |
+| Open in a pane | Typed into that pane |
+| Background session | `claude attach` in a hidden pty, typed, then detached |
+| Interactive session in another window | "지시 복사"; paste it in that window |
+
+The board does not send the message itself: Claude Code has no CLI to message a session from outside. The sender session does it, so the message carries a real sender.
 
 ## Inbox sources
 
@@ -122,7 +162,9 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | Title, prompts, last reply, PR links, questions | `~/.claude/projects/*/<sessionId>.jsonl` (parsed incrementally) |
 | Subagents | `<transcript>/subagents/*.meta.json` and `Agent` tool calls |
 | Agent ↔ agent messages | `SendMessage` calls and `<agent-message from=…>` (in-session) |
-| Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=…>` |
+| Subagent end | `<task-notification>` (`<tool-use-id>`, `<status>`, `<summary>`) in the parent transcript |
+| Worktree | `worktree-state` records in the transcript; subagent `cwd` lines |
+| Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=… from-name=…>`. The nth sent copy pairs with the nth received copy, so a repeated message stays two entries |
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
 
@@ -147,6 +189,8 @@ These are Claude Code internals. Every field is read defensively; a format chang
 4. Drag a second card onto the right edge of the first pane. Two panes show side by side.
 5. In a pane type `abc def`, press ⌘←, type `X`. The input line reads `Xabc def`.
 6. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4777/api/board` → `401`.
+7. Start two sessions (`haiku`). In one card's details, "다른 세션에 말 걸기" → the other, "What is 6 times 7?". Within ~30 s 통신 현황 shows the question and the reply, marked "답 받음" (verified 2026-12-07).
+8. Turn on "저장소별 묶기". Worktree cards sit under their original repository with a `⑂` chip.
 
 ## Limits
 
