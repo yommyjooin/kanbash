@@ -12,6 +12,8 @@ npm run service:install  # or: always on via launchd (starts at login, restarts 
 npm run url              # print the board URL again
 ```
 
+With the service installed, do not run `npm start` as well: it finds the port in use, prints the URL, opens it, and exits. The service runs `/opt/homebrew/bin/node` when it exists (an nvm path breaks when the nvm default changes). After pulling new code: `npm run service:restart`.
+
 The token lives in `CLAUDE_BOARD_DIR/token` (mode 0600) and survives restarts. Open the URL once; the cookie keeps you signed in, so `http://127.0.0.1:4777/` works as a bookmark.
 
 Docker is not used on purpose: the board must run the host `claude` binary with the host keychain login, read `~/.claude`, reach the daemon, and open shells in host repos. A container would need all of that mounted back in.

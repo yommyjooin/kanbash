@@ -451,8 +451,16 @@ async function openTerminal(ws, q) {
 	});
 }
 
+const boardUrl = `http://${HOST}:${PORT}/?t=${TOKEN}`;
+// Port taken = usually the launchd service is already serving the board: open it instead of crashing.
+server.on('error', (err) => {
+	if (err.code !== 'EADDRINUSE') throw err;
+	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
+	console.log(`Claude Board → ${boardUrl}`);
+	if (process.argv.includes('--open')) execFile('open', [boardUrl]);
+	process.exitCode = 1;
+});
 server.listen(PORT, HOST, () => {
-	const url = `http://${HOST}:${PORT}/?t=${TOKEN}`;
-	console.log(`Claude Board → ${url}`);
-	if (process.argv.includes('--open')) execFile('open', [url]);
+	console.log(`Claude Board → ${boardUrl}`);
+	if (process.argv.includes('--open')) execFile('open', [boardUrl]);
 });

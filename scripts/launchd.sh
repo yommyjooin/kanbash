@@ -11,7 +11,8 @@ DOMAIN="gui/$(id -u)"
 
 case "${1:-}" in
 install)
-	NODE_BIN="$(command -v node)"
+	# Prefer a stable Homebrew node: an nvm path breaks when the nvm default changes.
+	NODE_BIN="$([[ -x /opt/homebrew/bin/node ]] && echo /opt/homebrew/bin/node || command -v node)"
 	[[ -x "$NODE_BIN" ]] || { echo "node not found on PATH" >&2; exit 1; }
 	mkdir -p "$HOME/Library/LaunchAgents" "$DATA_DIR"
 	cat >"$PLIST" <<EOF
@@ -36,6 +37,8 @@ install)
 </plist>
 EOF
 	launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+	# bootout returns before the job is gone; bootstrap fails with error 5 until it is.
+	for _ in {1..20}; do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.5; done
 	launchctl bootstrap "$DOMAIN" "$PLIST"
 	sleep 1
 	echo "Installed. Board: http://127.0.0.1:${CLAUDE_BOARD_PORT:-4777}/?t=$(cat "$DATA_DIR/token")"
