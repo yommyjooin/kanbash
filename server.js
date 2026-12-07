@@ -12,11 +12,12 @@ const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
-const { specPrompt } = require('./lib/spec');
+const { specPrompt, specUpdateMessage } = require('./lib/spec');
+const { listRepos, ROOTS } = require('./lib/repos');
 
 const PORT = Number(process.env.CLAUDE_BOARD_PORT || 4777);
 const HOST = '127.0.0.1';
-const TOKEN = crypto.randomBytes(24).toString('hex');
+const TOKEN = loadToken();
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 const HOME = os.homedir();
@@ -27,6 +28,19 @@ let CLAUDE_BIN = 'claude';
 try {
 	CLAUDE_BIN = execFileSync('/bin/zsh', ['-lc', 'command -v claude'], { env: ENV }).toString().trim() || 'claude';
 } catch {}
+
+// The token survives restarts (file mode 0600), so a bookmarked board keeps working under launchd.
+function loadToken() {
+	const file = path.join(store.DIR, 'token');
+	try {
+		const t = fs.readFileSync(file, 'utf8').trim();
+		if (/^[a-f0-9]{48}$/.test(t)) return t;
+	} catch {}
+	const t = crypto.randomBytes(24).toString('hex');
+	fs.mkdirSync(store.DIR, { recursive: true });
+	fs.writeFileSync(file, t, { mode: 0o600 });
+	return t;
+}
 
 const STATIC = {
 	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
@@ -201,8 +215,11 @@ async function api(req, res, url) {
 	}
 	if (M === 'POST' && p === '/api/cards') {
 		const b = await readBody(req);
-		if (!b || !String(b.title || '').trim() || !String(b.cwd || '').trim()) return send(res, 400, { error: 'title and folder are required' });
-		const cwd = path.resolve(String(b.cwd).replace(/^~(?=$|\/)/, HOME));
+		const findRepo = !!(b && b.findRepo);
+		if (!b || !String(b.title || '').trim() || (!findRepo && !String(b.cwd || '').trim()))
+			return send(res, 400, { error: 'title and folder are required' });
+		// "Repository unknown": the session starts in the first root and finds the repo itself (lib/spec.js).
+		const cwd = findRepo ? ROOTS[0] : path.resolve(String(b.cwd).replace(/^~(?=$|\/)/, HOME));
 		if (!fs.existsSync(cwd)) return send(res, 400, { error: `folder does not exist: ${cwd}` });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
@@ -211,9 +228,21 @@ async function api(req, res, url) {
 			options: {
 				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
 				model: /^[\w.-]{1,40}$/.test(b.model || '') ? b.model : null,
+				findRepo,
 			},
 		});
 		return send(res, 201, card);
+	}
+	if (M === 'GET' && p === '/api/repos') return send(res, 200, { roots: ROOTS, repos: listRepos() });
+	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
+		// Types the updated spec into a background session's input, like a user would.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c || !c.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.' });
+		const spec = c.spec || store.load().specs[c.jobId];
+		if (!spec) return send(res, 400, { error: 'This card has no saved spec.' });
+		await typeIntoSession(c.jobId, specUpdateMessage(spec));
+		return send(res, 200, { ok: true });
 	}
 	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/spec$/))) {
 		const b = await readBody(req);
@@ -248,9 +277,62 @@ async function api(req, res, url) {
 	send(res, 404, { error: 'not found' });
 }
 
+let versionCache = { at: 0, value: null };
+function claudeVersion() {
+	if (Date.now() - versionCache.at < 300000 && versionCache.value) return versionCache.value;
+	return new Promise((resolve) => {
+		execFile(CLAUDE_BIN, ['--version'], { env: ENV, timeout: 15000 }, (err, out) => {
+			const value = { version: err ? null : String(out).trim().split(' ')[0], bin: CLAUDE_BIN };
+			versionCache = { at: Date.now(), value };
+			resolve(value);
+		});
+	});
+}
+
+// Attach briefly, paste the text (bracketed paste keeps newlines inside one message), press Enter, detach.
+// A busy session queues it as the next user message.
+function typeIntoSession(jobId, msg) {
+	return new Promise((resolve, reject) => {
+		const t = pty.spawn(CLAUDE_BIN, ['attach', jobId], { name: 'xterm-256color', cols: 160, rows: 40, cwd: HOME, env: ENV });
+		let quietTimer = null;
+		let done = false;
+		const finish = (err) => {
+			if (done) return;
+			done = true;
+			clearTimeout(hard);
+			setTimeout(() => {
+				try {
+					t.kill();
+				} catch {}
+				err ? reject(err) : resolve();
+			}, 1500);
+		};
+		let sent = false;
+		const sendNow = () => {
+			if (sent || done) return;
+			sent = true;
+			// Lead typed, then ESC-CR (newline in Claude's input), then the card as one paste.
+			t.write(`${msg.lead}\x1b\r\x1b[200~${msg.body}\x1b[201~`);
+			setTimeout(() => {
+				t.write('\r');
+				finish();
+			}, 500);
+		};
+		// Wait for the attach view to finish drawing (output quiet for 1.2 s) before typing.
+		t.onData(() => {
+			if (sent) return;
+			clearTimeout(quietTimer);
+			quietTimer = setTimeout(sendNow, 1200);
+		});
+		t.onExit(({ exitCode }) => finish(exitCode ? new Error(`claude attach exited with ${exitCode}`) : null));
+		const hard = setTimeout(() => finish(new Error('Timed out while attaching')), 20000);
+	});
+}
+
 // ---------- terminals ----------
 // Modes: attach (background session) · resume (finished or other-terminal session, via `--bg --resume`)
-//        start (a backlog card) · shell (plain login shell in a folder).
+//        start (a backlog card) · shell (login shell in a folder) · update (`claude update`)
+//        respawn (`claude respawn --all`).
 function bgLaunch(args, cwd) {
 	return new Promise((resolve) => {
 		execFile(CLAUDE_BIN, args, { cwd, env: ENV, timeout: 60000 }, (err, out, errOut) => {
@@ -296,18 +378,24 @@ async function openTerminal(ws, q) {
 		const a = ['--bg', '-n', bc.title];
 		if (bc.options.permissionMode) a.push('--permission-mode', bc.options.permissionMode);
 		if (bc.options.model) a.push('--model', bc.options.model);
-		a.push(specPrompt(bc.title, bc.spec));
+		a.push(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null));
 		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${bc.cwd}\x1b[0m\n`);
 		const r = await bgLaunch(a, bc.cwd);
 		say(r.text + '\n');
 		if (!r.id) return ws.close();
 		store.markStarted(bc.id, r.id);
+		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
 		args = ['attach', r.id];
 	} else if (mode === 'shell') {
 		file = process.env.SHELL || '/bin/zsh';
 		args = ['-l'];
-		const dir = q.get('cwd');
+		const dir = String(q.get('cwd') || '').replace(/^~(?=$|\/)/, HOME);
 		if (dir && fs.existsSync(dir)) cwd = dir;
+	} else if (mode === 'update') {
+		versionCache.at = 0;
+		args = ['update'];
+	} else if (mode === 'respawn') {
+		args = ['respawn', '--all'];
 	} else {
 		say('Nothing to open for this card.\n');
 		return ws.close();

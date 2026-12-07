@@ -7,9 +7,16 @@
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
-    "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true"
+    "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true",
+    "url": "node -e \"const d=process.env.CLAUDE_BOARD_DIR||require('os').homedir()+'/.claude-board';console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(d+'/token','utf8').trim())\"",
+    "service:install": "scripts/launchd.sh install",
+    "service:uninstall": "scripts/launchd.sh uninstall",
+    "service:restart": "scripts/launchd.sh restart",
+    "service:status": "scripts/launchd.sh status"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^5.5.0",

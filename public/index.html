@@ -12,42 +12,67 @@
 			<div class="brand">Claude Board</div>
 			<div class="counts" id="counts"></div>
 			<input id="filter" class="input" placeholder="이름·폴더·브랜치 검색" />
-			<label class="toggle"><input type="checkbox" id="showArchived" /> 보관함 포함</label>
+			<label class="toggle" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> 보관함 포함</label>
 			<span class="muted small" id="updated"></span>
 			<div class="spacer"></div>
+			<div class="menu-wrap">
+				<button class="btn" id="btnClaude" title="Claude Code 버전 · 업데이트">Claude …</button>
+				<div class="menu" id="claudeMenu" hidden>
+					<div class="muted small" id="claudeBin"></div>
+					<button class="menu-item" data-run="update">업데이트 확인 · 설치<span class="muted small">claude update</span></button>
+					<button class="menu-item" data-run="respawn">백그라운드 세션 모두 재시작<span class="muted small">새 버전 적용 · claude respawn --all</span></button>
+				</div>
+			</div>
+			<button class="btn" id="btnTerm" title="터미널 패널 열기/닫기 (Ctrl+`)">터미널</button>
 			<button class="btn" id="btnComms">통신 현황</button>
 			<button class="btn" id="btnInbox">알림함 <span class="badge" id="inboxCount">0</span></button>
+			<button class="btn icon" id="btnHelp" title="단축키">?</button>
 			<button class="btn primary" id="btnNew">+ 새 태스크</button>
 		</header>
 		<div class="error-bar" id="errorBar" hidden></div>
-		<main class="board" id="board"></main>
 
-		<!-- Card drawer -->
-		<aside class="drawer" id="drawer" hidden>
-			<div class="drawer-head">
-				<div class="drawer-title">
-					<div class="title" id="dTitle"></div>
-					<div class="muted small" id="dSub"></div>
-				</div>
-				<div class="drawer-actions" id="dActions"></div>
-				<button class="btn icon" id="dClose" title="닫기 (Esc)">✕</button>
+		<div class="main" id="main">
+			<div class="board-area" id="boardArea">
+				<main class="board" id="board"></main>
+
+				<!-- Card details: covers the board only, never the terminals -->
+				<aside class="drawer" id="drawer" hidden>
+					<div class="drawer-head">
+						<div class="drawer-title">
+							<div class="title" id="dTitle"></div>
+							<div class="muted small" id="dSub"></div>
+						</div>
+						<div class="drawer-actions" id="dActions"></div>
+						<button class="btn icon" id="dClose" title="닫기 (Esc)">✕</button>
+					</div>
+					<nav class="tabs" id="dTabs">
+						<button data-tab="overview" class="active">개요</button>
+						<button data-tab="spec">해야 할 일 · 완료 조건</button>
+						<button data-tab="agents">에이전트 · 통신</button>
+						<button data-tab="timeline">타임라인</button>
+					</nav>
+					<section class="tab-body scroll" id="tab-overview"></section>
+					<section class="tab-body scroll" id="tab-spec" hidden></section>
+					<section class="tab-body scroll" id="tab-agents" hidden></section>
+					<section class="tab-body scroll" id="tab-timeline" hidden></section>
+				</aside>
 			</div>
-			<nav class="tabs" id="dTabs">
-				<button data-tab="terminal" class="active">터미널</button>
-				<button data-tab="overview">개요</button>
-				<button data-tab="spec">해야 할 일 · 완료 조건</button>
-				<button data-tab="agents">에이전트 · 통신</button>
-				<button data-tab="timeline">타임라인</button>
-			</nav>
-			<section class="tab-body" id="tab-terminal">
-				<div class="term-bar" id="termBar"></div>
-				<div class="term-wrap"><div id="term"></div><div class="term-overlay" id="termOverlay" hidden></div></div>
+
+			<div class="panel-splitter" id="panelSplitter" hidden></div>
+			<section class="term-panel" id="termPanel" hidden>
+				<div class="term-panel-bar">
+					<span class="title">터미널</span>
+					<span class="muted small" id="paneCount"></span>
+					<span class="muted small">카드를 클릭하면 열리고, 카드를 패널로 끌어오면 원하는 쪽에 분할됩니다.</span>
+					<span class="spacer"></span>
+					<button class="btn small" id="btnShell" title="새 셸 (폴더 선택)">+ 셸</button>
+					<button class="btn small" id="btnDock" title="패널 위치 바꾸기">오른쪽에 두기</button>
+					<button class="btn small" id="btnPanelMax" title="패널 최대화">최대화</button>
+					<button class="btn small icon" id="btnPanelHide" title="패널 숨기기 (Ctrl+`) · 세션은 계속 연결">—</button>
+				</div>
+				<div class="layout-root" id="layoutRoot"></div>
 			</section>
-			<section class="tab-body scroll" id="tab-overview" hidden></section>
-			<section class="tab-body scroll" id="tab-spec" hidden></section>
-			<section class="tab-body scroll" id="tab-agents" hidden></section>
-			<section class="tab-body scroll" id="tab-timeline" hidden></section>
-		</aside>
+		</div>
 
 		<!-- Inbox -->
 		<aside class="panel" id="inbox" hidden>
@@ -68,6 +93,36 @@
 			<div class="panel-body" id="commsBody"></div>
 		</aside>
 
+		<!-- Shortcuts -->
+		<aside class="panel" id="help" hidden>
+			<div class="panel-head">
+				<div class="title">단축키</div>
+				<button class="btn icon" data-close="help">✕</button>
+			</div>
+			<div class="panel-body">
+				<table class="list">
+					<tr><th colspan="2">터미널 안 (macOS 편집 키)</th></tr>
+					<tr><td class="mono">⌘ ← / ⌘ →</td><td>줄 처음 / 끝으로</td></tr>
+					<tr><td class="mono">⌥ ← / ⌥ →</td><td>단어 단위 이동</td></tr>
+					<tr><td class="mono">⌘ ⌫ / ⌥ ⌫</td><td>커서 앞 줄 전체 / 단어 지우기</td></tr>
+					<tr><td class="mono">⇧ Enter</td><td>입력창에서 줄바꿈</td></tr>
+					<tr><td class="mono">⌘ K</td><td>화면 지우기</td></tr>
+					<tr><td class="mono">⌘ ↑ / ⌘ ↓</td><td>스크롤 맨 위 / 맨 아래</td></tr>
+					<tr><td class="mono">⌘ C / ⌘ V</td><td>선택 복사 / 붙여넣기</td></tr>
+					<tr><th colspan="2">패널</th></tr>
+					<tr><td class="mono">⌘ \</td><td>포커스 칸을 오른쪽으로 분할</td></tr>
+					<tr><td class="mono">⌘ ⇧ \</td><td>포커스 칸을 아래로 분할</td></tr>
+					<tr><td class="mono">⌘ ⌥ 방향키</td><td>옆 칸으로 포커스 이동</td></tr>
+					<tr><td class="mono">⌘ ⇧ Enter</td><td>포커스 칸 최대화 / 복원</td></tr>
+					<tr><td class="mono">Ctrl `</td><td>터미널 패널 열기 / 숨기기</td></tr>
+					<tr><td class="mono">Esc</td><td>(터미널 밖에서) 열린 창 닫기</td></tr>
+					<tr><th colspan="2">Claude 세션 화면</th></tr>
+					<tr><td class="mono">←</td><td>에이전트 목록 화면</td></tr>
+					<tr><td class="mono">Ctrl Z</td><td>분리 (세션은 계속 실행)</td></tr>
+				</table>
+			</div>
+		</aside>
+
 		<!-- New task -->
 		<div class="modal-backdrop" id="newModal" hidden>
 			<form class="modal" id="newForm">
@@ -78,10 +133,16 @@
 				<div class="grid2">
 					<label>제목 <input class="input h10" name="title" required maxlength="80" placeholder="BJM-123 slug" /></label>
 					<label
-						>폴더 <input class="input h10" name="cwd" required list="cwdList" placeholder="~/Development/benjamin-fe" />
+						>저장소 · 폴더
+						<input class="input h10" name="cwd" list="cwdList" placeholder="이름을 치면 저장소 후보가 나옵니다" autocomplete="off" />
 						<datalist id="cwdList"></datalist>
 					</label>
 				</div>
+				<div class="repo-row">
+					<div class="chips" id="recentRepos"></div>
+					<label class="toggle"><input type="checkbox" name="findRepo" id="findRepo" /> 저장소를 모름 — Claude가 찾게 하기</label>
+				</div>
+				<div class="muted small" id="findRepoNote" hidden></div>
 				<label>목표 <textarea name="goal" rows="3" placeholder="이 세션이 끝내야 하는 일"></textarea></label>
 				<div class="grid2">
 					<label>해야 할 일 (한 줄에 하나) <textarea name="dos" rows="4"></textarea></label>
@@ -104,6 +165,7 @@
 						>모델
 						<select class="input h10" name="model">
 							<option value="">기본 설정</option>
+							<option value="fable">fable</option>
 							<option value="opus">opus</option>
 							<option value="sonnet">sonnet</option>
 							<option value="haiku">haiku</option>

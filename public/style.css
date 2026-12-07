@@ -188,7 +188,8 @@ textarea {
 
 /* board */
 .board {
-	flex: 1;
+	position: absolute;
+	inset: 0;
 	display: grid;
 	grid-template-columns: repeat(5, minmax(230px, 1fr));
 	gap: 12px;
@@ -343,11 +344,11 @@ textarea {
 
 /* drawer */
 .drawer {
-	position: fixed;
+	position: absolute;
 	top: 0;
 	right: 0;
 	bottom: 0;
-	width: min(1100px, 72vw);
+	width: min(820px, 92%);
 	background: var(--surface);
 	border-left: 1px solid var(--border);
 	box-shadow: -12px 0 32px rgba(0, 0, 0, 0.12);
@@ -406,44 +407,6 @@ textarea {
 	overflow: auto;
 	padding: 14px 16px;
 	display: block;
-}
-.term-bar {
-	display: flex;
-	gap: 8px;
-	align-items: center;
-	padding: 8px 12px;
-	border-bottom: 1px solid var(--border);
-	flex-wrap: wrap;
-}
-.term-wrap {
-	position: relative;
-	flex: 1;
-	min-height: 0;
-	background: var(--term-bg);
-	padding: 6px 0 0 8px;
-}
-#term {
-	position: absolute;
-	inset: 6px 0 0 8px;
-}
-.term-overlay {
-	position: absolute;
-	inset: 0;
-	background: rgba(15, 15, 16, 0.82);
-	color: #ececee;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	gap: 12px;
-	text-align: center;
-	padding: 24px;
-	line-height: 1.5;
-}
-.term-overlay .btn {
-	background: #ececee;
-	color: #111;
-	border-color: #ececee;
 }
 .notice {
 	background: var(--needs-bg);
@@ -629,4 +592,342 @@ textarea {
 }
 [hidden] {
 	display: none !important;
+}
+
+/* ---------- main layout: board area + terminal panel ---------- */
+.main {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.main.dock-right {
+	flex-direction: row;
+}
+.board-area {
+	position: relative;
+	flex: 1 1 0;
+	min-height: 120px;
+	min-width: 280px;
+	overflow: hidden;
+}
+.main.panel-max .board-area,
+.main.panel-max .panel-splitter {
+	display: none;
+}
+.panel-splitter {
+	flex: 0 0 5px;
+	cursor: row-resize;
+	background: var(--border);
+}
+.main.dock-right .panel-splitter {
+	cursor: col-resize;
+}
+.panel-splitter:hover,
+.panel-splitter.dragging {
+	background: var(--fg-3);
+}
+.term-panel {
+	display: flex;
+	flex-direction: column;
+	min-height: 120px;
+	min-width: 280px;
+	background: var(--surface);
+}
+.main.panel-max .term-panel {
+	flex: 1 1 0 !important;
+}
+.term-panel-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 10px;
+	border-bottom: 1px solid var(--border);
+	min-height: 36px;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.layout-root {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	position: relative;
+	background: var(--term-bg);
+}
+.layout-root.empty::after {
+	content: '카드를 클릭하거나 여기로 끌어오세요';
+	margin: auto;
+	color: #7c7c85;
+}
+
+/* split tree */
+.split {
+	display: flex;
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 0;
+}
+.split.split-col {
+	flex-direction: column;
+}
+.split > .slot {
+	display: flex;
+	min-width: 60px;
+	min-height: 40px;
+}
+.divider {
+	flex: 0 0 4px;
+	background: #2a2a2e;
+	cursor: col-resize;
+}
+.split.split-col > .divider {
+	cursor: row-resize;
+}
+.divider:hover,
+.divider.dragging {
+	background: #6b6b73;
+}
+
+/* pane */
+.pane {
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--term-bg);
+	border: 1px solid transparent;
+	position: relative;
+}
+.pane.focused {
+	border-color: #6b6b73;
+}
+.layout-root.has-max .pane:not(.maxed) {
+	display: none;
+}
+.layout-root.has-max .divider {
+	display: none;
+}
+.layout-root.has-max .slot:not(:has(.maxed)) {
+	display: none;
+}
+.pane-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 6px 0 8px;
+	background: #1b1b1e;
+	color: #c9c9cf;
+	font-size: 12px;
+	flex: 0 0 auto;
+	cursor: default;
+	user-select: none;
+}
+.pane.focused .pane-head {
+	background: #26262b;
+	color: #fff;
+}
+.pane-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.pane-title:hover {
+	text-decoration: underline;
+}
+.pane-head .chip {
+	height: 18px;
+	font-size: 10px;
+}
+.pane-btn {
+	width: 24px;
+	height: 22px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: #a1a1aa;
+	cursor: pointer;
+	font-size: 13px;
+	line-height: 1;
+}
+.pane-btn:hover {
+	background: #3a3a40;
+	color: #fff;
+}
+.pane-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+.pane-term {
+	position: absolute;
+	inset: 4px 0 0 6px;
+}
+.pane-overlay {
+	position: absolute;
+	inset: 0;
+	background: rgba(15, 15, 16, 0.9);
+	color: #ececee;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: safe center;
+	gap: 10px;
+	text-align: center;
+	padding: 16px;
+	line-height: 1.5;
+	font-size: 13px;
+	overflow: auto;
+}
+.pane-overlay .btn {
+	background: #ececee;
+	color: #111;
+	border-color: #ececee;
+}
+.pane-overlay .btn.ghost {
+	background: none;
+	color: #ececee;
+	border-color: #55555c;
+}
+.picker {
+	width: min(420px, 100%);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	text-align: left;
+}
+.picker input {
+	background: #1b1b1e;
+	border-color: #3a3a40;
+	color: #ececee;
+	min-width: 0;
+}
+.picker-list {
+	max-height: 260px;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.picker-item {
+	text-align: left;
+	border: 0;
+	background: none;
+	color: #ececee;
+	padding: 6px 8px;
+	border-radius: 4px;
+	cursor: pointer;
+	display: flex;
+	gap: 8px;
+	align-items: center;
+}
+.picker-item:hover {
+	background: #2a2a2e;
+}
+.drop-indicator {
+	position: absolute;
+	background: rgba(122, 162, 255, 0.22);
+	border: 2px solid rgba(122, 162, 255, 0.8);
+	pointer-events: none;
+	z-index: 5;
+	border-radius: 4px;
+}
+.card[draggable='true'] {
+	-webkit-user-drag: element;
+}
+.card .info {
+	margin-left: auto;
+	border: 0;
+	background: none;
+	color: var(--fg-3);
+	cursor: pointer;
+	font-size: 13px;
+	padding: 0 2px;
+}
+.card .info:hover {
+	color: var(--fg);
+}
+.card-top {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+}
+.card.open-in-pane {
+	box-shadow: inset 3px 0 0 var(--fg);
+}
+
+/* menus, chips */
+.menu-wrap {
+	position: relative;
+}
+.menu {
+	position: absolute;
+	right: 0;
+	top: 36px;
+	z-index: 50;
+	width: 320px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.menu-item {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	text-align: left;
+	border: 0;
+	background: none;
+	padding: 8px;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.menu-item:hover {
+	background: var(--surface-2);
+}
+.repo-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: -4px 0 10px;
+	flex-wrap: wrap;
+}
+.chips {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+	flex: 1;
+}
+.chip.click {
+	cursor: pointer;
+	height: 24px;
+	font-weight: 500;
+}
+.chip.click:hover {
+	background: var(--border);
+}
+/* A maximized pane's ancestors must take all space: flex-grow below 1 would leave a gap. */
+.layout-root.has-max .slot {
+	flex: 1 1 0 !important;
+}
+.toast {
+	position: fixed;
+	left: 50%;
+	bottom: 24px;
+	transform: translateX(-50%);
+	background: var(--fg);
+	color: var(--bg);
+	padding: 10px 14px;
+	border-radius: 8px;
+	z-index: 60;
+	max-width: 640px;
+	line-height: 1.45;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
 }
