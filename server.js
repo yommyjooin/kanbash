@@ -11,7 +11,9 @@ const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
-const opencode = require('./lib/providers/opencode');
+// Phase 5: agents the board only observes (read-only): cards, drawer, resume in a terminal. Keyed by card.agent.
+const OBSERVED = Object.fromEntries([require('./lib/providers/opencode'), require('./lib/providers/antigravity')].map((p) => [p.id, p]));
+const observedOf = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED, c.agent) ? OBSERVED[c.agent] : null);
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
 const editor = require('./lib/editor');
@@ -118,10 +120,12 @@ async function buildBoard() {
 	} catch (e) {
 		console.error('codex provider:', e.message);
 	}
-	try {
-		live.cards.push(...(await opencode.listCards()));
-	} catch (e) {
-		console.error('opencode provider:', e.message);
+	for (const p of Object.values(OBSERVED)) {
+		try {
+			live.cards.push(...(await p.listCards()));
+		} catch (e) {
+			console.error(`${p.id} provider:`, e.message);
+		}
 	}
 	for (const c of live.cards) applyIdentity(c); // Phase 2a: one repository per git common dir
 	const s = store.load();
@@ -243,7 +247,7 @@ async function buildBoard() {
 	live.agentMessages = messages.recent(100).map(({ id, kind, from, fromName, fromAgent, to, toName, text, at, state }) => ({ id, kind, from, fromName, fromAgent, to, toName, text: text.length > 300 ? text.slice(0, 300) + '…' : text, at, state }));
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
-	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN, opencode: !!opencode.OPENCODE_BIN };
+	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN, ...Object.fromEntries(Object.values(OBSERVED).map((p) => [p.id, !!p.BIN])) };
 	live.codexModels = codex.models();
 	live.hostedVia = hosted.info().via;
 	lastBoard = live;
@@ -254,7 +258,7 @@ async function buildBoard() {
 const hash = (t) => crypto.createHash('sha1').update(t).digest('hex').slice(0, 10);
 /** The id of one In Review item; Mark as done stores it in the data folder. */
 const itemId = (c, n) => n.id || c.key + ':' + hash(n.kind + n.text);
-const sessionOf = (c) => c.sessionId || (/^(codex|opencode):/.test(c.key) ? c.key.slice(c.key.indexOf(':') + 1) : null);
+const sessionOf = (c) => c.sessionId || (/^(codex|opencode|antigravity):/.test(c.key) ? c.key.slice(c.key.indexOf(':') + 1) : null);
 
 /**
  * The In Review column for every agent (Phase R, Phase 3). Adds an approval item for a session waiting on a hook
@@ -333,7 +337,7 @@ const SPEC_SCHEMA_HINT = `Return ONLY a JSON object, no prose, with these string
 Use the language the user wrote in. Derive only from the text; never invent tickets or files.`;
 function draftSpec(card) {
 	return new Promise((resolve, reject) => {
-		const digest = card.agent === 'codex' ? codex.digest(card) : card.agent === 'opencode' ? opencode.digest(card) : transcriptDigest(card);
+		const digest = card.agent === 'codex' ? codex.digest(card) : observedOf(card) ? observedOf(card).digest(card) : transcriptDigest(card);
 		const prompt = `You summarise a coding-agent session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${digest}`;
 		// The prompt goes on stdin: `--tools` is variadic and would swallow a positional prompt.
 		const child = runClaude(
@@ -635,7 +639,7 @@ async function api(req, res, url) {
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : c.agent === 'opencode' ? await opencode.detail(c) : sessionDetail(c));
+		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : observedOf(c) ? await observedOf(c).detail(c) : sessionDetail(c));
 	}
 	if ((M === 'GET' || M === 'PUT') && (m = p.match(/^\/api\/cards\/([^/]+)\/base$/))) {
 		// The base branch of one of the card's repositories (plan P7). GET: current base and the branches to pick from.
@@ -980,8 +984,8 @@ async function api(req, res, url) {
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
 		if (c.agent === 'codex' || c.hosted) return removeCodex(res, c, b);
-		// Phase 5: opencode is observed only; `opencode session delete` would delete the conversation, so no Remove yet.
-		if (c.agent === 'opencode') return send(res, 400, { error: 'Remove is not available for opencode sessions yet', code: 'not-supported' });
+		// Phase 5: observed agents only; their own delete commands delete the conversation, so no Remove yet.
+		if (observedOf(c)) return send(res, 400, { error: `Remove is not available for ${observedOf(c).label} sessions yet`, code: 'not-supported' });
 		if (c.kind === 'board') {
 			store.removeCard(c.boardCard);
 			return send(res, 200, { ok: true, output: 'Removed the backlog card.' });
@@ -1428,13 +1432,14 @@ async function openTerminal(ws, q) {
 		say(`\x1b[2m$ codex resume ${card.sessionId}\x1b[0m\n`);
 		// npm's Windows shim (codex.cmd) needs cmd.exe, like claude.cmd.
 		[file, args] = /\.(cmd|bat)$/i.test(cmd[0]) ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmd[0], ...cmd[1]]] : cmd;
-	} else if (card && card.agent === 'opencode' && card.kind !== 'board') {
-		const cmd = mode === 'resume' && opencode.resumeCommand(card);
+	} else if (observedOf(card)) {
+		const p = observedOf(card);
+		const cmd = mode === 'resume' && p.resumeCommand(card);
 		if (!cmd) {
-			say('opencode CLI not found, so this session cannot be continued here. Install it (brew install opencode) or set CLAUDE_BOARD_OPENCODE, then restart the board.\n');
+			say(`${p.label} CLI not found, so this session cannot be continued here. Install it (${p.install}) or set ${p.envVar}, then restart the board.\n`);
 			return ws.close();
 		}
-		say(`\x1b[2m$ opencode -s ${card.sessionId}\x1b[0m\n`);
+		say(`\x1b[2m$ ${p.resumeText(card)}\x1b[0m\n`);
 		[file, args] = cmd;
 	} else if (mode !== 'shell' && !CLAUDE_FOUND) {
 		say('Claude Code CLI not found. Install it (https://code.claude.com), or set CLAUDE_BOARD_CLAUDE to its path, then restart the board.\n');
@@ -1442,7 +1447,7 @@ async function openTerminal(ws, q) {
 	}
 
 	if (file) {
-		// set above (Codex, opencode)
+		// set above (Codex, observed agents)
 	} else if (mode === 'attach' && card && card.jobId) {
 		args = ['attach', card.jobId];
 	} else if (mode === 'resume' && card && card.sessionId) {

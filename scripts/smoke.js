@@ -81,6 +81,45 @@ function codex() {
 	}
 }
 
-claude();
-codex();
-process.exitCode = results.includes('FAIL') ? 1 : 0;
+/**
+ * Antigravity (`agy`, Phase 5): its index format was built from the binary without a signed-in run. This run settles
+ * it: it prints the raw status, time, workspace_uris and preview of the new row, and checks the card the board makes.
+ * agy has no command that deletes one conversation (`conversations clean` may delete more), so it stays: the id is
+ * printed.
+ */
+async function antigravity() {
+	const provider = require('../lib/providers/antigravity');
+	const { query } = require('../lib/providers/observed');
+	if (!provider.BIN) return report('antigravity', 'SKIP', 'CLI not found');
+	const dir = tempRepo();
+	const started = Date.now();
+	try {
+		let out = '';
+		// Signed out, agy -p fails with "authentication failed or timed out" (agy 1.5.25).
+		try {
+			out = execFileSync(provider.BIN, ['-p', PROMPT, '--print-timeout', '150s'], { cwd: dir, encoding: 'utf8', timeout: 180000, stdio: ['ignore', 'pipe', 'pipe'] });
+		} catch (e) {
+			if (/sign in|authentication failed/i.test(String(e.stdout || '') + String(e.stderr || ''))) return report('antigravity', 'SKIP', 'not signed in (run `agy` once to sign in)');
+			throw e;
+		}
+		if (/sign in|authentication failed/i.test(out) && !lastResult(out)) return report('antigravity', 'SKIP', 'not signed in (run `agy` once to sign in)');
+		const cards = await provider.listCards();
+		const card = cards.find((c) => c.cwd && fs.existsSync(c.cwd) && fs.realpathSync(c.cwd) === dir) || cards.find((c) => c.updatedAt && Date.parse(c.updatedAt) >= started - 5000);
+		if (!card) return report('antigravity', 'FAIL', `no card for the run (rows: ${(await query(provider.DB, 'select count(*) as n from conversation_summaries'))[0]?.n ?? '?'})`);
+		const [raw] = await query(provider.DB, `select status, last_modified_time, workspace_uris, not_fully_idle, killed, substr(preview, 1, 200) as preview from conversation_summaries where conversation_id = '${String(card.sessionId).replace(/'/g, "''")}'`);
+		console.log(`     raw row: ${JSON.stringify(raw)}`);
+		const missing = [!card.cwd && 'cwd (workspace_uris)', !card.updatedAt && 'time (last_modified_time)', card.column === 'working' && 'a finished column (status)', card.result !== 'ok' && 'result: ok (preview)'].filter(Boolean);
+		report('antigravity', missing.length ? 'FAIL' : 'PASS', `${missing.length ? `missing ${missing.join(', ')}` : `status ${card.status}, model ${card.model}`}; conversation ${card.sessionId} left in agy`);
+	} catch (e) {
+		report('antigravity', 'FAIL', why(e));
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+(async () => {
+	claude();
+	codex();
+	await antigravity();
+	process.exitCode = results.includes('FAIL') ? 1 : 0;
+})();

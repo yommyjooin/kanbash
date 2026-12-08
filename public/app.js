@@ -238,7 +238,13 @@ function stateChip(c) {
 	return `<span class="chip ${cls}">${esc(c.state === 'starting' ? t('state.starting') : label)}</span>`;
 }
 
-const AGENT_LABELS = { claude: 'Claude', codex: 'Codex', opencode: 'opencode' };
+const AGENT_LABELS = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', antigravity: 'Antigravity' };
+// Phase 5: agents the board only observes (read-only). `source` names where the card data comes from.
+const OBSERVED_UI = {
+	opencode: { resume: 'opencode -s', relogin: 'opencode auth login', install: 'brew install opencode', source: 'opencode.db' },
+	antigravity: { resume: 'agy --conversation', relogin: 'agy', install: 'brew install --cask antigravity-cli', source: 'conversation_summaries.db' },
+};
+const observedUi = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED_UI, c.agent) ? OBSERVED_UI[c.agent] : null);
 const agentLabel = (id) => AGENT_LABELS[id] || id;
 
 /** Repository tabs of a session (plan changes-view P2b): home, edited and visited repositories with file counts. */
@@ -405,7 +411,7 @@ document.addEventListener('mousedown', (e) => {
 /** Codex origin as a word ("Desktop", "CLI", …); the raw originator when the pair is not known. */
 const originLabel = (origin, raw) => (origin && origin !== 'other' ? t('origin.' + origin) : raw || 'Codex');
 function cardHtml(c, inPane) {
-	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : c.agent === 'opencode' ? t('origin.cli') : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : observedUi(c) ? t('origin.cli') : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
 	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
@@ -498,8 +504,8 @@ function renderDrawerHead(c) {
 	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
 	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
-	// Phase 5: not for opencode yet (the server's Ask knows Claude and Codex only).
-	const other = c.agent === 'codex' ? 'claude' : c.agent === 'opencode' ? null : 'codex';
+	// Phase 5: not for observed agents yet (the server's Ask knows Claude and Codex only).
+	const other = c.agent === 'codex' ? 'claude' : observedUi(c) ? null : 'codex';
 	if (other && c.kind !== 'board' && board.clis && board.clis[other])
 		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
@@ -549,7 +555,7 @@ $('#dActions').addEventListener('click', async (e) => {
 function removable(c) {
 	if (c.kind === 'board' || c.hosted) return true;
 	if (c.agent === 'codex') return !!(board.clis && board.clis.codex);
-	if (c.agent === 'opencode') return false; // `opencode session delete` deletes the conversation (Phase 5: observed only)
+	if (observedUi(c)) return false; // their own delete commands delete the conversation (Phase 5: observed only)
 	return !!(c.jobId && c.kind === 'background');
 }
 async function removeSession(c) {
@@ -707,7 +713,7 @@ function renderOverview(c) {
 	if (s.verify && s.verify.length) how.push(...s.verify.map((v) => `<li>${esc(v)}</li>`));
 	for (const l of c.links || []) how.push(`<li><a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a></li>`);
 	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
-	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : c.agent === 'opencode' ? 'opencode -s' : 'claude --resume'} ${c.sessionId}`)}</li>`);
+	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`)}</li>`);
 	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
 	// The poll re-renders this tab: unsaved label text and the cursor survive it.
 	const prev = $('#ovLabels');
@@ -737,11 +743,11 @@ function renderOverview(c) {
 			<div>${esc(t('drawer.kind'))}</div><div>${
 				c.agent === 'codex'
 					? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved'))
-					: c.agent === 'opencode'
-						? esc('opencode') + esc(t('drawer.opencodeObserved'))
+					: observedUi(c)
+						? esc(agentLabel(c.agent)) + esc(t('drawer.observed', { source: observedUi(c).source }))
 						: esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
-			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : c.agent === 'opencode' ? 'opencode' : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
+			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : observedUi(c) ? agentLabel(c.agent) : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
 			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
@@ -1016,8 +1022,11 @@ function terminalOptions(c) {
 	// Codex: resume needs the Codex CLI; never automatic, the Desktop app may still hold the session.
 	if (c.agent === 'codex')
 		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.noteCodex') } : { mode: null, note: t('pane.codexNoCli') };
-	if (c.agent === 'opencode')
-		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeOpencode'), auto: false, note: t('pane.noteOpencode') } : { mode: null, note: t('pane.opencodeNoCli') };
+	if (observedUi(c)) {
+		const o = observedUi(c);
+		const agent = agentLabel(c.agent);
+		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeObserved', { cmd: o.resume }), auto: false, note: t('pane.noteObserved', { agent }) } : { mode: null, note: t('pane.observedNoCli', { agent, install: o.install }) };
+	}
 	if (c.kind === 'background' && c.jobId) return { mode: 'attach', label: t('pane.reconnect'), auto: true };
 	if (c.kind === 'interactive' && c.live)
 		return {
@@ -2667,8 +2676,8 @@ function agentRow(a) {
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
 	kv.push([t('inv.model'), esc([a.model.default || t('inv.modelDefault'), a.model.effort && `effort ${a.model.effort}`].filter(Boolean).join(' · '))]);
 	// Files only: an expired login still looks present (found 2026-12-08), so say how to sign in again.
-	const relogin = a.id === 'codex' ? 'codex logout && codex login' : a.id === 'opencode' ? 'opencode auth login' : 'claude auth login';
-	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
+	const relogin = a.id === 'codex' ? 'codex logout && codex login' : OBSERVED_UI[a.id] ? OBSERVED_UI[a.id].relogin : 'claude auth login';
+	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : a.auth.signedIn === null ? t('inv.signInUnknown') : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
 	const u = a.usage || { ready: false };
 	let use = !a.usage ? t('inv.noUsage') : u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
 	if (a.limits) {
@@ -3080,7 +3089,7 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
-const AGENT_LABEL = { claude: 'Claude', codex: 'Codex', opencode: 'opencode' };
+const AGENT_LABEL = AGENT_LABELS;
 /** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
 function openAndStart(key) {
 	if (popped) return toTerminals({ type: 'open', key, start: true });
