@@ -346,6 +346,15 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 8. Turn on "Group by repo". Worktree cards sit under their original repository with a `⑂` chip.
 9. In a session's folder, edit a file and add a new one. Within ~15 s its card shows `+n −n · 2 files`; the Changes tab lists both (verified 2026-12-08).
 
+### Tests
+
+| Command | What it checks | Needs |
+| --- | --- | --- |
+| `npm test` | Parsers (git remotes, instruction files, token usage, branches) and the HTTP API (sign-in, origin and host checks, 400/404 answers, cards from both agents' session files). Each test file starts its own board with a temporary home folder and stand-in `claude` / `codex` CLIs (`test/fixtures/`) | Node and git only. No network, no agent, under 5 s |
+| `npm run smoke` | One short prompt per installed, signed-in agent in a temporary repository; the board must read its session file (version, model, `result:` line). Catches format changes between agent releases | The agents' CLIs, signed in. Uses a few tokens |
+
+Run `npm test` before every commit. Run `npm run smoke` after an agent update.
+
 ## Share it (make the zip)
 
 ```bash

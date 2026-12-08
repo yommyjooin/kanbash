@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/smoke.js",
     "postinstall": "node scripts/postinstall.js",
     "url": "node -e \"const p=require('path'),d=process.env.CLAUDE_BOARD_DIR||p.join(require('os').homedir(),'.claude-board');console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(p.join(d,'token'),'utf8').trim())\"",
     "service:install": "node scripts/service.js install",

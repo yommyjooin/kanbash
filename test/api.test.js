@@ -1,0 +1,127 @@
+'use strict';
+// The board's HTTP API against a server of its own: sign-in, origin and host checks, input checks, and cards built
+// from fixture session files of both agents. Stand-in CLIs (test/fixtures) answer instead of claude and codex.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { repo, iso, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
+
+const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
+const SID = '11111111-2222-4333-8444-555555555555';
+
+test('board API', { skip }, async (t) => {
+	const claudeRepo = repo({ 'CLAUDE.md': '- rule\n' });
+	const codexRepo = repo({ 'AGENTS.md': '- rule\n' });
+	const board = await startBoard({
+		FAKE_CLAUDE_AGENTS: JSON.stringify([{ sessionId: SID, cwd: claudeRepo, state: 'idle', status: 'idle', name: 'fixture session', startedAt: Date.now() - 60000 }]),
+	});
+	t.after(() => board.stop());
+
+	claudeTranscript(board.claudeDir, SID, claudeRepo, [
+		{ type: 'user', sessionId: SID, cwd: claudeRepo, version: '2.1.300', gitBranch: 'main', timestamp: iso(5000), message: { role: 'user', content: 'Add tests' } },
+		{
+			type: 'assistant',
+			sessionId: SID,
+			cwd: claudeRepo,
+			version: '2.1.300',
+			timestamp: iso(4000),
+			message: { id: 'msg_1', role: 'assistant', model: 'claude-test-model', content: [{ type: 'text', text: 'Which runner?\nneeds input: pick node:test or vitest' }], usage: { input_tokens: 10, output_tokens: 5 } },
+		},
+	]);
+	codexRollout(board.codexHome, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', [
+		{ timestamp: iso(9000), type: 'session_meta', payload: { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', cwd: codexRepo, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli', git: { branch: 'main' } } },
+		{ timestamp: iso(8000), type: 'turn_context', payload: { model: 'gpt-test' } },
+		{ timestamp: iso(7000), type: 'event_msg', payload: { type: 'task_started', turn_id: 't1' } },
+		{ timestamp: iso(7000), type: 'event_msg', payload: { type: 'user_message', message: 'Fix the bug' } },
+		{ timestamp: iso(6000), type: 'event_msg', payload: { type: 'agent_message', message: 'Fixed.\nresult: the bug is fixed' } },
+		{ timestamp: iso(6000), type: 'event_msg', payload: { type: 'task_complete', turn_id: 't1', last_agent_message: 'Fixed.\nresult: the bug is fixed' } },
+	]);
+
+	await t.test('sign-in: no cookie 401; the token link sets the cookie; a foreign Host 421', async () => {
+		assert.equal((await request(board.port, 'GET', '/api/board')).status, 401);
+		assert.equal((await request(board.port, 'GET', '/api/board', { cookie: 'deadbeef' })).status, 401);
+		const r = await request(board.port, 'GET', `/?t=${board.token}`);
+		assert.equal(r.status, 302);
+		assert.match(r.headers['set-cookie'][0], /cb_token=[a-f0-9]+; HttpOnly; SameSite=Strict/);
+		assert.equal((await board.req('GET', '/api/board', { headers: { Host: 'evil.example:80' } })).status, 421);
+	});
+
+	await t.test('a write from another origin is 403, even with the cookie', async () => {
+		const r = await board.req('PUT', '/api/settings', { headers: { Origin: 'http://evil.example' }, body: { editor: 'x' } });
+		assert.equal(r.status, 403);
+	});
+
+	await t.test('cards from both agents: version, model, column', async () => {
+		let cards = [];
+		for (let i = 0; i < 30 && cards.length < 2; i++) {
+			cards = (await board.req('GET', '/api/board')).body.cards || [];
+			if (cards.length < 2) await new Promise((r) => setTimeout(r, 200));
+		}
+		const c = cards.find((x) => x.sessionId === SID);
+		assert.ok(c, 'Claude card');
+		assert.equal(c.version, '2.1.300');
+		assert.equal(c.model, 'claude-test-model');
+		assert.equal(c.column, 'needs', 'a needs input: line puts it in In Review');
+		assert.equal(c.needs[0].text, 'pick node:test or vitest');
+		const x = cards.find((y) => y.agent === 'codex');
+		assert.ok(x, 'Codex card');
+		assert.equal(x.version, '0.174.0');
+		assert.equal(x.model, 'gpt-test');
+		assert.equal(x.originator, 'codex_cli_rs');
+		assert.equal(x.result, 'the bug is fixed');
+	});
+
+	await t.test('agents: both CLIs found with their versions; no sign-in in an empty home', async () => {
+		const r = await board.req('GET', '/api/agents?fresh=1');
+		assert.equal(r.status, 200);
+		const by = Object.fromEntries(r.body.agents.map((a) => [a.id, a]));
+		assert.equal(by.claude.cli.version, '9.9.9');
+		assert.equal(by.codex.cli.version, '8.8.8');
+		assert.equal(by.claude.auth.signedIn, false);
+		assert.equal(by.codex.auth.signedIn, false);
+		assert.deepEqual(by.claude.seen, [{ version: '2.1.300', count: 1 }]);
+		assert.equal(r.body.user.codex, null);
+	});
+
+	await t.test('instructions: 404 for a folder the board does not list; state for one it does', async () => {
+		assert.equal((await board.req('GET', '/api/instructions?repo=/nope')).status, 404);
+		assert.equal((await board.req('GET', '/api/instructions')).status, 404);
+		let r;
+		for (let i = 0; i < 30; i++) {
+			r = await board.req('GET', `/api/instructions?repo=${encodeURIComponent(claudeRepo)}`);
+			if (r.status === 200) break;
+			await new Promise((res) => setTimeout(res, 200));
+		}
+		assert.equal(r.status, 200);
+		assert.equal(r.body.state, 'claude-only');
+		const c = await board.req('GET', `/api/instructions?repo=${encodeURIComponent(codexRepo)}`);
+		assert.equal(c.body.state, 'codex-only');
+	});
+
+	await t.test('bad input: 400 with a reason, 404 for unknown cards', async () => {
+		const cases = [
+			['PUT', '/api/settings', {}, 400],
+			['PUT', '/api/settings', { editor: 'a\nb' }, 400],
+			['PUT', '/api/settings', { roots: 'not a list' }, 400],
+			['PUT', '/api/hosting', {}, 400],
+			['PUT', '/api/hosting', { host: 'github.com', service: 'nope' }, 400],
+			['POST', '/api/cards', {}, 400],
+			['POST', '/api/converse', {}, 400],
+			['GET', '/api/cards/nope/detail', undefined, 404],
+			['GET', '/api/cards/nope/base', undefined, 404],
+		];
+		for (const [method, p, body, want] of cases) {
+			const r = await board.req(method, p, { body });
+			assert.equal(r.status, want, `${method} ${p} ${JSON.stringify(body)}`);
+			assert.ok(r.body && r.body.error, `${method} ${p}: an error message`);
+		}
+	});
+
+	await t.test('inbox: Mark as done hides the item', async () => {
+		const before = (await board.req('GET', '/api/board')).body.inbox;
+		const item = before.find((i) => i.text === 'pick node:test or vitest');
+		assert.ok(item);
+		assert.equal((await board.req('POST', `/api/inbox/${encodeURIComponent(item.id)}/dismiss`)).status, 200);
+		const after = (await board.req('GET', '/api/board')).body.inbox;
+		assert.ok(!after.some((i) => i.id === item.id));
+	});
+});
