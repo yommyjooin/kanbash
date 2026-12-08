@@ -5,6 +5,7 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 const I18N = {
 	ko: {
+		'newTask.titlePh': '예: 로그인 리다이렉트 고치기',
 		'pane.hintPopout': '보드에서 카드를 클릭하면 이 창에 열립니다. 창을 닫으면 터미널이 보드로 돌아갑니다.',
 		'pane.popout': '새 창으로 분리',
 		'pane.popoutTip': '터미널을 별도 창으로 엽니다. 다른 모니터로 옮기거나 크기를 따로 조절할 수 있습니다',
@@ -311,6 +312,7 @@ const I18N = {
 		'misc.time': '시각',
 	},
 	en: {
+		'newTask.titlePh': 'e.g. Fix the login redirect',
 		'pane.hintPopout': 'Click a card on the board to open it here. Close this window to put the terminals back in the board.',
 		'pane.popout': 'Open in new window',
 		'pane.popoutTip': 'Open the terminals in their own window. Move it to another screen or size it on its own',
