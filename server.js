@@ -20,6 +20,7 @@ const agentsInfo = require('./lib/agents');
 const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
+const { cleanLabels } = require('./lib/labels');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
@@ -82,6 +83,7 @@ async function board() {
 	for (const c of live.cards) {
 		c.spec = s.specs[c.key] || (c.jobId && s.specs[c.jobId]) || null;
 		c.archived = !!s.archived[c.key];
+		c.labels = s.labels[c.key] || (c.jobId && s.labels[c.jobId]) || [];
 		known.add(c.jobId);
 		known.add(c.sessionId);
 	}
@@ -96,6 +98,7 @@ async function board() {
 			jobId: bc.jobId || null,
 			name: bc.title,
 			cwd: bc.cwd,
+			labels: bc.labels || [],
 			kind: 'board',
 			column: bc.jobId ? 'working' : 'backlog',
 			state: bc.jobId ? 'starting' : 'backlog',
@@ -366,9 +369,12 @@ async function api(req, res, url) {
 		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
 		const cwd = findRepo ? startDir() : expandHome(b.cwd);
 		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
+		const labels = cleanLabels(b.labels);
+		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
+			labels,
 			spec: cleanSpec(b),
 			options: {
 				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
@@ -475,6 +481,17 @@ async function api(req, res, url) {
 		if (!b) return send(res, 400, { error: 'invalid JSON' });
 		store.setSpec(decodeURIComponent(m[1]), cleanSpec(b));
 		return send(res, 200, { ok: true });
+	}
+	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/labels$/))) {
+		// Phase L: { labels: [..] } replaces the card's labels. Kept under the card key, so they outlive the session.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = await readBody(req);
+		const labels = b && cleanLabels(b.labels);
+		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
+		store.setLabels(c.key, labels, c.jobId);
+		c.labels = labels; // the next poll rebuilds the board; answer from now on with the new list
+		return send(res, 200, { labels });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/draft-spec$/))) {
 		const c = findCard(decodeURIComponent(m[1]));

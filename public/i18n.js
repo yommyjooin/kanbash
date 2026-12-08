@@ -5,6 +5,14 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
 const I18N = {
 	ko: {
+		'label.title': '라벨',
+		'label.all': '모든 라벨',
+		'label.filterTip': '이 라벨이 붙은 카드만 보여 줍니다',
+		'label.ph': '쉼표로 구분 · 예: 버그, 고객A',
+		'label.note': '보드에만 저장됩니다. 저장소나 에이전트 파일에는 쓰지 않습니다.',
+		'label.save': '저장',
+		'label.saved': '라벨을 저장했습니다',
+		'label.chipTip': '이 라벨로 거르기',
 		'newTask.titlePh': '예: 로그인 리다이렉트 고치기',
 		'pane.hintPopout': '보드에서 카드를 클릭하면 이 창에 열립니다. 창을 닫으면 터미널이 보드로 돌아갑니다.',
 		'pane.popout': '새 창으로 분리',
@@ -516,6 +524,14 @@ const I18N = {
 		'misc.time': '시각',
 	},
 	en: {
+		'label.title': 'Labels',
+		'label.all': 'All labels',
+		'label.filterTip': 'Show only the cards with this label',
+		'label.ph': 'Comma-separated · e.g. bug, client-a',
+		'label.note': 'Saved on the board only. Never written to the repository or the agent files.',
+		'label.save': 'Save',
+		'label.saved': 'Labels saved',
+		'label.chipTip': 'Filter by this label',
 		'newTask.titlePh': 'e.g. Fix the login redirect',
 		'pane.hintPopout': 'Click a card on the board to open it here. Close this window to put the terminals back in the board.',
 		'pane.popout': 'Open in new window',

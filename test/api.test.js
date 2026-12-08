@@ -125,6 +125,34 @@ test('board API', { skip }, async (t) => {
 		}
 	});
 
+	await t.test('labels: set, shown on the card, cleared; bad input 400; unknown card 404', async () => {
+		const put = (key, labels) => board.req('PUT', `/api/cards/${encodeURIComponent(key)}/labels`, { body: { labels } });
+		const r = await put(SID, 'bug, Client A, BUG');
+		assert.equal(r.status, 200);
+		assert.deepEqual(r.body.labels, ['bug', 'Client A']);
+		const card = () => board.req('GET', '/api/board').then((x) => x.body.cards.find((c) => c.sessionId === SID));
+		for (let i = 0; i < 30 && !(await card()).labels.length; i++) await new Promise((res) => setTimeout(res, 200));
+		assert.deepEqual((await card()).labels, ['bug', 'Client A']);
+		assert.equal((await put(SID, ['x'.repeat(33)])).status, 400);
+		assert.equal((await put('nope', ['a'])).status, 404);
+		assert.deepEqual((await put(SID, '')).body.labels, []);
+	});
+
+	await t.test('labels: a backlog card keeps the labels it was made with', async () => {
+		const r = await board.req('POST', '/api/cards', { body: { title: 'later', cwd: codexRepo, labels: 'ops, docs' } });
+		assert.equal(r.status, 201);
+		assert.deepEqual(r.body.labels, ['ops', 'docs']);
+		let c;
+		for (let i = 0; i < 30 && !c; i++) {
+			c = (await board.req('GET', '/api/board')).body.cards.find((x) => x.key === 'card:' + r.body.id);
+			if (!c) await new Promise((res) => setTimeout(res, 200));
+		}
+		assert.equal(c.column, 'backlog');
+		assert.deepEqual(c.labels, ['ops', 'docs']);
+		const bad = await board.req('POST', '/api/cards', { body: { title: 'x', cwd: codexRepo, labels: ['a,b'] } });
+		assert.equal(bad.status, 400);
+	});
+
 	await t.test('inbox: Mark as done hides the item', async () => {
 		const before = (await board.req('GET', '/api/board')).body.inbox;
 		const item = before.find((i) => i.text === 'pick node:test or vitest');

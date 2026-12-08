@@ -120,17 +120,51 @@ function cardByKey(key) {
 	return key ? board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) : null;
 }
 
+// Label filter (Phase L): one label at a time; '' shows every card. Kept across reloads.
+let labelFilter = store.get('cb_label', '');
+const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
+
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
 	const showArchived = $('#showArchived').checked;
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
+		if (labelFilter && !hasLabel(c, labelFilter)) return false;
 		if (!q) return true;
-		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent)].some((v) => String(v || '').toLowerCase().includes(q));
+		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
 }
 
+/** The filter's options: every label on the board, case ignored, A–Z. Hidden while no card has one. */
+function renderLabelFilter() {
+	const by = new Map();
+	for (const c of board.cards) for (const l of c.labels || []) if (!by.has(l.toLowerCase())) by.set(l.toLowerCase(), l);
+	if (labelFilter && !by.has(labelFilter.toLowerCase())) by.set(labelFilter.toLowerCase(), labelFilter);
+	const all = [...by.values()].sort((a, b) => a.localeCompare(b));
+	const sel = $('#labelFilter');
+	sel.hidden = !all.length;
+	const html = `<option value="">${esc(t('label.all'))}</option>` + all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+	if (sel.dataset.html !== html) {
+		sel.innerHTML = html;
+		sel.dataset.html = html;
+	}
+	sel.value = labelFilter;
+}
+function setLabelFilter(l) {
+	labelFilter = l || '';
+	store.set('cb_label', labelFilter);
+	renderBoard();
+}
+$('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+function labelsHtml(c) {
+	if (!c.labels || !c.labels.length) return '';
+	return `<div class="card-labels">${c.labels
+		.map((l) => `<span class="chip label ${labelFilter && l.toLowerCase() === labelFilter.toLowerCase() ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.join('')}</div>`;
+}
+
 function renderBoard() {
+	renderLabelFilter();
 	const cards = visibleCards();
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
@@ -383,6 +417,7 @@ function cardHtml(c, inPane) {
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
+		${labelsHtml(c)}
 		${subsHtml(c)}
 		${cardLinksHtml(c)}
 		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
@@ -403,6 +438,8 @@ $('#board').addEventListener('click', (e) => {
 	const ov = e.target.closest('[data-overlap]');
 	if (ov) return openOverlap(ov.dataset.overlap, ov);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
+	const lb = e.target.closest('[data-label]');
+	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -636,10 +673,15 @@ function renderOverview(c) {
 	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
 	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : 'claude --resume'} ${c.sessionId}`)}</li>`);
 	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
+	// The poll re-renders this tab: unsaved label text and the cursor survive it.
+	const prev = $('#ovLabels');
+	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
+	const savedLabels = (c.labels || []).join(', ');
 	$('#tab-overview').innerHTML = `
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
+		<div class="sec"><h3>${esc(t('label.title'))}</h3><form class="label-edit" id="ovLabels" data-key="${esc(c.key)}" data-saved="${esc(savedLabels)}"><input class="input" name="labels" autocomplete="off" value="${esc(savedLabels)}" placeholder="${esc(t('label.ph'))}" /><button class="btn" type="submit">${esc(t('label.save'))}</button></form><div class="muted small">${esc(t('label.note'))}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.doing'))}</h3><div>${esc(s.doing || c.detail || c.lastPrompt || '—')}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
@@ -667,6 +709,27 @@ function renderOverview(c) {
 			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
 	fillOverviewInstructions(c);
+	if (keep) {
+		const inp = $('#ovLabels').labels;
+		inp.value = keep.value;
+		if (keep.focus) {
+			inp.focus();
+			inp.setSelectionRange(keep.at, keep.at);
+		}
+	}
+	$('#ovLabels').addEventListener('submit', async (e) => {
+		e.preventDefault();
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/labels`, { method: 'PUT', body: { labels: e.target.labels.value } });
+			c.labels = r.labels;
+			e.target.dataset.saved = r.labels.join(', ');
+			e.target.labels.value = e.target.dataset.saved;
+			toast(t('label.saved'));
+			renderBoard();
+		} catch (err) {
+			toast(err.message);
+		}
+	});
 }
 /** The card's own repository: what each agent reads there (Phase 1b). Filled after the overview renders. */
 async function fillOverviewInstructions(c) {

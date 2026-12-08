@@ -1238,6 +1238,10 @@ body.popout .term-panel {
 	flex: 0 1 220px;
 	min-width: 110px;
 }
+.topbar #labelFilter {
+	flex: 0 1 140px;
+	min-width: 90px;
+}
 .topbar #updated {
 	flex-shrink: 1;
 	min-width: 0;
@@ -1817,4 +1821,33 @@ body.no-changes #dTabs [data-tab='changes'] {
 body.resizing {
 	cursor: ew-resize;
 	user-select: none;
+}
+
+/* Labels (Phase L): outlined so they never read as a status chip */
+.card-labels {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 6px;
+}
+.chip.label {
+	background: transparent;
+	border: 1px solid var(--fg-3);
+	color: var(--fg-2);
+	font-weight: 500;
+	max-width: 160px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.chip.label.on {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.label-edit {
+	display: flex;
+	gap: 6px;
+}
+.label-edit .input {
+	flex: 1;
 }

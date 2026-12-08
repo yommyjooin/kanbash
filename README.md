@@ -62,7 +62,7 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | Variable | Default | Use |
 | --- | --- | --- |
 | `CLAUDE_BOARD_PORT` | `4777` | Listen port (always `127.0.0.1`) |
-| `CLAUDE_BOARD_DIR` | `~/.claude-board` | Board data: token, specs, backlog cards, dismissed inbox items, settings |
+| `CLAUDE_BOARD_DIR` | `~/.claude-board` | Board data: token, specs, labels, backlog cards, dismissed inbox items, settings |
 | `CLAUDE_BOARD_ROOTS` | (settings, else detected) | Repository folders, separated by `:` (`;` on Windows). Overrides the Settings list |
 | `CLAUDE_BOARD_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
 | `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
@@ -236,6 +236,19 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V | (local) | Copy the selection / paste |
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
+
+## Labels
+
+Free-text labels group cards without an issue tracker (for example a client, a topic, or "later").
+
+| Where | What |
+| --- | --- |
+| New task | "Labels" field, comma-separated |
+| Overview tab | Edit the list, then Save; an empty list clears it |
+| Card | Outlined chips; click one to filter by it, click again to clear |
+| Top bar | "All labels" list filters the board; hidden while no card has a label |
+
+Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicates with other letter case are dropped. Labels live in `board.json` only, never in a repository or an agent's files. A backlog card's labels move to its session when it starts.
 
 ## Editing a card's spec
 
