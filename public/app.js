@@ -291,6 +291,8 @@ function renderDrawerHead(c) {
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
+	if (c.jobId && c.kind === 'background')
+		acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
 	);
@@ -308,6 +310,9 @@ $('#dActions').addEventListener('click', async (e) => {
 			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
 			toast(r.output || t('drawer.stopped'));
+		} else if (act === 'remove') {
+			if (!confirm(t('drawer.confirmRemove', { name: c.name }))) return;
+			if (await removeSession(c)) closeDetails();
 		} else if (act === 'delete') {
 			if (!confirm(t('drawer.confirmDelete'))) return;
 			await api(`/api/cards/${encodeURIComponent(c.key)}`, { method: 'DELETE' });
@@ -321,6 +326,27 @@ $('#dActions').addEventListener('click', async (e) => {
 	}
 	refresh();
 });
+
+/** `claude rm`, then at most one override the CLI itself offered, each behind its own confirm. True when removed. */
+async function removeSession(c) {
+	let force;
+	for (;;) {
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/remove`, { method: 'POST', body: force ? { force } : {} });
+			toast(r.output || t('drawer.removed'));
+			return true;
+		} catch (err) {
+			const d = err.data || {};
+			if (d.code !== 'rm-refused' || force) throw err;
+			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : null;
+			if (!force) {
+				alert(t('drawer.removeRefused', { output: d.output }));
+				return false;
+			}
+			if (!confirm(t(force === 'discard' ? 'drawer.confirmDiscard' : 'drawer.confirmForceWt', { output: d.output }))) return false;
+		}
+	}
+}
 
 function toast(text) {
 	const el = document.createElement('div');

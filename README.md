@@ -219,6 +219,20 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 
 Delivery types one lead sentence as the user's own words, then pastes the card. A message that is only a paste reads as quoted material, and the session does not treat it as an instruction (observed 2026-12-07).
 
+## End or remove a session
+
+| Goal | Where | What happens |
+| --- | --- | --- |
+| Close the view only | ✕ on the pane | Detaches. A background session keeps running |
+| End an interactive session | `/exit` in the session | The process ends; the card moves to Done |
+| Stop a background session | Drawer → **Stop session** (`claude stop`) | It stops; `claude attach <id>` resumes it |
+| Hide a card | Drawer → **Archive** | Board only; nothing is deleted. "Include archived" shows it again |
+| Remove a background session | Drawer → **Remove** (`claude rm`) | Leaves the list; its worktree is deleted only when safe. The conversation stays (`claude --resume`) |
+
+- When `claude rm` refuses (unpushed commits, uncommitted changes, a worktree it cannot delete), the board shows its message. If the CLI names an override, the board offers it behind a second confirm.
+- The override value always comes from the CLI's own message for that session; the browser cannot send one.
+- The board does not end interactive sessions: that would mean killing a process in your terminal.
+
 ## Archive
 
 "Archive" hides a card from the board and its items from the inbox. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.

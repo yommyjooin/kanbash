@@ -321,11 +321,46 @@ async function api(req, res, url) {
 			send(res, err ? 502 : 200, { output: String(out || errOut || (err && err.message)).trim() }),
 		);
 	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/remove$/))) {
+		const key = decodeURIComponent(m[1]);
+		const c = findCard(key);
+		if (!c || !c.jobId || c.kind !== 'background') return send(res, 400, { error: 'only background sessions can be removed here' });
+		const b = (await readBody(req)) || {};
+		const offer = rmOffers.get(c.jobId) || {};
+		const args = ['rm', c.jobId];
+		// An override flag is sent only with the value `claude rm` itself reported for this session, never one from the client.
+		if (b.force === 'discard') {
+			if (!offer.discard) return send(res, 409, { error: 'nothing to discard; remove again first', code: 'no-offer' });
+			args.push('--discard-unpushed', offer.discard);
+		} else if (b.force === 'worktree') {
+			if (!offer.worktree) return send(res, 409, { error: 'no worktree to force; remove again first', code: 'no-offer' });
+			args.push('--force-remove-worktree', offer.worktree);
+		} else if (b.force !== undefined) return send(res, 400, { error: 'force must be discard or worktree' });
+		return runClaude(args, { timeout: 60000 }, (err, out, errOut) => {
+			const output = `${out || ''}${errOut || ''}`.trim() || (err && err.message) || '';
+			if (!err) {
+				rmOffers.delete(c.jobId);
+				return send(res, 200, { ok: true, output });
+			}
+			const next = rmOffer(output);
+			rmOffers.set(c.jobId, next);
+			send(res, 409, { error: output, code: 'rm-refused', output, offer: { discard: !!next.discard, worktree: !!next.worktree } });
+		});
+	}
 	if (M === 'POST' && (m = p.match(/^\/api\/inbox\/([^/]+)\/dismiss$/))) {
 		store.dismiss(decodeURIComponent(m[1]));
 		return send(res, 200, { ok: true });
 	}
 	send(res, 404, { error: 'not found' });
+}
+
+// `claude rm` refuses when the worktree has unpushed commits or cannot be deleted, and names the override:
+// --discard-unpushed <commit>@<worktree-id> or --force-remove-worktree <worktree-id>. Kept per job for one confirm.
+const rmOffers = new Map();
+function rmOffer(output) {
+	const d = /--discard-unpushed[\s=]+`?([0-9a-f]{7,64}@[\w.-]+)/.exec(output);
+	const w = /--force-remove-worktree[\s=]+`?([\w.-]+)/.exec(output);
+	return { discard: d ? d[1] : null, worktree: w ? w[1] : null };
 }
 
 function settingsView() {
