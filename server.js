@@ -21,7 +21,7 @@ const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
+const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
 function readText(f) {
@@ -413,10 +413,11 @@ async function api(req, res, url) {
 	}
 	if (M === 'GET' && p === '/api/instructions') {
 		// One repository's instruction files per agent. Only repositories of the board's cards (never a free path).
-		const top = url.searchParams.get('repo') || '';
+		const want = url.searchParams.get('repo');
 		const cards = lastBoard.cards.filter((c) => !c.archived);
-		const known = new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top));
-		if (!known.has(top)) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
+		const known = new Map((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => [pathKey(r.top), r.top]));
+		const top = want && known.get(pathKey(want)); // read the board's own spelling of the folder, never the query's
+		if (!top) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
 		return send(res, 200, instructions.forRepo(top));
 	}
 	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {

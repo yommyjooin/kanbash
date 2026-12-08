@@ -3,7 +3,9 @@
 // from fixture session files of both agents. Stand-in CLIs (test/fixtures) answer instead of claude and codex.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { repo, iso, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
+const fs = require('fs');
+const path = require('path');
+const { tmp, repo, iso, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 const SID = '11111111-2222-4333-8444-555555555555';
@@ -96,6 +98,12 @@ test('board API', { skip }, async (t) => {
 		assert.equal(r.body.state, 'claude-only');
 		const c = await board.req('GET', `/api/instructions?repo=${encodeURIComponent(codexRepo)}`);
 		assert.equal(c.body.state, 'codex-only');
+		// Rule 9: another spelling of a listed folder (here a symlink) is the same repository.
+		const link = path.join(tmp(), 'link');
+		fs.symlinkSync(claudeRepo, link);
+		const l = await board.req('GET', `/api/instructions?repo=${encodeURIComponent(link)}`);
+		assert.equal(l.status, 200);
+		assert.equal(l.body.state, 'claude-only');
 	});
 
 	await t.test('bad input: 400 with a reason, 404 for unknown cards', async () => {
