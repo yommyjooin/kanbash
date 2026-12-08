@@ -21,6 +21,7 @@ const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
+const { applyIdentity } = require('./lib/identity');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
@@ -85,6 +86,7 @@ async function board() {
 	} catch (e) {
 		console.error('codex provider:', e.message);
 	}
+	for (const c of live.cards) applyIdentity(c); // Phase 2a: one repository per git common dir
 	const s = store.load();
 	const known = new Set();
 	for (const c of live.cards) {
