@@ -69,7 +69,8 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
 | `CLAUDE_BOARD_EXTRA_PATH` | (none) | More folders to search for agent CLIs, separated by `:` (`;` on Windows). The board also checks `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`, `~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin`, then asks your login shell |
 | `CLAUDE_BOARD_TMUX` | (found on PATH) | Full path of `tmux` (3.2 or later) for hosted Codex tasks; empty turns tmux off, and the board holds the terminal itself |
-| `CLAUDE_BOARD_CODEX_DAYS` | `30` | How many days of Codex sessions show as cards |
+| `CLAUDE_BOARD_CODEX_DAYS` | `30` | How many days of Codex and opencode sessions show as cards |
+| `CLAUDE_BOARD_OPENCODE` | (found on PATH) | Full path of the `opencode` executable |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's own setting; the board reads from the same place |
 | `CODEX_HOME` | `~/.codex` | Codex's own setting; the board reads from the same place |
 
@@ -83,6 +84,7 @@ UI labels below are the English ones; switch with KO / EN in the top bar.
 | --- | --- | --- |
 | Claude Code | Everything in this README | `claude` CLI |
 | Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>`. New task with Agent **Codex** runs it hosted (below) | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue or start a session; tmux to keep hosted tasks over a board restart |
+| opencode | Read-only cards for top-level sessions of the last 30 days: folder, title, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. In Progress while a run has not finished and opencode's background server runs. "Open terminal" runs `opencode -s <id>`. No Remove, Ask or hosted start yet | `opencode.db` in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (`OPENCODE_DB` for another file), read with the system `sqlite3` or `node:sqlite`; the `opencode` CLI to continue a session |
 
 **Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
 
@@ -389,6 +391,8 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=… from-name=…>`. The nth sent copy pairs with the nth received copy, so a repeated message stays two entries |
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
+
+opencode: `session_v2`, `session_message` and `session_part` in `opencode.db`, opened read-only (the file is in WAL mode and opencode writes it). `~/.local/state/opencode/service.json` gives the pid of its background server; the board does not read its password. Checked with opencode 2.4.6.
 
 ## Security
 

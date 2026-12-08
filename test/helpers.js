@@ -120,6 +120,9 @@ async function startBoard(env = {}, opts = {}) {
 			CODEX_HOME: codexHome,
 			CLAUDE_BOARD_CLAUDE: path.join(__dirname, 'fixtures', 'fake-claude.js'),
 			CLAUDE_BOARD_CODEX: path.join(__dirname, 'fixtures', 'fake-codex.js'),
+			CLAUDE_BOARD_OPENCODE: path.join(__dirname, 'fixtures', 'fake-opencode.js'),
+			XDG_DATA_HOME: path.join(home, '.local', 'share'), // opencode's database: never the real one
+			XDG_STATE_HOME: path.join(home, '.local', 'state'),
 			...env,
 		},
 		stdio: ['ignore', 'pipe', 'pipe'],
