@@ -291,6 +291,9 @@ function reviewItems(cards, s) {
 		else if (c.needs.length && !working) c.column = 'needs';
 		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
 		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
+		// Latest "Mark reviewed" on this card: the card shows a check mark while nothing new came after it.
+		const mine = Object.entries(s.dismissed).filter(([id]) => id.startsWith(c.key + ':')).map(([, at]) => at);
+		c.reviewedAt = mine.length ? mine.sort().pop() : null;
 	}
 }
 
@@ -738,6 +741,9 @@ async function api(req, res, url) {
 		if (agent !== 'claude' && !HOSTED_AGENTS.includes(agent)) return send(res, 400, { error: `agent must be one of claude, ${HOSTED_AGENTS.join(', ')}`, code: 'bad-agent' });
 		if (agent === 'codex' && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found', code: 'no-cli' });
 		if (OBSERVED[agent] && !OBSERVED[agent].BIN) return send(res, 400, { error: `${OBSERVED[agent].label} CLI not found`, code: 'no-cli' });
+		// A model name the board cannot pass on is an error, not a silent "default model".
+		const model = b.model === undefined || b.model === null || b.model === '' ? null : String(b.model);
+		if (model !== null && !/^[\w.\-/\[\]:]{1,60}$/.test(model)) return send(res, 400, { error: 'Model name: 1 to 60 characters, letters, digits and . _ - / [ ] :', code: 'bad-model' });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
@@ -745,7 +751,7 @@ async function api(req, res, url) {
 			spec: cleanSpec(b),
 			options: {
 				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
-				model: /^[\w.-]{1,40}$/.test(b.model || '') ? b.model : null,
+				model,
 				findRepo,
 				agent,
 				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".

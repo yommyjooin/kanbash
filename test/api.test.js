@@ -165,6 +165,19 @@ test('board API', { skip }, async (t) => {
 		assert.equal(bad.status, 400);
 	});
 
+	await t.test('new task: a model name the board cannot pass on is a 400 bad-model, not a silent default', async () => {
+		const post = (model) => board.req('POST', '/api/cards', { body: { title: 'm', cwd: codexRepo, model } });
+		for (const bad of ['has space', '--x;rm', 'a'.repeat(61), '$(x)']) {
+			const r = await post(bad);
+			assert.equal(r.status, 400, bad);
+			assert.equal(r.body.code, 'bad-model');
+		}
+		const ok = await post('anthropic/claude-sonnet-4.5:beta[1m]');
+		assert.equal(ok.status, 201);
+		assert.equal(ok.body.options.model, 'anthropic/claude-sonnet-4.5:beta[1m]');
+		assert.equal((await post('')).body.options.model, null);
+	});
+
 	await t.test('worktrees (2a): listed per board repository; remove only a safe one, only in a listed repository', async () => {
 		const wt = require('../lib/worktrees');
 		const safe = await wt.add(claudeRepo, 'api-safe');
@@ -266,7 +279,17 @@ test('board API', { skip }, async (t) => {
 		assert.equal((await board.req('POST', `/api/inbox/${encodeURIComponent(item.id)}/dismiss`)).status, 200);
 		const after = (await board.req('GET', '/api/board')).body.inbox;
 		assert.ok(!after.some((i) => i.id === item.id));
+		// The card keeps a "reviewed" time for the ✓ marker.
+		assert.ok((await board.req('GET', '/api/board')).body.cards.some((c) => c.reviewedAt));
 	});
+});
+
+test('a CLAUDE_BOARD_CLAUDE path that does not exist counts as "Claude not found"', { skip }, async (t) => {
+	const board = await startBoard({ CLAUDE_BOARD_CLAUDE: '/nonexistent/kanbash-test/claude' });
+	t.after(() => board.stop());
+	const r = (await board.req('GET', '/api/board')).body;
+	assert.equal(r.clis.claude, false);
+	assert.equal(r.error, 'claude-not-found');
 });
 
 test('codex originOf: known originator/source pairs; unknown stays other', () => {

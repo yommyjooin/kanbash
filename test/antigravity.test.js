@@ -113,7 +113,7 @@ test('antigravity: conversations from conversation_summaries.db, columns, resume
 	const by = Object.fromEntries(cards.map((c) => [c.sessionId, c]));
 	assert.deepEqual(Object.keys(by).sort(), ['conv-done-0001', 'conv-kill-0006', 'conv-need-0005', 'conv-nofld-009', 'conv-run-00002', 'conv-stale-004', 'conv-wait-0003'], 'no sub-conversations or old ones');
 	const done = by['conv-done-0001'];
-	assert.deepEqual([done.key, done.kind, done.title, done.model, done.column], ['antigravity:conv-done-0001', 'observed', 'Fix the port check', 'default', 'idle']);
+	assert.deepEqual([done.key, done.kind, done.title, done.model, done.column], ['antigravity:conv-done-0001', 'observed', 'Fix the port check', null, 'idle']);
 	assert.equal(fs.realpathSync(done.cwd), fs.realpathSync(dir));
 	assert.equal(done.result, 'the port file is written');
 	assert.ok(Math.abs(Date.parse(done.updatedAt) - (now - 60000)) < 1000, 'gorm time with an offset');

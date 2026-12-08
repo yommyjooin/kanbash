@@ -1,6 +1,6 @@
 # Kanbash
 
-A local kanban for every coding-agent session on your machine (Claude Code; Codex read-only). Click a card to open its terminal and keep working. Decisions the sessions wait on collect in one inbox. The UI is in Korean or English (KO / EN switch in the top bar).
+A local kanban for every coding-agent session on your machine (Claude Code, Codex, opencode, Antigravity). Click a card to open its terminal and keep working. Questions and results that wait on you collect in the In Review column. The UI is in Korean or English (KO / EN switch in the top bar).
 
 Formerly "Claude Board". These names stay, so existing installs keep working: the data folder `~/.claude-board`, the `CLAUDE_BOARD_*` environment variables, the service names `local.claude-board` / `claude-board.service`, and the keychain service `claude-board`.
 
@@ -9,7 +9,7 @@ Formerly "Claude Board". These names stay, so existing installs keep working: th
 | Item | Needed |
 | --- | --- |
 | Node.js | 20 or newer |
-| Claude Code CLI | Installed and signed in (`claude --version` works). Background sessions (`claude --bg`, `claude agents`) are what the board shows and attaches to |
+| Claude Code CLI | Needed for Claude Code sessions: installed and signed in (`claude --version` works). Background sessions (`claude --bg`, `claude agents`) are what the board shows and attaches to. Without it the board lists no Claude sessions; the other agents still work |
 | macOS | Nothing else |
 | Linux | A C++ toolchain for node-pty: `python3`, `make`, `g++` (Debian/Ubuntu: `sudo apt install build-essential python3`) |
 | Windows | Nothing else (node-pty ships Windows binaries). Status: experimental, untested |
@@ -63,7 +63,7 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | Variable | Default | Use |
 | --- | --- | --- |
 | `CLAUDE_BOARD_PORT` | `4777` | Listen port (always `127.0.0.1`) |
-| `CLAUDE_BOARD_DIR` | `~/.claude-board` | Board data: token, specs, labels, backlog cards, dismissed inbox items, settings |
+| `CLAUDE_BOARD_DIR` | `~/.claude-board` | Board data: token, specs, labels, backlog cards, dismissed In Review items, settings |
 | `CLAUDE_BOARD_ROOTS` | (settings, else detected) | Repository folders, separated by `:` (`;` on Windows). Overrides the Settings list |
 | `CLAUDE_BOARD_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
 | `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
@@ -91,15 +91,15 @@ UI labels below are the English ones; switch with KO / EN in the top bar.
 
 **Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
 
-A badge shows each card's agent when the board has more than one. Codex sessions cannot send or receive session messages and cannot be stopped from the board. Plan for more agents: `docs/plans/multi-agent.md` (in the repository, not in the zip).
+A badge shows each card's agent when the board has more than one. Claude Code and Codex use the message tools (see "Messages between agents"); opencode and Antigravity cannot send or read messages yet. Only background Claude sessions have **Stop session**; other agents end in their own terminal, and Remove works as the table in "End or remove a session" says. Plan for more agents: `docs/plans/multi-agent.md` (in the repository, not in the zip).
 
 ## Terms
 
 | Term | Meaning |
 | --- | --- |
-| Card | One Claude Code session, or one backlog task made on the board |
+| Card | One session of any agent, or one backlog task made on the board |
 | Spec | Goal, doing now, do, don't, done when, how to verify. Stored by the board, not by Claude Code |
-| Inbox item | Something a session waits on you for |
+| In Review item | A question, an approval or a result that waits on you |
 | Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
 | Interactive session | A session running in some terminal window; the board cannot take over that window |
 | Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
@@ -111,8 +111,8 @@ A badge shows each card's agent when the board has more than one. Codex sessions
 | --- | --- |
 | Backlog | Board card not started |
 | In Progress | Job state `working` or process status `busy` |
-| In Review | Anything in the card's needs list (see Inbox). Formerly "Needs you" |
-| Idle | Process alive, nothing pending |
+| In Review | Anything in the card's needs list (see In Review sources). Formerly "Needs you" |
+| Idle | Claude: the session process is alive, nothing pending. Codex, opencode, Antigravity: the session wrote in the last 2 hours (they report no process state) |
 | Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
 ## Subagents
@@ -204,17 +204,17 @@ Agents can message each other and you through the board's own tools. Settings �
 - Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.
-- Mark as done on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
+- Mark reviewed on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
 - The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and checks the shim's claim against that process and its parents (ADR 0003), so a model cannot choose who it speaks as. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
 
-## Inbox sources
+## In Review sources
 
 1. `needs` in `~/.claude/jobs/<id>/state.json` (set by the daemon).
 2. An `AskUserQuestion` with no answer yet in the transcript.
 3. A `needs input:` line in the last assistant message, when the session is not working.
 4. Job state `blocked` with none of the above (shows the job detail).
 
-"Mark as done" hides an item. The same text never comes back. New text from the same session shows as a new item.
+"Mark reviewed" hides an item. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
 
 ## Terminal panel
 
@@ -286,7 +286,7 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
 | Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
 | Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
-| Model | Free text; suggestions come from Codex's own model list. Hidden for opencode |
+| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`. Suggestions come from Codex's own model list. Hidden for opencode |
 | The card | One card: the task joins the agent session it started. Closing the pane only detaches |
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
@@ -340,7 +340,8 @@ Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicate
 | --- | --- | --- |
 | Backlog card | Saved on the card | Sent as the first prompt at start |
 | Background session | Board only; the session does not know | "Save and send to session" types the change into the session (queued if it is busy) |
-| Interactive session in another window | Board only | "Copy message", then paste it in that window |
+| Live hosted task (Codex, opencode, Antigravity) | Board only | "Save and send to session" types the change into the task's terminal. If no pane is attached, the board opens it first |
+| Codex, opencode or Antigravity session the board did not start; interactive Claude session in another window | Board only | "Copy message", then paste it in that terminal |
 
 Delivery types one lead sentence as the user's own words, then pastes the card. A message that is only a paste reads as quoted material, and the session does not treat it as an instruction (observed 2026-12-07).
 
@@ -373,12 +374,12 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 
 ## Archive
 
-"Archive" hides a card from the board and its items from the inbox. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.
+"Archive" hides a card from the board and its items from In Review. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.
 
 ## New task: repository unknown
 
 - The folder field suggests every repository candidate (see Settings), newest activity first, plus chips for recently used folders.
-- "Repository unknown — let Claude find it" starts the session in the first repository folder. Its first prompt tells it to find the repository, state the path with evidence, and write `needs input:` (→ inbox) when two candidates fit equally.
+- "I don't know the repository — let the agent find it" starts the session in the first repository folder. Its first prompt tells it to find the repository, state the path with evidence, and write `needs input:` (→ In Review) when two candidates fit equally.
 
 ## Claude Code updates
 
@@ -423,7 +424,7 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
 | 7 | The token is printed only to an interactive terminal; a service log gets the address without it | `server.js` `shownUrl` | — |
 | 8 | Session text is escaped before it is shown | `public/app.js` `esc` | — |
-| 9 | The board never writes into `~/.claude` | all of `lib/` | — |
+| 9 | The board writes no agent file by itself. Status hooks edit `~/.claude/settings.json` and `~/.codex/hooks.json` only after two clicks on Apply, with a backup first. Message tools run the agent's own `mcp add` | `lib/hookconfig.js`, `lib/mcpconfig.js` | — |
 | 10 | "Stop session" and "Restart all background sessions" ask first | `public/app.js` | — |
 | 11 | Agents never get the board token. Hooks and the MCP tools use the agent token (`events-token`), which opens only `/api/events` and `/mcp` | `server.js` `agentToken` | 401 |
 | 12 | `/mcp` refuses browsers. A tool call needs a session claim that matches the calling process: the board finds that process from the connection, then checks its parents (ADR 0003) | `server.js` `mcpRoute`, `identify`; `lib/peer.js` | 403 |
@@ -458,7 +459,7 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 
 ## Spec drafting
 
-"Draft from transcript" sends a digest (first request, latest prompt, task list, last reply) to `claude -p --model haiku` with tools off. Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and a task list, so the card can track it.
+"Draft from transcript" sends a digest (first request, latest prompt, task list, last reply) to `claude -p --model haiku` with tools off. It always uses Claude, so the button is hidden when the Claude CLI is missing. Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and for an up-to-date plan or todo list in the agent's own tool, so the card can track it.
 
 ## How to check
 

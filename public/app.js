@@ -4,6 +4,8 @@
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
 // Labels are resolved at render time so a language switch applies without a reload.
 const needsLabel = (kind) => (I18N.ko['state.need.' + kind] ? t('state.need.' + kind) : kind);
+/** `t` with a singular form: key.one is used for n = 1 when the language has it ("1 file", not "1 files"). */
+const tn = (key, n, vars) => t(n === 1 && I18N[LANG][key + '.one'] ? key + '.one' : key, { n, ...vars });
 const subLabel = (status) => t('state.sub.' + status);
 const POLL_MS = 4000;
 
@@ -179,7 +181,7 @@ function renderBoard() {
 			.sort((a, b) => (col.id === 'needs' ? (a.reviewRank || 0) - (b.reviewRank || 0) : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
 		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
 		return `<div class="column ${col.id}">
-			<div class="column-head">${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
+			<div class="column-head"${col.id === 'idle' ? ` title="${esc(t('col.idleTip'))}"` : ''}>${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
 			<div class="column-body">${body || `<div class="empty">${esc(t('col.empty'))}</div>`}</div>
 		</div>`;
 	}).join('');
@@ -229,6 +231,10 @@ function subsHtml(c) {
 	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
 }
 
+/** ✓ after "Mark reviewed", until the session does anything new. */
+function reviewedMark(c) {
+	return c.reviewedAt && !c.needs.length && c.column !== 'working' && (!c.updatedAt || c.reviewedAt >= c.updatedAt) ? `<span class="chip" title="${esc(t('review.markTip'))}">✓ ${esc(t('review.marked'))}</span>` : '';
+}
 function stateChip(c) {
 	if (!c) return '';
 	if (c.failed) return `<span class="chip failed">${esc(t('state.failed'))}</span>`;
@@ -268,9 +274,9 @@ function diffstatHtml(c) {
 	if (!view.numbers || !ch || !ch.files) return '';
 	const multi = ch.repos && ch.repos.length > 1;
 	const tip = multi
-		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${t('changes.files', { n: r.files })}`).join('\n')
+		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${tn('changes.files', r.files)}`).join('\n')
 		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
+	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</span>`;
 }
 
 // ---------- base branch (plan changes-view P7) ----------
@@ -338,7 +344,7 @@ function overlapChipHtml(c) {
 	const first = o.others[0];
 	const name = o.others.length > 1 ? t('overlap.andMore', { name: first.name, n: o.others.length - 1 }) : first.name;
 	// Red: the same lines, or the other branch is already in an open pull request (P8).
-	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? t('overlap.chipPr', { n: o.files, name }) : t('overlap.chipFile', { n: o.files, name });
+	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? tn('overlap.chipPr', o.files, { name }) : tn('overlap.chipFile', o.files, { name });
 	const red = o.level === 'lines' || o.pr;
 	return `<div class="card-overlap">${prChipHtml(c)}<button type="button" class="chip click ${red ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
 }
@@ -367,7 +373,7 @@ function openOverlap(key, anchor) {
 							f.level === 'lines' ? `${t('overlap.mine')} ${rng(f.mine)} · ${o.name} ${rng(f.theirs)}` : t('overlap.noLines'),
 						)}</span></div>`,
 				)
-				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(t('overlap.more', { n: o.count - o.files.length }))}</div>` : ''}</div>
+				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(tn('overlap.more', o.count - o.files.length))}</div>` : ''}</div>
 			<div class="ov-who muted">${esc(t('overlap.other', { name: o.name, repo: short(o.otherRepo) }))}${
 				o.pr && /^https:\/\//.test(o.pr.url || '') ? ` · <a class="ov-pr" href="${esc(o.pr.url)}" target="_blank" rel="noopener" title="${esc(o.pr.title || '')}">${esc(t('overlap.inPr', { n: o.pr.number }))}</a>` : ''
 			}</div>
@@ -413,8 +419,16 @@ document.addEventListener('mousedown', (e) => {
 
 /** Codex origin as a word ("Desktop", "CLI", …); the raw originator when the pair is not known. */
 const originLabel = (origin, raw) => (origin && origin !== 'other' ? t('origin.' + origin) : raw || 'Codex');
+/** One word per card kind. Origin (Desktop, CLI) is shown only for sessions the board reads, never for its own cards. */
+function kindLabel(c) {
+	if (c.kind === 'board') return t(c.hosted ? 'kind.interactive' : c.jobId ? 'kind.background' : 'kind.backlog');
+	if (c.kind === 'hosted') return t('kind.interactive');
+	if (c.agent === 'codex') return originLabel(c.origin, c.originator);
+	if (observedUi(c)) return t('origin.cli');
+	return I18N.ko['kind.' + c.kind] ? t('kind.' + c.kind) : c.kind;
+}
 function cardHtml(c, inPane) {
-	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : observedUi(c) ? t('origin.cli') : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	const kind = kindLabel(c);
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
 	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
@@ -424,7 +438,7 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${agentChip}<span class="chip">${esc(kind)}</span>${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${stateChip(c)}${reviewedMark(c)}${agentChip}<span class="chip">${esc(kind)}</span>${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${c.branch && c.branch !== 'HEAD' ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
@@ -499,7 +513,8 @@ function renderDrawerHead(c) {
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
-	const acts = [`<button class="btn primary" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`];
+	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
+	const acts = [`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`];
 	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	if (c.kind !== 'board' && (!c.agent || c.agent === 'claude'))
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
@@ -592,12 +607,20 @@ async function removeSession(c) {
 	}
 }
 
-function toast(text) {
+/** `action` = { label, run }: one button in the toast, for a message the user may want to follow up. */
+function toast(text, action) {
 	const el = document.createElement('div');
 	el.className = 'toast';
 	el.textContent = text;
+	if (action) {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = action.label;
+		b.onclick = () => (el.remove(), action.run());
+		el.append(' ', b);
+	}
 	document.body.appendChild(el);
-	setTimeout(() => el.remove(), 4000);
+	setTimeout(() => el.remove(), action ? 8000 : 4000);
 }
 
 $('#dTabs').addEventListener('click', (e) => {
@@ -674,7 +697,7 @@ function drawChanges(el) {
 	el.innerHTML =
 		tabs +
 		head(sum) +
-		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</div>` +
+		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(tn('changes.files', d.totals.files))}</div>` +
 		[...groups].map(([dir, fs]) => `<div class="cdir mono">${esc(dir || './')}</div>${fs.map(row).join('')}`).join('') +
 		(d.untrackedCut ? `<div class="muted" style="margin-top:8px">${esc(t('changes.cut'))}</div>` : '');
 }
@@ -714,9 +737,10 @@ function renderOverview(c) {
 	const how = [];
 	if (s.verify && s.verify.length) how.push(...s.verify.map((v) => `<li>${esc(v)}</li>`));
 	for (const l of c.links || []) how.push(`<li><a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a></li>`);
-	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
-	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`)}</li>`);
-	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
+	// Commands and files belong to the session info, not to "How to verify" (that list is the user's checks).
+	const resume = [];
+	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
+	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
 	// The poll re-renders this tab: unsaved label text and the cursor survive it.
 	const prev = $('#ovLabels');
 	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
@@ -743,17 +767,21 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.lastReply'))}</h3><pre>${esc(c.lastText || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.info'))}</h3><div class="kv">
 			<div>${esc(t('drawer.kind'))}</div><div>${
-				c.agent === 'codex'
-					? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved'))
-					: observedUi(c)
-						? esc(agentLabel(c.agent)) + esc(t('drawer.observed', { source: observedUi(c).source }))
-						: esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
+				c.hosted
+					? esc(t(c.hosted.via === 'board' ? 'drawer.hostedBoard' : 'drawer.hostedTmux'))
+					: c.agent === 'codex'
+						? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved'))
+						: observedUi(c)
+							? esc(agentLabel(c.agent)) + esc(t('drawer.observed', { source: observedUi(c).source }))
+							: esc(kindLabel(c)) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
 			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : observedUi(c) ? agentLabel(c.agent) : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
-			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
+			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
+			${resume.length ? `<div>${esc(t('drawer.resumeCmd'))}</div><div>${resume.join('<br>')}</div>` : ''}
+			${c.transcript ? `<div>${esc(t('drawer.transcriptRow'))}</div><div>${copyable(short(c.transcript))}</div>` : ''}
 			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
 	fillOverviewInstructions(c);
@@ -837,8 +865,12 @@ function deliveryOf(c) {
 			kind: 'type',
 			note: t('spec.noteType'),
 		};
+	// A live hosted task: the board owns its terminal, so it types into it as it does for a background session.
+	if (c.hosted && c.hosted.alive) return { kind: 'type', note: t('spec.noteHosted') };
 	if (c.live)
 		return { kind: 'copy', note: t('spec.noteCopyLive', { pid: c.pid }) };
+	// Codex and the observed agents report no process state: say what we do not know, not "ended".
+	if (c.live !== false && !c.hosted && c.agent && c.agent !== 'claude') return { kind: 'copy', note: t('spec.noteObserved') };
 	return { kind: 'copy', note: t('spec.noteEnded') };
 }
 
@@ -850,7 +882,7 @@ function renderSpec(c, draft, quiet) {
 	$('#tab-spec').innerHTML = `
 		<div class="notice" style="margin-bottom:10px">${esc(d.note)}</div>
 		<div class="row" style="margin-bottom:12px">
-			${c.kind !== 'board' ? `<button class="btn" id="specDraft">${esc(t('spec.draftBtn'))}</button>` : ''}
+			${c.kind !== 'board' && board.clis && board.clis.claude ? `<button class="btn" id="specDraft" title="${esc(t('spec.draftTip'))}">${esc(t('spec.draftBtn'))}</button>` : ''}
 			<span class="muted small" id="specMsg">${esc(quiet ? '' : draft ? t('spec.draftNote') : c.spec ? '' : t('spec.none'))}</span>
 			<span class="spacer"></span>
 			<button class="btn" id="specSave">${esc(t('spec.save'))}</button>
@@ -872,12 +904,18 @@ function renderSpec(c, draft, quiet) {
 			try {
 				await save();
 				$('#specMsg').textContent = t('spec.sending');
-				const pane = [...panes.values()].find((p) => p.key === c.key && p.ws && p.ws.readyState === 1);
+				const pane = [...panes.values()].find((p) => (p.key === c.key || cardByKey(p.key) === c) && p.ws && p.ws.readyState === 1);
 				if (pane) {
 					// Visible path: type into the pane that is already attached.
-					pane.ws.send(JSON.stringify({ type: 'in', data: `${UPDATE_LEAD}\x1b\r\x1b[200~${specBody(formSpec())}\x1b[201~` }));
+					// Claude takes the lead as typed text and the card as a paste; other agents get all of it as one paste.
+					const data = c.agent && c.agent !== 'claude' ? `\x1b[200~${UPDATE_LEAD}\n\n${specBody(formSpec())}\x1b[201~` : `${UPDATE_LEAD}\x1b\r\x1b[200~${specBody(formSpec())}\x1b[201~`;
+					pane.ws.send(JSON.stringify({ type: 'in', data }));
 					setTimeout(() => pane.ws && pane.ws.send(JSON.stringify({ type: 'in', data: '\r' })), 400);
 					focusPane(pane.id);
+				} else if (c.hosted) {
+					// No terminal attached yet: open it, so the user can press the button again once it is connected.
+					openCardPane(c.key);
+					return ($('#specMsg').textContent = t('spec.openFirst'));
 				} else await api(`/api/cards/${encodeURIComponent(c.key)}/send`, { method: 'POST' });
 				$('#specMsg').textContent = t('spec.sent');
 			} catch (e) {
@@ -1865,14 +1903,14 @@ function drawChangesPane(p) {
 	let sum = '';
 	const notes = [];
 	if (d) {
-		sum = `<span class="mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</span>`;
+		sum = `<span class="mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(tn('changes.files', d.totals.files))}</span>`;
 		if (d.mode === 'turn') {
 			const at = new Date(d.turnAt);
 			const today = at.toDateString() === new Date().toDateString();
 			const time = at.toLocaleString(LANG, today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 			sum += `<span class="muted">${esc(t('changes.sinceTurn', { time }))}</span>`;
 			if (d.late) notes.push(['needs', t('changes.late')]);
-			if (d.skipped) notes.push(['info', t('changes.skipped', { n: d.skipped })]);
+			if (d.skipped) notes.push(['info', tn('changes.skipped', d.skipped)]);
 			if (d.others && d.others.length) notes.push(['needs', t('changes.mixed', { names: d.others.join(', ') })]);
 		} else sum += baseLabelHtml(d);
 	}
@@ -2537,7 +2575,7 @@ function renderHooks() {
 			${hookOpen.has(h.agent) && step ? diffHtml(step.diff) : ''}
 			<div class="row-end">${acts}</div></div>`;
 		})
-		.join('');
+		.join('') + `<div class="muted small">${esc(t('hook.agentsNote'))}</div>`;
 }
 $('#setHooks').addEventListener('click', async (e) => {
 	const show = e.target.closest('[data-hook-show]');
@@ -2591,7 +2629,7 @@ function renderMcp() {
 			<div class="muted small">${esc(t('mcp.command'))}</div>${copyable(m.shell)}
 			<div class="row-end">${acts}</div></div>`;
 		})
-		.join('');
+		.join('') + `<div class="muted small">${esc(t('mcp.agentsNote'))}</div>`;
 }
 $('#setMcp').addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-mcp]');
@@ -2682,7 +2720,8 @@ function agentRow(a) {
 	const kv = [];
 	const where = [];
 	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
-	for (const o of a.apps) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
+	// "? ?" rows are sessions whose file names no origin: nothing to show.
+	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
 	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
@@ -3166,8 +3205,8 @@ $('#newForm').addEventListener('submit', async (e) => {
 		await refresh();
 		const key = 'card:' + card.id;
 		if (startNow) openAndStart(key);
-		else if (popped) toTerminals({ type: 'open', key, start: false });
-		else openCardPane(key);
+		// A backlog card opens no pane by itself: the user is still adding cards.
+		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
 		$('#newError').textContent = err.message;
 	}
