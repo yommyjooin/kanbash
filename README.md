@@ -37,6 +37,7 @@ Open the printed URL once. A cookie keeps you signed in, so `http://127.0.0.1:47
 - `npm run service:status`, `service:restart`, `service:uninstall` manage it.
 - After you change or update the code: `npm run service:restart`.
 - With the service running, `npm start` finds the port in use, prints the URL, opens it and exits.
+- Port: when another program (or another user's board) holds 4777, the board takes the next free port and remembers it in `~/.claude-board/port`; `npm run url` reads it. With `CLAUDE_BOARD_PORT` set, it never moves.
 - The service uses a system node when your current node comes from nvm/fnm, because a version-manager path breaks when that version is removed.
 - Logs: `~/.claude-board/server.log` (macOS), `journalctl --user -u claude-board` (Linux).
 

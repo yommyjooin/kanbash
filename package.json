@@ -10,7 +10,7 @@
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke.js",
     "postinstall": "node scripts/postinstall.js",
-    "url": "node -e \"const p=require('path'),d=process.env.CLAUDE_BOARD_DIR||p.join(require('os').homedir(),'.claude-board');console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(p.join(d,'token'),'utf8').trim())\"",
+    "url": "node -e \"const f=require('fs'),p=require('path'),d=process.env.CLAUDE_BOARD_DIR||p.join(require('os').homedir(),'.claude-board'),r=(n)=>{try{return f.readFileSync(p.join(d,n),'utf8').trim()}catch{return ''}};console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||r('port')||4777)+'/?t='+r('token'))\"",
     "service:install": "node scripts/service.js install",
     "service:uninstall": "node scripts/service.js uninstall",
     "service:restart": "node scripts/service.js restart",

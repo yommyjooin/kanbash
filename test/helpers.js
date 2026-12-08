@@ -92,16 +92,22 @@ function request(port, method, p, { cookie, headers = {}, body } = {}) {
 
 /**
  * Starts server.js with its own data folder, HOME, agent config folders and stand-in CLIs.
- * env: extra variables (e.g. FAKE_CLAUDE_AGENTS). Returns { port, token, home, claudeDir, codexHome, req, stop }.
+ * env: extra variables (e.g. FAKE_CLAUDE_AGENTS). opts.home: reuse a home (and data folder); opts.savedPort: start
+ * without CLAUDE_BOARD_PORT, from this saved port; opts.wait = false: return as soon as the process ends.
+ * Returns { port, token, home, claudeDir, codexHome, exitCode, log, req, stop }.
  */
-async function startBoard(env = {}) {
-	const home = tmp('kanbash-home-');
+async function startBoard(env = {}, opts = {}) {
+	const home = opts.home || tmp('kanbash-home-');
 	const claudeDir = path.join(home, '.claude');
 	const codexHome = path.join(home, '.codex');
 	const dataDir = path.join(home, '.claude-board');
 	fs.mkdirSync(claudeDir, { recursive: true });
 	fs.mkdirSync(codexHome, { recursive: true });
-	const port = await freePort();
+	let port = opts.port || (await freePort());
+	if (opts.savedPort) {
+		fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(path.join(dataDir, 'port'), `${opts.savedPort}\n`);
+	}
 	const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
 		cwd: ROOT,
 		env: {
@@ -109,7 +115,7 @@ async function startBoard(env = {}) {
 			HOME: home,
 			USERPROFILE: home,
 			CLAUDE_BOARD_DIR: dataDir,
-			CLAUDE_BOARD_PORT: String(port),
+			CLAUDE_BOARD_PORT: opts.savedPort ? '' : String(port),
 			CLAUDE_CONFIG_DIR: claudeDir,
 			CODEX_HOME: codexHome,
 			CLAUDE_BOARD_CLAUDE: path.join(__dirname, 'fixtures', 'fake-claude.js'),
@@ -123,13 +129,19 @@ async function startBoard(env = {}) {
 	child.stderr.on('data', (d) => (log += d));
 	const tokenFile = path.join(dataDir, 'token');
 	for (let i = 0; i < 100; i++) {
-		if (child.exitCode !== null) throw new Error(`server exited:\n${log}`);
+		if (child.exitCode !== null) {
+			if (opts.wait === false) break;
+			throw new Error(`server exited:\n${log}`);
+		}
 		if (fs.existsSync(tokenFile) && log.includes('Kanbash →')) break;
 		await new Promise((r) => setTimeout(r, 100));
 	}
+	if (opts.wait === false && child.exitCode === null) await new Promise((r) => child.on('exit', r));
 	const token = fs.readFileSync(tokenFile, 'utf8').trim();
+	if (opts.savedPort && child.exitCode === null) port = Number(fs.readFileSync(path.join(dataDir, 'port'), 'utf8'));
 	return {
 		port,
+		exitCode: () => child.exitCode,
 		token,
 		home,
 		claudeDir,

@@ -23,7 +23,20 @@ const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
 
-const PORT = Number(process.env.CLAUDE_BOARD_PORT || 4777);
+/** A small text file's content, trimmed; null when missing. */
+function readText(f) {
+	try {
+		return fs.readFileSync(f, 'utf8').trim();
+	} catch {
+		return null;
+	}
+}
+// Port (rule 8, one board per OS user): CLAUDE_BOARD_PORT is fixed; otherwise the last port this board used
+// (<data>/port, so bookmarks keep working), else 4777, moving to the next free one when another program holds it.
+const PORT_FIXED = !!process.env.CLAUDE_BOARD_PORT;
+const PORT_FILE = path.join(store.DIR, 'port');
+let PORT = Number(process.env.CLAUDE_BOARD_PORT) || Number(readText(PORT_FILE)) || 4777;
+const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const PUBLIC = path.join(__dirname, 'public');
@@ -735,23 +748,48 @@ async function openTerminal(ws, q) {
 	});
 }
 
-const boardUrl = `http://${HOST}:${PORT}/?t=${TOKEN}`;
+const boardUrl = () => `http://${HOST}:${PORT}/?t=${TOKEN}`;
 // The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
-const shownUrl = process.stdout.isTTY ? boardUrl : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`;
-// Port taken = usually the board service is already running: open it instead of crashing.
-server.on('error', (err) => {
+const shownUrl = () => (process.stdout.isTTY ? boardUrl() : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
+
+/** Whether this user's board already answers on port: it accepts our token (the cookie check comes first). */
+function ourBoardOn(port) {
+	return new Promise((resolve) => {
+		const req = http.get({ host: HOST, port, path: '/favicon.ico', headers: { Cookie: `cb_token=${TOKEN}`, Host: `${HOST}:${port}` }, timeout: 3000 }, (res) => {
+			res.resume();
+			resolve(res.statusCode === 204);
+		});
+		req.on('error', () => resolve(false));
+		req.on('timeout', () => req.destroy());
+	});
+}
+
+let tries = 0;
+server.on('error', async (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
-	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
-	console.log(`Kanbash → ${shownUrl}`);
-	if (process.argv.includes('--open')) openUrl(boardUrl);
-	process.exitCode = 1;
+	if (await ourBoardOn(PORT)) {
+		console.log(`Kanbash is already running on port ${PORT} (npm run service:status).`);
+		console.log(`Kanbash → ${shownUrl()}`);
+		if (process.argv.includes('--open')) openUrl(boardUrl());
+		process.exit(0);
+	}
+	if (PORT_FIXED || ++tries >= PORT_TRIES) {
+		console.error(`Port ${PORT} is used by another program${PORT_FIXED ? ' (CLAUDE_BOARD_PORT is set, so the board does not move)' : ` and so are the next ${PORT_TRIES - 1}`}. Set CLAUDE_BOARD_PORT to a free port.`);
+		process.exit(1);
+	}
+	console.log(`Port ${PORT} is used by another program; trying ${PORT + 1}.`);
+	PORT += 1;
+	server.listen(PORT, HOST);
 });
 // Turns are watched even with no board page open; the card list then refreshes here every 10 s.
 turns.start(() => lastBoard.cards);
 setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 
-server.listen(PORT, HOST, () => {
-	console.log(`Kanbash → ${shownUrl}`);
+server.on('listening', () => {
+	// `npm run url` and the service read the port from here.
+	if (!PORT_FIXED) fs.writeFileSync(PORT_FILE, `${PORT}\n`, { mode: 0o600 });
+	console.log(`Kanbash → ${shownUrl()}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
-	if (process.argv.includes('--open')) openUrl(boardUrl);
+	if (process.argv.includes('--open')) openUrl(boardUrl());
 });
+server.listen(PORT, HOST);

@@ -24,10 +24,15 @@ function sleep(ms) {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 function boardUrl() {
+	// The board saves the port it ended up on (it moves when another program holds the default).
+	let port = PORT;
 	try {
-		return `http://127.0.0.1:${PORT}/?t=${fs.readFileSync(path.join(DATA_DIR, 'token'), 'utf8').trim()}`;
+		port = process.env.CLAUDE_BOARD_PORT || fs.readFileSync(path.join(DATA_DIR, 'port'), 'utf8').trim() || PORT;
+	} catch {}
+	try {
+		return `http://127.0.0.1:${port}/?t=${fs.readFileSync(path.join(DATA_DIR, 'token'), 'utf8').trim()}`;
 	} catch {
-		return `http://127.0.0.1:${PORT}/ (run \`npm run url\` once the service has started)`;
+		return `http://127.0.0.1:${port}/ (run \`npm run url\` once the service has started)`;
 	}
 }
 
