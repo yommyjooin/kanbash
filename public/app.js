@@ -226,6 +226,59 @@ function diffstatHtml(c) {
 	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
 }
 
+// ---------- base branch (plan changes-view P7) ----------
+// Branch mode compares with a base. The label says how it was chosen and opens a picker; the pick is saved per repository.
+function baseLabelHtml(d) {
+	if (d.mode !== 'branch') return `<span class="muted">${esc(t('changes.vsHead'))}</span>`;
+	const text = d.base === 'HEAD' ? t('base.none') : t('changes.vsBase', { base: d.base, n: d.ahead });
+	const how = t('base.rule.' + (d.baseRule || 'remote'));
+	return `<button type="button" class="base-btn muted" data-base title="${esc(t('base.tip'))}">${esc(text)} · ${esc(how)} ▾</button>`;
+}
+async function openBasePicker(key, repo, anchor, done) {
+	const pop = $('#basePop');
+	const q = repo ? `?repo=${encodeURIComponent(repo)}` : '';
+	let info;
+	try {
+		info = await api(`/api/cards/${encodeURIComponent(key)}/base${q}`);
+	} catch (e) {
+		return toast(e.message);
+	}
+	const draw = (filter) => {
+		const f = filter.toLowerCase();
+		const list = info.branches.filter((b) => !f || b.toLowerCase().includes(f)).slice(0, 80);
+		$('.bp-list', pop).innerHTML =
+			`<button type="button" class="bp-item ${info.chosen ? '' : 'sel'}" data-pick="">${esc(t('base.auto'))}</button>` +
+			list.map((b) => `<button type="button" class="bp-item mono ${b === info.chosen ? 'sel' : ''}" data-pick="${esc(b)}">${esc(b)}</button>`).join('');
+	};
+	pop.innerHTML = `<div class="ov-title">${esc(t('base.title'))}</div><div class="muted small">${esc(t('base.help'))}</div><input class="input mono" type="search" spellcheck="false" placeholder="${esc(t('base.filter'))}" /><div class="bp-list"></div>`;
+	draw('');
+	const input = $('input', pop);
+	input.oninput = () => draw(input.value);
+	pop.onclick = async (e) => {
+		const b = e.target.closest('[data-pick]');
+		if (!b) return;
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(key)}/base`, { method: 'PUT', body: { repo: info.repo, branch: b.dataset.pick || null } });
+			pop.hidden = true;
+			toast(t('base.saved', { base: r.base }));
+			done();
+			refresh();
+		} catch (err) {
+			toast(err.message);
+		}
+	};
+	pop.hidden = false;
+	const rect = anchor.getBoundingClientRect();
+	pop.style.width = '320px';
+	pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 328)) + 'px';
+	pop.style.top = Math.min(rect.bottom + 6, window.innerHeight - 380) + 'px';
+	input.focus();
+}
+document.addEventListener('mousedown', (e) => {
+	const pop = $('#basePop');
+	if (!pop.hidden && !e.target.closest('#basePop') && !e.target.closest('[data-base]')) pop.hidden = true;
+});
+
 // ---------- same-file warning (plan changes-view P5, design C) ----------
 // The server compares worktrees of one repository; "hide" lasts until the overlap changes (other session or files).
 const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.files.map((f) => f.path).join(',')}`).join('|');
@@ -505,8 +558,7 @@ function drawChanges(el) {
 		`<div class="changes-head">${seg}${extra || ''}<span class="spacer"></span><button class="btn small" data-crefresh>${esc(t('changes.refresh'))}</button><button class="btn small primary" data-cpane>${esc(t('changes.openPane'))}</button></div>`;
 	if (error) return (el.innerHTML = tabs + head() + `<div class="form-error">${esc(error)}</div>`);
 	const d = data;
-	const base = d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead');
-	const sum = `<span class="muted">${esc(base)}</span>`;
+	const sum = baseLabelHtml(d);
 	if (!d.files.length) return (el.innerHTML = tabs + head(sum) + `<div class="muted" style="margin-top:12px">${esc(t('changes.none'))}</div>`);
 	const groups = new Map();
 	for (const f of d.files) {
@@ -538,6 +590,8 @@ $('#tab-changes').addEventListener('click', (e) => {
 		return renderChanges(c);
 	}
 	if (e.target.closest('[data-crefresh]')) renderChanges(c, true);
+	const bb = e.target.closest('[data-base]');
+	if (bb) return openBasePicker(c.key, changesView.repo || (changesView.data && changesView.data.repo), bb, () => renderChanges(c, true));
 	if (e.target.closest('[data-cpane]')) openChangesPane(c.key, changesView.repo);
 	const r = e.target.closest('[data-crepo]');
 	if (r && r.dataset.crepo !== changesView.repo) {
@@ -1600,7 +1654,7 @@ function drawChangesPane(p) {
 			if (d.late) notes.push(['needs', t('changes.late')]);
 			if (d.skipped) notes.push(['info', t('changes.skipped', { n: d.skipped })]);
 			if (d.others && d.others.length) notes.push(['needs', t('changes.mixed', { names: d.others.join(', ') })]);
-		} else sum += `<span class="muted">${esc(d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead'))}</span>`;
+		} else sum += baseLabelHtml(d);
 	}
 	let body;
 	if (cv.error && cv.error.code === 'no-turn')
@@ -1659,6 +1713,8 @@ function changesPaneClick(p, e) {
 		drawChangesPane(p);
 		return loadChangesPane(p, true);
 	}
+	const bb = e.target.closest('[data-base]');
+	if (bb) return openBasePicker(p.key, cv.repo, bb, () => loadChangesPane(p, true));
 	const f = e.target.closest('[data-pfile]');
 	if (f) {
 		cv.sel = f.dataset.pfile;
@@ -2042,7 +2098,7 @@ document.addEventListener(
 			return toggleChangesPane();
 		}
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},

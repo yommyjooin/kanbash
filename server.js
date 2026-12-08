@@ -242,6 +242,39 @@ async function api(req, res, url) {
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
 	}
+	if ((M === 'GET' || M === 'PUT') && (m = p.match(/^\/api\/cards\/([^/]+)\/base$/))) {
+		// The base branch of one of the card's repositories (plan P7). GET: current base and the branches to pick from.
+		// PUT { repo, branch }: save the pick for the whole repository (all its worktrees); branch null = automatic.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = M === 'PUT' ? await readBody(req) : null;
+		if (M === 'PUT' && !b) return send(res, 400, { error: 'body must be JSON' });
+		const repos = c.repos || changes.reposOf(c);
+		const top = (b ? b.repo : url.searchParams.get('repo')) || changes.defaultRepo(repos);
+		if (!top || !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
+		const cd = await changes.commonDir(top);
+		if (!cd) return send(res, 409, { error: 'not a git repository', code: 'not-git' });
+		if (M === 'PUT') {
+			const branch = b.branch === null || b.branch === '' ? null : b.branch;
+			// A name, never an option or a range: git gets it as one argument after --verify.
+			if (branch !== null && (typeof branch !== 'string' || branch.length > 250 || /^-|\s|\.\./.test(branch)))
+				return send(res, 400, { error: 'branch must be a branch name', code: 'bad-branch' });
+			if (branch !== null && !(await changes.tryGit(top, ['rev-parse', '--verify', '--quiet', `${branch}^{commit}`])))
+				return send(res, 404, { error: `No such branch: ${branch}`, code: 'no-branch' });
+			const bases = { ...(store.load().settings.bases || {}) };
+			if (branch === null) delete bases[cd];
+			else bases[cd] = branch;
+			store.setSettings({ bases });
+			changes.invalidate();
+			overlap.invalidate();
+		}
+		try {
+			const base = await changes.baseOf(top, 'branch');
+			return send(res, 200, { repo: top, base: base.label, rule: base.rule, ahead: base.ahead, chosen: (store.load().settings.bases || {})[cd] || null, branches: await changes.branchList(top) });
+		} catch (e) {
+			return send(res, e.code === 'not-git' ? 409 : 502, { error: e.message, code: e.code });
+		}
+	}
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/(changes|diff)$/))) {
 		const mode = url.searchParams.get('mode') || 'branch';
 		if (!changes.MODES.includes(mode)) return send(res, 400, { error: `mode must be one of ${changes.MODES.join(', ')}` });

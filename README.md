@@ -124,8 +124,10 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 | Mode | Compares | Use it for |
 | --- | --- | --- |
 | Uncommitted | Last commit → files on disk, new files included | Review before a commit |
-| Whole branch (card default) | Where the branch left the default branch (`origin/HEAD`, else `main`/`master`) → files on disk | Review before a PR |
+| Whole branch (card default) | Where the branch left its base branch → files on disk | Review before a PR |
 | Last turn (Changes pane) | Snapshot taken at the session's latest prompt → files on disk | Follow what the agent just did |
+
+**Base branch**: any name works. Auto tries the tracked remote's HEAD, `origin/HEAD`, any remote's HEAD, `init.defaultBranch`, then main/master/trunk/develop, then guesses the nearest branch. Click the base label ("vs origin/main · auto ▾") to pick one branch instead; the choice applies to every worktree of that repository and is saved in the board's settings, not in the repository. Only local refs are read: run `git fetch` yourself to update remote branches.
 
 **Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
 

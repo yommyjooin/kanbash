@@ -1644,3 +1644,40 @@ body.no-changes #dTabs [data-tab='changes'] {
 	background: var(--surface-2);
 	color: var(--fg-3);
 }
+
+/* Base branch label and picker (plan changes-view P7). */
+.base-btn {
+	border: 0;
+	background: none;
+	padding: 0 4px;
+	font: inherit;
+	cursor: pointer;
+	border-radius: 4px;
+}
+.base-btn:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.bp-list {
+	display: flex;
+	flex-direction: column;
+	max-height: 280px;
+	overflow: auto;
+}
+.bp-item {
+	text-align: left;
+	border: 0;
+	background: none;
+	padding: 6px 8px;
+	border-radius: 4px;
+	font-size: 12px;
+	color: var(--fg);
+	cursor: pointer;
+}
+.bp-item:hover {
+	background: var(--surface-2);
+}
+.bp-item.sel {
+	background: var(--surface-2);
+	font-weight: 600;
+}
