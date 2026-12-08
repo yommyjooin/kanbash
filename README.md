@@ -297,8 +297,19 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | End an interactive session | `/exit` in the session | The process ends; the card moves to Done |
 | Stop a background session | Drawer → **Stop session** (`claude stop`) | It stops; `claude attach <id>` resumes it |
 | Hide a card | Drawer → **Archive** | Board only; nothing is deleted. "Include archived" shows it again |
-| Remove a background session | Drawer → **Remove** (`claude rm`) | Leaves the list; its worktree is deleted only when safe. The conversation stays (`claude --resume`) |
+| Remove a session | Drawer → **Remove** (same for every agent) | A session the board runs stops. It leaves the list; its worktree is deleted only when safe (the branch stays). The conversation stays |
 
+**Remove**, per card:
+
+| Card | What runs | Conversation |
+| --- | --- | --- |
+| Claude background session | `claude rm` | `claude --resume` |
+| Codex session | `codex archive` (refused while another process, e.g. the Codex app, writes it) | Moves to `~/.codex/archived_sessions` |
+| Hosted Codex task | Stops its terminal, `codex archive`, deletes the board-made worktree when safe | As above |
+| Backlog card | Deletes the card | — |
+| Interactive Claude session | Not offered: end it with `/exit` in its terminal; Archive hides the card | — |
+
+- An unsafe board-made worktree (uncommitted or unpushed work) stops Remove before anything changes; a second confirm removes the session and keeps the worktree. Large ignored files (e.g. `node_modules`) are listed and need a confirm.
 - When `claude rm` refuses (unpushed commits, uncommitted changes, a worktree it cannot delete), the board shows its message. If the CLI names an override, the board offers it behind a second confirm.
 - The override value always comes from the CLI's own message for that session; the browser cannot send one.
 - The board does not end interactive sessions: that would mean killing a process in your terminal.

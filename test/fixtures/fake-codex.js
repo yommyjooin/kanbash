@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Stand-in for the `codex` CLI in tests. `--version` prints a version. `resume <id>` and a start (`[--model m]
+// Stand-in for the `codex` CLI in tests. `--version` prints a version. `archive <id>` moves its rollout. `resume <id>` and a start (`[--model m]
 // <prompt>`) print what they got and keep running like an interactive session; a start also writes a rollout under
 // CODEX_HOME for its folder, as the real CLI does.
 'use strict';
@@ -9,6 +9,19 @@ const crypto = require('crypto');
 const a = process.argv.slice(2);
 if (a[0] === '--version') {
 	console.log('codex-cli 8.8.8');
+	process.exit(0);
+}
+if (a[0] === 'archive') {
+	// Like the real CLI: the rollout moves from sessions/ to archived_sessions/.
+	const find = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? find(path.join(d, e.name)) : e.name.endsWith(`-${a[1]}.jsonl`) ? [path.join(d, e.name)] : []));
+	const f = find(path.join(process.env.CODEX_HOME, 'sessions'))[0];
+	if (!f) {
+		console.error(`No session ${a[1]}`);
+		process.exit(1);
+	}
+	fs.mkdirSync(path.join(process.env.CODEX_HOME, 'archived_sessions'), { recursive: true });
+	fs.renameSync(f, path.join(process.env.CODEX_HOME, 'archived_sessions', path.basename(f)));
+	console.log(`Archived session ${a[1]}.`);
 	process.exit(0);
 }
 if (a[0] === 'resume') console.log(`fake-codex resume ${a[1]}`);
