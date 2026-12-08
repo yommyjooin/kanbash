@@ -15,6 +15,7 @@ const changes = require('./lib/changes');
 const turns = require('./lib/turns');
 const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
+const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -330,6 +331,11 @@ async function api(req, res, url) {
 		return send(res, 200, { roots: r.roots, repos: r.repos });
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	if (M === 'POST' && p === '/api/snapshots/clear') {
+		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot (plan P6).
+		turns.clear();
+		return send(res, 200, settingsView());
+	}
 	if (M === 'PUT' && p === '/api/settings') {
 		const b = await readBody(req);
 		if (!b || (b.roots === undefined && b.editor === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
@@ -458,6 +464,7 @@ function settingsView() {
 		editorDefault: editor.DEFAULT,
 		platform: process.platform,
 		dataDir: tildify(store.DIR),
+		snapshots: snap.stats(),
 	};
 }
 

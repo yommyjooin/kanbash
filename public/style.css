@@ -1638,3 +1638,9 @@ body.no-changes #dTabs [data-tab='changes'] {
 	gap: 8px;
 	flex-wrap: wrap;
 }
+
+/* Changes pane: a plain note (P6: big untracked files left out). */
+.cp-info {
+	background: var(--surface-2);
+	color: var(--fg-3);
+}

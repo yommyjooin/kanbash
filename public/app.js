@@ -1598,6 +1598,7 @@ function drawChangesPane(p) {
 			const time = at.toLocaleString(LANG, today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 			sum += `<span class="muted">${esc(t('changes.sinceTurn', { time }))}</span>`;
 			if (d.late) notes.push(['needs', t('changes.late')]);
+			if (d.skipped) notes.push(['info', t('changes.skipped', { n: d.skipped })]);
 			if (d.others && d.others.length) notes.push(['needs', t('changes.mixed', { names: d.others.join(', ') })]);
 		} else sum += `<span class="muted">${esc(d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead'))}</span>`;
 	}
@@ -2113,6 +2114,7 @@ function renderSettings() {
 	$('#setClaude').textContent = d.claude.found ? d.claude.bin : t('settings.claudeMissing');
 	$('#setClaude').classList.toggle('danger-text', !d.claude.found);
 	$('#setData').textContent = d.dataDir;
+	if (d.snapshots) $('#setSnap').textContent = t('snap.stats', { size: fmtBytes(d.snapshots.bytes), n: d.snapshots.repos });
 	const ed = $('#setEditor');
 	if (document.activeElement !== ed) ed.value = d.editor;
 	ed.placeholder = d.editorDefault;
@@ -2138,6 +2140,17 @@ $('#settings').addEventListener('click', (e) => {
 });
 $('#setViewChanges').addEventListener('change', (e) => setView({ changes: e.target.checked }));
 $('#setViewNumbers').addEventListener('change', (e) => setView({ numbers: e.target.checked }));
+const fmtBytes = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+$('#setSnapClear').addEventListener('click', async () => {
+	if (!confirm(t('snap.confirm'))) return;
+	try {
+		settingsData = await api('/api/snapshots/clear', { method: 'POST' });
+		renderSettings();
+		toast(t('snap.cleared'));
+	} catch (e) {
+		toast(e.message);
+	}
+});
 $('#setEditorSave').addEventListener('click', async () => {
 	$('#setEditorError').textContent = '';
 	try {
