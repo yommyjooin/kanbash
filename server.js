@@ -5,29 +5,20 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const crypto = require('crypto');
-const { execFile, execFileSync } = require('child_process');
 const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
-const { listRepos, ROOTS } = require('./lib/repos');
+const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
+const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
 
 const PORT = Number(process.env.CLAUDE_BOARD_PORT || 4777);
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
-const HOME = os.homedir();
-
-const ENV = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
-ENV.PATH = ['/opt/homebrew/bin', '/usr/local/bin', path.join(HOME, '.local/bin'), ENV.PATH].join(':');
-let CLAUDE_BIN = 'claude';
-try {
-	CLAUDE_BIN = execFileSync('/bin/zsh', ['-lc', 'command -v claude'], { env: ENV }).toString().trim() || 'claude';
-} catch {}
 
 // The token survives restarts (file mode 0600), so a bookmarked board keeps working under launchd.
 function loadToken() {
@@ -45,6 +36,7 @@ function loadToken() {
 const STATIC = {
 	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
 	'/app.js': [path.join(PUBLIC, 'app.js'), 'text/javascript'],
+	'/i18n.js': [path.join(PUBLIC, 'i18n.js'), 'text/javascript'],
 	'/style.css': [path.join(PUBLIC, 'style.css'), 'text/css'],
 	'/vendor/xterm.js': [path.join(MODULES, '@xterm/xterm/lib/xterm.js'), 'text/javascript'],
 	'/vendor/xterm.css': [path.join(MODULES, '@xterm/xterm/css/xterm.css'), 'text/css'],
@@ -90,6 +82,7 @@ async function board() {
 		});
 	}
 	live.inbox = inbox(live.cards, s);
+	live.home = HOME;
 	lastBoard = live;
 	return live;
 }
@@ -119,10 +112,9 @@ function draftSpec(card) {
 	return new Promise((resolve, reject) => {
 		const prompt = `You summarise a Claude Code session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${transcriptDigest(card)}`;
 		// The prompt goes on stdin: `--tools` is variadic and would swallow a positional prompt.
-		const child = execFile(
-			CLAUDE_BIN,
+		const child = runClaude(
 			['-p', '--model', 'haiku', '--no-session-persistence', '--tools', ''],
-			{ cwd: HOME, env: ENV, timeout: 120000, maxBuffer: 4 << 20 },
+			{ cwd: HOME, timeout: 120000, maxBuffer: 4 << 20 },
 			(err, out, errOut) => {
 				if (err) return reject(new Error(String(errOut || err.message).trim().slice(0, 300)));
 				const m = out.match(/\{[\s\S]*\}/);
@@ -218,9 +210,9 @@ async function api(req, res, url) {
 		const findRepo = !!(b && b.findRepo);
 		if (!b || !String(b.title || '').trim() || (!findRepo && !String(b.cwd || '').trim()))
 			return send(res, 400, { error: 'title and folder are required' });
-		// "Repository unknown": the session starts in the first root and finds the repo itself (lib/spec.js).
-		const cwd = findRepo ? ROOTS[0] : path.resolve(String(b.cwd).replace(/^~(?=$|\/)/, HOME));
-		if (!fs.existsSync(cwd)) return send(res, 400, { error: `folder does not exist: ${cwd}` });
+		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
+		const cwd = findRepo ? startDir() : expandHome(b.cwd);
+		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
@@ -241,20 +233,36 @@ async function api(req, res, url) {
 		const to = b && findCard(String(b.to || ''));
 		const text = b ? String(b.message || '').trim().slice(0, 8000) : '';
 		if (!from || !to || !text) return send(res, 400, { error: 'from, to and message are required' });
-		if (from.key === to.key) return send(res, 400, { error: 'Pick two different sessions.' });
-		if (!to.live) return send(res, 409, { error: '받는 세션이 실행 중이 아닙니다. 먼저 그 세션을 이어가기로 연 뒤 보내세요.' });
+		if (from.key === to.key) return send(res, 400, { error: 'Pick two different sessions.', code: 'same-session' });
+		if (!to.live)
+			return send(res, 409, { error: 'The receiving session is not running. Open it to resume it first.', code: 'receiver-not-live' });
 		const msg = converseMessage(to, text, !!b.reportBack);
 		if (b.dryRun) return send(res, 200, { lead: msg.lead, body: msg.body });
-		if (!from.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.', lead: msg.lead, body: msg.body });
+		if (!from.jobId)
+			return send(res, 409, { error: 'Only background sessions accept messages from the board.', code: 'not-background', lead: msg.lead, body: msg.body });
 		await typeIntoSession(from.jobId, msg);
 		return send(res, 200, { ok: true });
 	}
-	if (M === 'GET' && p === '/api/repos') return send(res, 200, { roots: ROOTS, repos: listRepos() });
+	if (M === 'GET' && p === '/api/repos') {
+		const r = repoInfo();
+		return send(res, 200, { roots: r.roots, repos: r.repos });
+	}
+	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	if (M === 'PUT' && p === '/api/settings') {
+		const b = await readBody(req);
+		if (!b || !Array.isArray(b.roots)) return send(res, 400, { error: 'roots must be a list of folders', code: 'bad-roots' });
+		const roots = [...new Set(b.roots.map((x) => String(x).trim()).filter(Boolean).map(expandHome))].slice(0, 20);
+		const missing = roots.find((r) => !isDir(r));
+		if (missing) return send(res, 400, { error: `Folder does not exist: ${missing}`, code: 'no-folder', path: missing });
+		store.setSettings({ roots });
+		invalidateRepos();
+		return send(res, 200, settingsView());
+	}
 	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
 		const c = findCard(decodeURIComponent(m[1]));
-		if (!c || !c.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.' });
+		if (!c || !c.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.', code: 'not-background' });
 		const spec = c.spec || store.load().specs[c.jobId];
 		if (!spec) return send(res, 400, { error: 'This card has no saved spec.' });
 		await typeIntoSession(c.jobId, specUpdateMessage(spec));
@@ -282,7 +290,7 @@ async function api(req, res, url) {
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/stop$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c || !c.jobId) return send(res, 400, { error: 'only background sessions can be stopped here' });
-		return execFile(CLAUDE_BIN, ['stop', c.jobId], { env: ENV, timeout: 30000 }, (err, out, errOut) =>
+		return runClaude(['stop', c.jobId], { timeout: 30000 }, (err, out, errOut) =>
 			send(res, err ? 502 : 200, { output: String(out || errOut || (err && err.message)).trim() }),
 		);
 	}
@@ -293,9 +301,23 @@ async function api(req, res, url) {
 	send(res, 404, { error: 'not found' });
 }
 
+function settingsView() {
+	const r = repoInfo();
+	return {
+		roots: store.load().settings.roots || [],
+		effective: r.roots.map(tildify),
+		auto: r.auto.map(tildify),
+		source: r.source,
+		repoCount: r.repos.length,
+		claude: { bin: CLAUDE_BIN, found: !!CLAUDE_FOUND },
+		platform: process.platform,
+		dataDir: tildify(store.DIR),
+	};
+}
+
 // The lead is typed as the user's words; the message itself goes in as a paste (the content to forward).
 function converseMessage(to, text, reportBack) {
-	const where = String(to.cwd || '').replace(HOME, '~');
+	const where = tildify(to.cwd);
 	const lead =
 		`Send a message to another local Claude session: the one named "${to.name}" (folder ${where}). ` +
 		'Find it with ListAgents, then use SendMessage with the pasted text below as the message. ' +
@@ -307,8 +329,9 @@ let versionCache = { at: 0, value: null };
 function claudeVersion() {
 	if (Date.now() - versionCache.at < 300000 && versionCache.value) return versionCache.value;
 	return new Promise((resolve) => {
-		execFile(CLAUDE_BIN, ['--version'], { env: ENV, timeout: 15000 }, (err, out) => {
-			const value = { version: err ? null : String(out).trim().split(' ')[0], bin: CLAUDE_BIN };
+		if (!CLAUDE_FOUND) return resolve({ version: null, bin: null, found: false });
+		runClaude(['--version'], { timeout: 15000 }, (err, out) => {
+			const value = { version: err ? null : String(out).trim().split(' ')[0], bin: CLAUDE_BIN, found: true };
 			versionCache = { at: Date.now(), value };
 			resolve(value);
 		});
@@ -319,7 +342,8 @@ function claudeVersion() {
 // A busy session queues it as the next user message.
 function typeIntoSession(jobId, msg) {
 	return new Promise((resolve, reject) => {
-		const t = pty.spawn(CLAUDE_BIN, ['attach', jobId], { name: 'xterm-256color', cols: 160, rows: 40, cwd: HOME, env: ENV });
+		const [file, args] = claudeCommand(['attach', jobId]);
+		const t = pty.spawn(file, args, { name: 'xterm-256color', cols: 160, rows: 40, cwd: HOME, env: ENV });
 		let quietTimer = null;
 		let done = false;
 		const finish = (err) => {
@@ -361,7 +385,7 @@ function typeIntoSession(jobId, msg) {
 //        respawn (`claude respawn --all`).
 function bgLaunch(args, cwd) {
 	return new Promise((resolve) => {
-		execFile(CLAUDE_BIN, args, { cwd, env: ENV, timeout: 60000 }, (err, out, errOut) => {
+		runClaude(args, { cwd, timeout: 60000 }, (err, out, errOut) => {
 			const text = `${out || ''}${errOut || ''}`.trim();
 			const m = text.match(/backgrounded\s*·\s*([0-9a-f]{6,})/);
 			resolve({ id: m && m[1], text: text || (err && err.message) || '' });
@@ -385,10 +409,14 @@ async function openTerminal(ws, q) {
 	const rows = Math.min(Number(q.get('rows')) || 32, 200);
 	const mode = q.get('mode');
 	const card = q.get('key') ? findCard(q.get('key')) : null;
-	let file = CLAUDE_BIN;
+	let file = null;
 	let args;
 	let cwd = (card && card.cwd) || HOME;
-	if (!fs.existsSync(cwd)) cwd = HOME;
+	if (!isDir(cwd)) cwd = HOME;
+	if (mode !== 'shell' && !CLAUDE_FOUND) {
+		say('Claude Code CLI not found. Install it (https://code.claude.com), or set CLAUDE_BOARD_CLAUDE to its path, then restart the board.\n');
+		return ws.close();
+	}
 
 	if (mode === 'attach' && card && card.jobId) {
 		args = ['attach', card.jobId];
@@ -413,10 +441,9 @@ async function openTerminal(ws, q) {
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
 		args = ['attach', r.id];
 	} else if (mode === 'shell') {
-		file = process.env.SHELL || '/bin/zsh';
-		args = ['-l'];
-		const dir = String(q.get('cwd') || '').replace(/^~(?=$|\/)/, HOME);
-		if (dir && fs.existsSync(dir)) cwd = dir;
+		[file, args] = shellCommand();
+		const dir = q.get('cwd') ? expandHome(q.get('cwd')) : '';
+		if (dir && isDir(dir)) cwd = dir;
 	} else if (mode === 'update') {
 		versionCache.at = 0;
 		args = ['update'];
@@ -427,6 +454,7 @@ async function openTerminal(ws, q) {
 		return ws.close();
 	}
 
+	if (!file) [file, args] = claudeCommand(args);
 	const term = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: ENV });
 	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
 	term.onExit(({ exitCode }) => {
@@ -452,15 +480,16 @@ async function openTerminal(ws, q) {
 }
 
 const boardUrl = `http://${HOST}:${PORT}/?t=${TOKEN}`;
-// Port taken = usually the launchd service is already serving the board: open it instead of crashing.
+// Port taken = usually the board service is already running: open it instead of crashing.
 server.on('error', (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
 	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
 	console.log(`Claude Board → ${boardUrl}`);
-	if (process.argv.includes('--open')) execFile('open', [boardUrl]);
+	if (process.argv.includes('--open')) openUrl(boardUrl);
 	process.exitCode = 1;
 });
 server.listen(PORT, HOST, () => {
 	console.log(`Claude Board → ${boardUrl}`);
-	if (process.argv.includes('--open')) execFile('open', [boardUrl]);
+	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
+	if (process.argv.includes('--open')) openUrl(boardUrl);
 });

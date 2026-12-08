@@ -7,12 +7,13 @@
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
-    "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true",
-    "url": "node -e \"const d=process.env.CLAUDE_BOARD_DIR||require('os').homedir()+'/.claude-board';console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(d+'/token','utf8').trim())\"",
-    "service:install": "scripts/launchd.sh install",
-    "service:uninstall": "scripts/launchd.sh uninstall",
-    "service:restart": "scripts/launchd.sh restart",
-    "service:status": "scripts/launchd.sh status"
+    "postinstall": "node scripts/postinstall.js",
+    "url": "node -e \"const p=require('path'),d=process.env.CLAUDE_BOARD_DIR||p.join(require('os').homedir(),'.claude-board');console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(p.join(d,'token'),'utf8').trim())\"",
+    "service:install": "node scripts/service.js install",
+    "service:uninstall": "node scripts/service.js uninstall",
+    "service:restart": "node scripts/service.js restart",
+    "service:status": "node scripts/service.js status",
+    "pack": "node scripts/pack.js"
   },
   "engines": {
     "node": ">=20"
@@ -22,5 +23,10 @@
     "@xterm/xterm": "^5.5.0",
     "node-pty": "^1.1.0",
     "ws": "^8.23.1"
-  }
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ]
 }

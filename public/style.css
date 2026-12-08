@@ -1138,3 +1138,121 @@ table.list td:nth-child(2) {
 	width: 100%;
 	min-width: 0;
 }
+
+/* Language switch: a two-button segmented control, 32px like the toolbar */
+.seg {
+	display: inline-flex;
+	height: 32px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	overflow: hidden;
+	background: var(--surface);
+}
+.seg-btn {
+	border: 0;
+	background: transparent;
+	color: var(--fg-2);
+	padding: 0 10px;
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+.seg-btn + .seg-btn {
+	border-left: 1px solid var(--border);
+}
+.seg-btn:hover {
+	background: var(--surface-2);
+}
+.seg-btn[aria-pressed='true'] {
+	background: var(--accent);
+	color: var(--accent-fg);
+}
+
+/* Settings panel */
+.settings section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 0;
+	border-bottom: 1px solid var(--border);
+}
+.settings section:last-child {
+	border-bottom: 0;
+}
+.settings h3 {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+.settings p {
+	margin: 0;
+	line-height: 1.5;
+}
+.settings textarea {
+	width: 100%;
+	resize: vertical;
+	font-size: 12px;
+}
+.row-end {
+	display: flex;
+	justify-content: flex-end;
+}
+.danger-text {
+	color: var(--failed);
+}
+
+/* The ⚙ glyph renders small at 13px: give the settings button a larger glyph, same 32px box as the toolbar */
+#btnSettings {
+	font-size: 19px;
+	line-height: 1;
+	color: var(--fg-2);
+}
+#btnSettings:hover {
+	color: var(--fg);
+}
+
+/* Terminal window (?view=terminals): only the terminal panel, full window */
+.popout-only {
+	display: none !important;
+}
+body.popout .popout-only {
+	display: inline-flex !important;
+}
+body.popout .board-only,
+body.popout .topbar,
+body.popout .board-area,
+body.popout #panelSplitter,
+body.popout .error-bar {
+	display: none !important;
+}
+body.popout .term-panel {
+	flex: 1 1 auto !important;
+	border: 0;
+}
+
+/* Top bar: controls keep their size; only the search field and the "updated" time give way (English labels are wider) */
+.topbar > * {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+.topbar #filter {
+	flex: 0 1 220px;
+	min-width: 110px;
+}
+.topbar #updated {
+	flex-shrink: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+@media (max-width: 1360px) {
+	.topbar #updated {
+		display: none;
+	}
+}
+#btnSettings {
+	width: 32px;
+}
+.settings .seg {
+	align-self: flex-start;
+}
