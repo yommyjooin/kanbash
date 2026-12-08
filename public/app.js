@@ -135,15 +135,16 @@ function visibleCards() {
 	});
 }
 
-/** The filter's options: every label on the board, case ignored, A–Z. Hidden while no card has one. */
+/** The filter's options: every label on the board, case ignored, A–Z. Always shown, so the feature can be found. */
 function renderLabelFilter() {
 	const by = new Map();
 	for (const c of board.cards) for (const l of c.labels || []) if (!by.has(l.toLowerCase())) by.set(l.toLowerCase(), l);
 	if (labelFilter && !by.has(labelFilter.toLowerCase())) by.set(labelFilter.toLowerCase(), labelFilter);
 	const all = [...by.values()].sort((a, b) => a.localeCompare(b));
 	const sel = $('#labelFilter');
-	sel.hidden = !all.length;
-	const html = `<option value="">${esc(t('label.all'))}</option>` + all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('');
+	const html =
+		`<option value="">${esc(t('label.all'))}</option>` +
+		(all.length ? all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('') : `<option disabled>${esc(t('label.none'))}</option>`);
 	if (sel.dataset.html !== html) {
 		sel.innerHTML = html;
 		sel.dataset.html = html;

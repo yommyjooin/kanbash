@@ -244,9 +244,9 @@ Free-text labels group cards without an issue tracker (for example a client, a t
 | Where | What |
 | --- | --- |
 | New task | "Labels" field, comma-separated |
-| Overview tab | Edit the list, then Save; an empty list clears it |
+| Overview tab (card ⓘ) | Edit the list, then Save; an empty list clears it |
 | Card | Outlined chips; click one to filter by it, click again to clear |
-| Top bar | "All labels" list filters the board; hidden while no card has a label |
+| Top bar | "All labels" list filters the board; with no labels yet it says where to add them |
 
 Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicates with other letter case are dropped. Labels live in `board.json` only, never in a repository or an agent's files. A backlog card's labels move to its session when it starts.
 
