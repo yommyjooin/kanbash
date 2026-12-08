@@ -103,6 +103,9 @@ textarea {
 	padding: 10px 16px;
 	border-bottom: 1px solid var(--border);
 	background: var(--surface);
+	/* Last resort: secondary controls live in the ⋯ menu, but a very narrow window wraps instead of cutting New task off. */
+	flex-wrap: wrap;
+	row-gap: 6px;
 }
 .brand {
 	font-weight: 700;
@@ -812,6 +815,13 @@ textarea {
 	font-size: 13px;
 	overflow: auto;
 }
+.pane-overlay.bottom {
+	inset: auto 0 0 0;
+	flex-direction: row;
+	justify-content: center;
+	flex-wrap: wrap;
+	padding: 8px 12px;
+}
 .pane-overlay .btn {
 	background: #ececee;
 	color: #111;
@@ -922,6 +932,57 @@ textarea {
 }
 .menu-item:hover {
 	background: var(--surface-2);
+}
+.menu-more {
+	width: max-content;
+	min-width: 220px;
+	gap: 8px;
+	padding: 12px;
+}
+.menu-sep {
+	border-top: 1px solid var(--border);
+}
+.menu-more .seg {
+	align-self: flex-start;
+}
+.menu-agents {
+	white-space: normal; /* inherited nowrap from the top bar would clip long paths */
+	width: 420px;
+	max-width: calc(100vw - 32px);
+	max-height: calc(100vh - 80px);
+	overflow: auto;
+	gap: 10px;
+}
+.menu-agents .agent-menu-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--border);
+}
+.menu-agents .agent-menu-row:last-child {
+	border-bottom: 0;
+	padding-bottom: 0;
+}
+.menu-agents .agent-menu-head {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+}
+.menu-agents .agent-menu-row > * {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.menu-agents .menu-item {
+	flex-wrap: wrap;
+	flex-direction: row;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 8px;
+	border: 1px solid var(--border);
+}
+.menu-agents .menu-item .muted {
+	text-align: right;
 }
 .repo-row {
 	display: flex;
@@ -1276,7 +1337,48 @@ body.popout .term-panel {
 	border: 0;
 }
 
-/* Top bar: controls keep their size; only the search field and the "updated" time give way (English labels are wider) */
+/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
+.topbar > * {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+.topbar #filter {
+	flex: 0 1 220px;
+	min-width: 110px;
+}
+.topbar #labelFilter {
+	flex: 0 1 140px;
+	min-width: 90px;
+}
+#btnSettings {
+	font-size: 19px;
+	line-height: 1;
+	color: var(--fg-2);
+}
+#btnSettings:hover {
+	color: var(--fg);
+}
+
+/* Terminal window (?view=terminals): only the terminal panel, full window */
+.popout-only {
+	display: none !important;
+}
+body.popout .popout-only {
+	display: inline-flex !important;
+}
+body.popout .board-only,
+body.popout .topbar,
+body.popout .board-area,
+body.popout #panelSplitter,
+body.popout .error-bar {
+	display: none !important;
+}
+body.popout .term-panel {
+	flex: 1 1 auto !important;
+	border: 0;
+}
+
+/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
 .topbar > * {
 	flex-shrink: 0;
 	white-space: nowrap;
@@ -1932,6 +2034,16 @@ body.resizing {
 }
 .hook-diff .ddel {
 	color: var(--failed);
+}
+
+/* An empty pane has no session to reconnect, compare or message */
+.pane[data-kind='empty'] .pane-btn[data-pa='reconnect'],
+.pane[data-kind='empty'] .pane-btn[data-pa='converse'],
+.pane[data-kind='empty'] .pane-btn[data-pa='changes'] {
+	display: none;
+}
+#hostedNote {
+	margin-bottom: 10px;
 }
 
 /* Phase R: Mark as done in the pane top bar */

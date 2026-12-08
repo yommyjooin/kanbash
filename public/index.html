@@ -14,7 +14,7 @@
 	</head>
 	<body>
 		<header class="topbar">
-			<div class="brand">Kanbash</div>
+			<div class="brand" id="brand">Kanbash</div>
 			<div class="seg" role="group" id="viewSeg" data-i18n-aria-label="office.viewGroup" aria-label="보기">
 				<button type="button" class="seg-btn" data-view="board" aria-pressed="true" data-i18n="office.viewBoard">보드</button>
 				<button type="button" class="seg-btn" data-view="office" aria-pressed="false" data-i18n="office.viewOffice" data-i18n-title="office.viewTip" title="같은 카드를 사무실 모습으로 봅니다">오피스</button>
@@ -22,24 +22,25 @@
 			<div class="counts" id="counts"></div>
 			<input id="filter" class="input" data-i18n-placeholder="top.search" placeholder="이름·폴더·브랜치 검색" />
 			<select id="labelFilter" class="input" data-i18n-title="label.filterTip" title="이 라벨이 붙은 카드만 보여 줍니다"></select>
-			<label class="toggle" data-i18n-title="top.groupRepoTip" title="같은 저장소의 세션(워크트리 포함)을 한 묶음으로 보여 줍니다"><input type="checkbox" id="groupRepo" /> <span data-i18n="top.groupRepo">저장소별 묶기</span></label>
-			<label class="toggle" data-i18n-title="top.showArchivedTip" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> <span data-i18n="top.showArchived">보관함 포함</span></label>
-			<span class="muted small" id="updated"></span>
 			<div class="spacer"></div>
 			<div class="menu-wrap">
-				<button class="btn" id="btnClaude" data-i18n-title="top.claudeTip" title="Claude Code 버전 · 업데이트">Claude …</button>
-				<div class="menu" id="claudeMenu" hidden>
-					<div class="muted small" id="claudeBin"></div>
-					<button class="menu-item" data-run="update"><span data-i18n="version.update">업데이트 확인 · 설치</span><span class="muted small">claude update</span></button>
-					<button class="menu-item" data-run="respawn"><span data-i18n="version.respawn">백그라운드 세션 모두 재시작</span><span class="muted small" data-i18n="version.respawnHint">새 버전 적용 · claude respawn --all</span></button>
-				</div>
+				<button class="btn" id="btnAgents" aria-haspopup="true" aria-expanded="false" data-i18n="top.agents" data-i18n-title="top.agentsTip" title="에이전트 버전 · 업데이트">에이전트</button>
+				<div class="menu menu-agents" id="agentsMenu" hidden></div>
 			</div>
 			<button class="btn" id="btnTerm" data-i18n="top.terminal" data-i18n-title="top.terminalTip" title="터미널 패널 열기/닫기 (Ctrl+`)">터미널</button>
 			<button class="btn" id="btnComms" data-i18n="top.comms">메시지</button>
 			<button class="btn" id="btnInbox"><span data-i18n="top.inbox">검토</span> <span class="badge" id="inboxCount">0</span></button>
-			<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
-				<button type="button" class="seg-btn" data-lang="ko" title="한국어">KO</button>
-				<button type="button" class="seg-btn" data-lang="en" title="English">EN</button>
+			<div class="menu-wrap">
+				<button class="btn icon" id="btnMore" aria-haspopup="true" aria-expanded="false" data-i18n-title="top.more" title="더 보기" data-i18n-aria-label="top.more" aria-label="더 보기">⋯</button>
+				<div class="menu menu-more" id="moreMenu" hidden>
+					<label class="toggle" data-i18n-title="top.groupRepoTip" title="같은 저장소의 세션(워크트리 포함)을 한 묶음으로 보여 줍니다"><input type="checkbox" id="groupRepo" /> <span data-i18n="top.groupRepo">저장소별 묶기</span></label>
+					<label class="toggle" data-i18n-title="top.showArchivedTip" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> <span data-i18n="top.showArchived">보관함 포함</span></label>
+					<div class="menu-sep"></div>
+					<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
+						<button type="button" class="seg-btn" data-lang="ko" title="한국어">KO</button>
+						<button type="button" class="seg-btn" data-lang="en" title="English">EN</button>
+					</div>
+				</div>
 			</div>
 			<button class="btn icon" id="btnSettings" data-i18n-title="settings.open" title="설정" data-i18n-aria-label="settings.open" aria-label="설정">⚙</button>
 			<button class="btn icon" id="btnHelp" data-i18n-title="help.title" title="단축키">?</button>
@@ -209,10 +210,6 @@
 					<div class="row-end"><button class="btn primary small" id="setSave" data-i18n="settings.save">저장</button></div>
 				</section>
 				<section>
-					<h3 data-i18n="settings.claude">Claude Code CLI</h3>
-					<div class="mono small" id="setClaude"></div>
-				</section>
-				<section>
 					<h3 data-i18n="settings.dataDir">보드 데이터 폴더</h3>
 					<div class="mono small" id="setData"></div>
 					<div class="row-between">
@@ -263,19 +260,6 @@
 					<button type="button" class="btn icon" data-close="newModal">✕</button>
 				</div>
 				<div class="grid2">
-					<label><span data-i18n="newTask.titleLabel">제목</span> <input class="input h10" name="title" required maxlength="80" data-i18n-placeholder="newTask.titlePh" placeholder="예: 로그인 리다이렉트 고치기" /></label>
-					<label
-						><span data-i18n="newTask.repo">저장소 · 폴더</span>
-						<input class="input h10" name="cwd" list="cwdList" data-i18n-placeholder="newTask.repoPh" placeholder="이름을 치면 저장소 후보가 나옵니다" autocomplete="off" />
-						<datalist id="cwdList"></datalist>
-					</label>
-				</div>
-				<div class="repo-row">
-					<div class="chips" id="recentRepos"></div>
-					<label class="toggle"><input type="checkbox" name="findRepo" id="findRepo" /> <span data-i18n="newTask.findRepo">저장소를 모름 — Claude가 찾게 하기</span></label>
-				</div>
-				<div class="muted small" id="findRepoNote" hidden></div>
-				<div class="grid2">
 					<label
 						><span data-i18n="newTask.agent">에이전트</span>
 						<select class="input h10" name="agent">
@@ -288,6 +272,19 @@
 					<label class="toggle self-end"><input type="checkbox" name="ownWorktree" id="ownWorktree" checked /> <span data-i18n="newTask.worktree">자기 worktree에서 작업 (파일을 고칠 때)</span></label>
 				</div>
 				<div class="muted small" id="hostedNote" data-i18n="newTask.hostedNote" hidden>tmux가 없어 이 작업은 보드가 꺼지면 함께 끝납니다.</div>
+				<div class="grid2">
+					<label><span data-i18n="newTask.titleLabel">제목</span> <input class="input h10" name="title" required maxlength="80" data-i18n-placeholder="newTask.titlePh" placeholder="예: 로그인 리다이렉트 고치기" /></label>
+					<label
+						><span data-i18n="newTask.repo">저장소 · 폴더</span>
+						<input class="input h10" name="cwd" list="cwdList" data-i18n-placeholder="newTask.repoPh" placeholder="이름을 치면 저장소 후보가 나옵니다" autocomplete="off" />
+						<datalist id="cwdList"></datalist>
+					</label>
+				</div>
+				<div class="repo-row">
+					<div class="chips" id="recentRepos"></div>
+					<label class="toggle"><input type="checkbox" name="findRepo" id="findRepo" /> <span data-i18n="newTask.findRepo">저장소를 모름 — Claude가 찾게 하기</span></label>
+				</div>
+				<div class="muted small" id="findRepoNote" hidden></div>
 				<label><span data-i18n="label.title">라벨</span> <input class="input h10" name="labels" autocomplete="off" data-i18n-placeholder="label.ph" placeholder="쉼표로 구분 · 예: 버그, 고객A" /></label>
 				<label><span data-i18n="spec.goal">목표</span> <textarea name="goal" rows="3" data-i18n-placeholder="newTask.goalPh" placeholder="이 세션이 끝내야 하는 일"></textarea></label>
 				<div class="grid2">
@@ -315,6 +312,7 @@
 				</div>
 				<div class="form-error" id="newError"></div>
 				<div class="modal-foot">
+					<button type="button" class="btn h10" data-close="newModal" data-i18n="misc.cancel">취소</button>
 					<button type="submit" class="btn h10" value="backlog" data-i18n="newTask.backlog">대기열에 추가</button>
 					<button type="submit" class="btn primary h10" value="start" data-i18n="newTask.start">추가하고 바로 시작</button>
 				</div>
