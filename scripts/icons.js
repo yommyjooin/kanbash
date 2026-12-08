@@ -1,12 +1,12 @@
 // Draws the app icons (plan multi-agent Phase 6a) as PNG with no dependency: zlib + a 4x4 supersampled rasteriser.
-// The mark: kanban + bash: three short board columns above a terminal prompt `>_`, white on black. Run: node scripts/icons.js
+// The mark: kanban + bash: three short board columns above a terminal prompt `>_`, white on teal. Run: node scripts/icons.js
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
 const OUT = path.join(__dirname, '..', 'public', 'icons');
-const BG = [17, 17, 17];
+const BG = [13, 148, 136]; // teal #0d9488: not black (Gini, 2026-12-08), and apart from the status colours (blue, amber, green, red)
 const FG = [255, 255, 255];
 
 function crc32(buf) {

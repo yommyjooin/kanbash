@@ -1498,6 +1498,8 @@ function fitPane(p) {
 function fitAll() {
 	for (const p of panes.values()) fitPane(p);
 }
+// Cell size is measured with the font in use: re-fit once the fonts are ready (the first fit can use a fallback).
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fitAll());
 
 // text and buttonLabel are functions, so a language switch can redraw the overlay (p.redrawOverlay).
 function overlay(p, text, buttonLabel) {
@@ -1548,6 +1550,10 @@ function connectPane(p, restoring, confirmed) {
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
+		// The pane may have changed size between the query and now (an app window settling, a late font): a resize
+		// before the socket opened was dropped, and a pty taller than the screen hides the agent's input line.
+		fitPane(p);
+		sock.send(JSON.stringify({ type: 'resize', cols: p.term.cols, rows: p.term.rows }));
 		if (!restoring) p.term.focus();
 	};
 	sock.onmessage = (ev) => {
