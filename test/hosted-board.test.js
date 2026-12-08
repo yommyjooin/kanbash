@@ -69,6 +69,7 @@ test('hosted Codex task: worktree, link, restart, attach, end, resume', { skip }
 	const out = await pane(b, { mode: 'start', key: `card:${id}` }, /fake-codex start/);
 	assert.match(out, /worktree .*--hosted-task on agent\/hosted-task-[0-9a-f]{6}/);
 	assert.match(out, /fake-codex start --model gpt-test in .*--hosted-task/);
+	assert.match(out, /fake-codex config mcp_servers\.kanbash\.command mcp_servers\.kanbash\.args/, 'Phase 4 tools through -c, not config.toml');
 
 	const c = await cardOf(b, id, (x) => x.kind === 'hosted');
 	assert.ok(c, 'the board card joins its Codex session');

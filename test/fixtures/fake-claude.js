@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS; `--version` prints 9.9.9.
+// `mcp add|remove --scope user` edits mcpServers in $CLAUDE_CONFIG_DIR/.claude.json.
 // `--bg …` appends its args and folder to FAKE_CLAUDE_BG_LOG (one JSON line) and prints a job id, when that is set.
 // Anything else fails, so a test that reaches an unexpected command sees an error instead of a real agent.
 'use strict';
@@ -9,6 +10,23 @@ if (args[0] === '--version') {
 } else if (args[0] === '--bg' && process.env.FAKE_CLAUDE_BG_LOG) {
 	require('fs').appendFileSync(process.env.FAKE_CLAUDE_BG_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
 	console.log('backgrounded · abc123def');
+} else if (args[0] === 'mcp' && (args[1] === 'add' || args[1] === 'remove')) {
+	// `mcp add --scope user [-e K=V]… <name> -- <command…>` / `mcp remove --scope user <name>`: mcpServers in .claude.json.
+	const fs = require('fs');
+	const file = require('path').join(process.env.CLAUDE_CONFIG_DIR, '.claude.json');
+	const j = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+	j.mcpServers = j.mcpServers || {};
+	const sep = args.indexOf('--');
+	const name = args[1] === 'remove' ? args[args.length - 1] : args[sep - 1];
+	if (args[1] === 'remove') {
+		if (!j.mcpServers[name]) (console.error(`No MCP server found with name: ${name}`), process.exit(1));
+		delete j.mcpServers[name];
+	} else {
+		const env = {};
+		args.forEach((x, i) => x === '-e' && (env[args[i + 1].split('=')[0]] = args[i + 1].split('=')[1]));
+		j.mcpServers[name] = { type: 'stdio', command: args[sep + 1], args: args.slice(sep + 2), env };
+	}
+	fs.writeFileSync(file, JSON.stringify(j, null, 2));
 } else if (args[0] === 'agents' && args.includes('--json')) {
 	console.log(process.env.FAKE_CLAUDE_AGENTS || '[]');
 } else {

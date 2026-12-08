@@ -26,6 +26,9 @@ const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
 const hosted = require('./lib/hosted');
+const messages = require('./lib/messages');
+const mcp = require('./lib/mcp');
+const mcpconfig = require('./lib/mcpconfig');
 const APP_VERSION = require('./package.json').version;
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli } = require('./lib/platform');
@@ -46,7 +49,8 @@ let PORT = Number(process.env.CLAUDE_BOARD_PORT) || Number(readText(PORT_FILE)) 
 const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
-const EVENTS_TOKEN = events.loadEventsToken(store.DIR);
+const EVENTS_TOKEN = events.loadEventsToken(store.DIR); // the agent token: /api/events and /mcp only (S1, S2)
+messages.init(store.DIR);
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 
@@ -159,6 +163,7 @@ async function board() {
 			startedAt: bc.createdAt,
 			updatedAt: bc.createdAt,
 			archived: !!s.archived['card:' + bc.id],
+			proposedBy: bc.proposedBy || null,
 		});
 	}
 	for (const c of live.cards) {
@@ -193,8 +198,15 @@ async function board() {
 		}
 		c.overlap.pr = c.overlap.others.some((o) => o.pr);
 	}
+	// Phase 4: the agent's own status note (a day at most) and its unread messages.
+	for (const c of live.cards) {
+		const n = messages.noteOf(c.key);
+		if (n && Date.now() - Date.parse(n.at) < 86400000) c.agentNote = n;
+		c.unread = messages.unread(c.key);
+	}
 	reviewItems(live.cards, s);
 	live.inbox = inbox(live.cards, s);
+	live.agentMessages = messages.recent(200).map(({ id, kind, from, fromName, fromAgent, to, toName, text, at, state }) => ({ id, kind, from, fromName, fromAgent, to, toName, text, at, state }));
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
 	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN };
@@ -229,7 +241,9 @@ function reviewItems(cards, s) {
 		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
 		else if (!working && fresh && !c.result && c.changes && c.changes.files && events.stopped(c.agent || 'claude', sessionOf(c)))
 			extra.push({ kind: 'result', text: `${c.changes.files} files changed`, id: `${c.key}:stop:${hash(c.lastText || c.updatedAt || '')}` });
-		const all = [...extra.filter((n) => n.kind === 'approval'), ...(c.needs || []), ...extra.filter((n) => n.kind === 'result')];
+		// Phase 4: the session's questions to the user and its first messages waiting for the user's allow.
+		const asks = messages.itemsFor(c.key);
+		const all = [...extra.filter((n) => n.kind === 'approval'), ...asks, ...(c.needs || []), ...extra.filter((n) => n.kind === 'result')];
 		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
 		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
 		else if (c.needs.length && !working) c.column = 'needs';
@@ -245,7 +259,7 @@ function inbox(cards, s) {
 		for (const n of c.needs || []) {
 			const id = itemId(c, n);
 			if (s.dismissed[id]) continue;
-			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: c.updatedAt });
+			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: n.at || c.updatedAt, msg: n.msg || null });
 		}
 	}
 	// Questions and approvals first, result checks after; newest first within each.
@@ -358,6 +372,7 @@ const server = http.createServer(async (req, res) => {
 		return res.end();
 	}
 	if (url.pathname === '/api/events') return eventsRoute(req, res);
+	if (url.pathname === '/mcp') return mcpRoute(req, res);
 	const open = OPEN_FILES[url.pathname];
 	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
@@ -386,16 +401,168 @@ const server = http.createServer(async (req, res) => {
 async function eventsRoute(req, res) {
 	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
 	if (req.headers.origin) return send(res, 403, { error: 'not from a browser' });
-	const auth = String(req.headers.authorization || '');
-	const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
-	const want = Buffer.from(EVENTS_TOKEN);
-	if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(res, 401, { error: 'events token required' });
+	if (!agentToken(req)) return send(res, 401, { error: 'events token required' });
 	const e = events.clean(await readBody(req));
 	if (!e) return send(res, 400, { error: 'agent, event and session are required' });
 	const changed = events.record(e);
 	res.writeHead(204).end();
 	// The column may change (waiting for approval, stopped): rebuild now so open boards hear of it at once.
 	if (changed) board().catch(() => {});
+}
+/** True when the request carries the agent token (`events-token`), never the board token (S1, S2). */
+function agentToken(req) {
+	const auth = String(req.headers.authorization || '');
+	const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+	const want = Buffer.from(EVENTS_TOKEN);
+	return given.length === want.length && crypto.timingSafeEqual(given, want);
+}
+
+// ---------- /mcp: the board's tools for agents (Phase 4) ----------
+/**
+ * POST /mcp: MCP streamable HTTP, JSON answers only (no event stream, no MCP session). Only the agent token opens it,
+ * never from a browser. A tool call needs the X-Kanbash-Claim header that scripts/mcp-stdio.js sends; the board checks
+ * it against live state (identify) and refuses it with 403. Tool arguments never name the caller (S3).
+ */
+async function mcpRoute(req, res) {
+	if (req.method !== 'POST') return send(res, 405, mcp.rpcError(null, -32000, 'POST only'));
+	if (req.headers.origin) return send(res, 403, mcp.rpcError(null, -32000, 'not from a browser'));
+	if (!agentToken(req)) return send(res, 401, mcp.rpcError(null, -32000, 'agent token required'));
+	const msg = await readBody(req);
+	if (!msg || Array.isArray(msg)) return send(res, 400, mcp.rpcError(null, -32700, 'one JSON-RPC message per request'));
+	if (mcp.local(msg) === undefined) {
+		const who = await identify(req.headers['x-kanbash-claim']);
+		if (who.error) return send(res, 403, { jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: who.error, data: who.code } });
+		const out = await mcp.handle(msg, (name, args) => callTool(who.card, name, args));
+		return send(res, 200, out);
+	}
+	const out = mcp.local(msg);
+	if (out === null) return res.writeHead(202).end();
+	send(res, 200, out);
+}
+
+const pidAlive = (pid) => {
+	try {
+		return process.kill(pid, 0), true;
+	} catch (e) {
+		return e.code === 'EPERM';
+	}
+};
+const claimCache = new Map(); // claim text -> { at, card key }
+/**
+ * The calling session's card from the shim's claim: { card } or { error, code }. Claude: the session id and pid that
+ * Claude Code gives its MCP servers; the card must exist, and its pid (when the board knows one) must match. Codex:
+ * the shim's parent pid; the board itself finds the thread that process writes (its writer lock).
+ */
+async function identify(raw) {
+	let c;
+	try {
+		c = JSON.parse(String(raw || ''));
+	} catch {}
+	if (!c || typeof c !== 'object') return { error: 'The call has no session claim. Connect through scripts/mcp-stdio.js.', code: 'no-claim' };
+	const text = JSON.stringify(c);
+	const hit = claimCache.get(text);
+	const find = async (pred) => {
+		let card = lastBoard.cards.find(pred);
+		if (!card || Date.now() - lastBoardAt > 5000) card = (await board()).cards.find(pred);
+		return card;
+	};
+	if (hit && Date.now() - hit.at < 15000) {
+		const card = await find((x) => x.key === hit.key);
+		if (card) return { card };
+	}
+	let card;
+	if (c.agent === 'claude') {
+		if (!/^[\w-]{8,100}$/.test(String(c.session || ''))) return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
+		if (c.pid && !(Number.isInteger(c.pid) && pidAlive(c.pid))) return { error: 'The Claude Code process of this session is not running.', code: 'bad-claim' };
+		card = await find((x) => x.agent === 'claude' && x.sessionId === c.session);
+		if (card && card.pid && c.pid && card.pid !== c.pid) return { error: 'The session id does not belong to this process.', code: 'bad-claim' };
+	} else if (c.agent === 'codex') {
+		if (!Number.isInteger(c.pid) || c.pid < 2) return { error: 'The claim has no process id.', code: 'bad-claim' };
+		const t = await codex.threadOf(c.pid);
+		if (t.error)
+			return {
+				error:
+					t.error === 'many'
+						? 'This Codex process writes more than one thread (the Codex app); the board cannot tell which is yours.'
+						: t.error === 'unsupported'
+							? 'Kanbash cannot find Codex sessions from a process on this system yet.'
+							: 'This Codex process writes no thread yet. Try again after your first turn.',
+				code: 'codex-' + t.error,
+			};
+		card = await find((x) => x.agent === 'codex' && x.sessionId === t.id);
+	} else return { error: 'Unknown agent in the claim.', code: 'bad-claim' };
+	if (!card) return { error: 'Your session is not on the Kanbash board.', code: 'not-on-board' };
+	claimCache.set(text, { at: Date.now(), key: card.key });
+	if (claimCache.size > 200) claimCache.delete(claimCache.keys().next().value);
+	return { card };
+}
+
+const folderName = (p) => (p ? path.basename(p) : '');
+const cardName = (c) => c.title || c.name || folderName(c.cwd);
+const peer = (c) => ({ key: c.key, name: cardName(c), agent: c.agent || 'claude' });
+const active = (c) => !c.archived && c.kind !== 'board' && c.column !== 'done' && c.column !== 'backlog';
+/** One tool call from a verified session. Every answer carries the caller's unread count. */
+async function callTool(me, name, a) {
+	const out = await runTool(me, name, a);
+	if (name !== 'read_messages') out.unread = messages.unread(me.key);
+	return out;
+}
+async function runTool(me, name, a) {
+	const bad = (msg) => Object.assign(new Error(msg), { code: 'bad-input' });
+	if (name === 'list_sessions')
+		return {
+			sessions: lastBoard.cards
+				.filter((c) => active(c) || c.key === me.key)
+				.map((c) => ({ session: c.key, agent: c.agent || 'claude', name: cardName(c), folder: folderName(c.cwd), column: c.column, you: c.key === me.key || undefined })),
+		};
+	if (name === 'send_message') {
+		const to = typeof a.to === 'string' && findCard(a.to);
+		if (!to || to.kind === 'board') throw Object.assign(new Error('No such session. Use a session id from list_sessions.'), { code: 'not-found' });
+		const r = messages.send(peer(me), peer(to), a.text);
+		changedNow();
+		return { ...r, note: r.status === 'held' ? 'This is your first message to this session: it waits until the user allows it. You hear the decision through read_messages.' : 'Delivered. The session reads it when it calls read_messages.' };
+	}
+	if (name === 'read_messages') {
+		const list = messages.take(me.key);
+		if (list.length) changedNow();
+		return { messages: list };
+	}
+	if (name === 'report_status') {
+		const n = messages.setNote(me.key, a.state, a.note);
+		changedNow();
+		return { ok: true, note: n };
+	}
+	if (name === 'ask_user') {
+		const r = messages.ask(peer(me), a.question);
+		changedNow();
+		return { ...r, status: 'asked', note: 'The question is in the board\'s In Review column. The answer arrives through read_messages.' };
+	}
+	if (name === 'propose_task') {
+		const title = String(a.title || '').trim();
+		if (!title || title.length > 80) throw bad('title is required, at most 80 characters');
+		const spec = String(a.spec || '').trim();
+		if (spec.length > 4000) throw bad('spec is longer than 4000 characters');
+		const cwd = a.repo ? expandHome(String(a.repo)) : me.cwd;
+		if (!cwd || !path.isAbsolute(cwd) || !isDir(cwd)) throw bad(`Folder does not exist: ${cwd || '(none)'}`);
+		messages.countProposal(me.key);
+		const card = store.addCard({
+			title,
+			cwd,
+			labels: ['proposed'],
+			spec: cleanSpec({ goal: spec || title }),
+			options: { permissionMode: null, model: null, findRepo: false, agent: me.agent === 'codex' && codex.CODEX_BIN ? 'codex' : 'claude', worktree: true },
+			proposedBy: peer(me),
+		});
+		changedNow();
+		return { id: 'card:' + card.id, status: 'proposed', note: 'A backlog card. It starts only when the user starts it.' };
+	}
+	throw bad(`Unknown tool: ${name}`);
+}
+/** Rebuilds the board and tells open pages (the event stream) that something changed. */
+function changedNow() {
+	board()
+		.then(() => events.ping())
+		.catch(() => {});
 }
 
 async function api(req, res, url) {
@@ -783,8 +950,43 @@ async function api(req, res, url) {
 		});
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/inbox\/([^/]+)\/dismiss$/))) {
-		store.dismiss(decodeURIComponent(m[1]));
+		const id = decodeURIComponent(m[1]);
+		// Phase 4 items close in messages.json: Mark as done closes a question unanswered, or blocks a first message.
+		if (id.startsWith('msg:')) {
+			const msg = messages.get(id.slice(4));
+			try {
+				if (msg && msg.kind === 'ask') messages.answer(msg.id, '');
+				else if (msg) messages.decide(msg.id, false);
+			} catch {} // already closed
+			await board();
+			return send(res, 200, { ok: true });
+		}
+		store.dismiss(id);
 		return send(res, 200, { ok: true });
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/messages\/(\w+)\/(allow|block|answer)$/))) {
+		// Phase 4, the user's side: allow or block a first message between two sessions (S6); answer a question.
+		const b = (await readBody(req)) || {};
+		try {
+			const r = m[2] === 'answer' ? messages.answer(m[1], String(b.text || '')) : messages.decide(m[1], m[2] === 'allow');
+			await board();
+			events.ping();
+			return send(res, 200, r);
+		} catch (e) {
+			return send(res, e.code === 'not-found' ? 404 : e.code === 'closed' ? 409 : 400, { error: e.message, code: e.code });
+		}
+	}
+	if (M === 'GET' && p === '/api/mcpconfig') return send(res, 200, { agents: ['claude', 'codex'].map(mcpconfig.plan) });
+	if (M === 'POST' && p === '/api/mcpconfig') {
+		// D1: the user's second click in Settings → Agents → Connect messages. The agent's own CLI writes its config.
+		const b = await readBody(req);
+		if (!b || !['claude', 'codex'].includes(b.agent) || !['install', 'remove'].includes(b.action))
+			return send(res, 400, { error: 'agent (claude|codex) and action (install|remove) are required' });
+		try {
+			return send(res, 200, await mcpconfig.apply(b.agent, b.action));
+		} catch (e) {
+			return send(res, e.code === 'no-cli' ? 409 : 502, { error: e.message, code: e.code });
+		}
 	}
 	send(res, 404, { error: 'not found' });
 }
@@ -1062,7 +1264,7 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 			cwd = w.path;
 			patch.worktree = w;
 		}
-		args = [];
+		args = mcpconfig.codexOverrides(); // Phase 4: the board's tools, without a write to config.toml
 		if (bc.options.model) args.push('--model', bc.options.model);
 		if (bc.options.readOnly) args.push('--sandbox', 'read-only');
 		args.push(promptArg(firstPrompt(bc), bc.id));
@@ -1072,7 +1274,7 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 			say('Codex wrote no session for this task, so there is nothing to resume.\n');
 			return ws.close();
 		}
-		args = ['resume', card.sessionId];
+		args = [...mcpconfig.codexOverrides(), 'resume', card.sessionId];
 	}
 	if (args) {
 		if (!codex.CODEX_BIN) {
@@ -1258,8 +1460,9 @@ turns.start(() => lastBoard.cards);
 setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 
 server.on('listening', () => {
-	// `npm run url` and the service read the port from here.
-	if (!PORT_FIXED) fs.writeFileSync(PORT_FILE, `${PORT}\n`, { mode: 0o600 });
+	// `npm run url`, the service, the hook command and the MCP shim read the port from here. Written for a fixed port
+	// too: Codex starts hooks and MCP servers without CLAUDE_BOARD_PORT in their environment.
+	fs.writeFileSync(PORT_FILE, `${PORT}\n`, { mode: 0o600 });
 	console.log(`Kanbash → ${shownUrl()}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
 	if (process.argv.includes('--open')) openUrl(boardUrl());

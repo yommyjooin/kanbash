@@ -561,6 +561,26 @@ textarea {
 	white-space: pre-wrap;
 	line-height: 1.45;
 }
+.inbox-item textarea.answer {
+	width: 100%;
+	resize: vertical;
+	font: inherit;
+}
+/* Phase 4: the agent's own status note (report_status); never a column */
+.card-note {
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--fg-3);
+	border-left: 2px solid var(--border);
+	padding-left: 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.card-note b {
+	color: var(--fg);
+	font-weight: 600;
+}
 
 /* modal */
 .modal-backdrop {
@@ -1097,6 +1117,10 @@ tr.sub-more td {
 	font-size: 12px;
 	padding: 3px 0;
 	color: var(--fg-2);
+}
+/* Phase 4 rows carry a state chip: one more auto column */
+.convo-msg.state {
+	grid-template-columns: 22px 1fr auto auto;
 }
 .convo-msg .who {
 	color: var(--fg-3);
