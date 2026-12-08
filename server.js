@@ -23,6 +23,7 @@ const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
 const { applyIdentity, identityOf } = require('./lib/identity');
 const worktrees = require('./lib/worktrees');
+const events = require('./lib/events');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
@@ -42,6 +43,7 @@ let PORT = Number(process.env.CLAUDE_BOARD_PORT) || Number(readText(PORT_FILE)) 
 const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
+const EVENTS_TOKEN = events.loadEventsToken(store.DIR);
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 
@@ -156,6 +158,13 @@ async function board() {
 		}
 		c.overlap.pr = c.overlap.others.some((o) => o.pr);
 	}
+	// Phase 3: a session waiting for an approval (hook event) is In Review, with its own inbox item per request.
+	for (const c of live.cards) {
+		const w = events.waiting(c.agent || 'claude', c.sessionId || (c.key.startsWith('codex:') ? c.key.slice(6) : null));
+		if (!w) continue;
+		c.needs = [{ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` }, ...(c.needs || [])];
+		c.column = 'needs';
+	}
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
@@ -169,7 +178,7 @@ function inbox(cards, s) {
 	for (const c of cards) {
 		if (c.archived) continue;
 		for (const n of c.needs || []) {
-			const id = c.key + ':' + crypto.createHash('sha1').update(n.kind + n.text).digest('hex').slice(0, 10);
+			const id = n.id || c.key + ':' + crypto.createHash('sha1').update(n.kind + n.text).digest('hex').slice(0, 10);
 			if (s.dismissed[id]) continue;
 			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: c.updatedAt });
 		}
@@ -280,6 +289,7 @@ const server = http.createServer(async (req, res) => {
 		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`, Location: '/' });
 		return res.end();
 	}
+	if (url.pathname === '/api/events') return eventsRoute(req, res);
 	const open = OPEN_FILES[url.pathname];
 	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
@@ -297,10 +307,38 @@ const server = http.createServer(async (req, res) => {
 	}
 });
 
+/**
+ * POST /api/events from scripts/notify.js (Phase 3). Only the events token opens it (S1, S2); the board cookie and
+ * browsers are refused. 401 without the token, 400 for a malformed event, 204 when recorded.
+ */
+async function eventsRoute(req, res) {
+	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
+	if (req.headers.origin) return send(res, 403, { error: 'not from a browser' });
+	const auth = String(req.headers.authorization || '');
+	const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+	const want = Buffer.from(EVENTS_TOKEN);
+	if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(res, 401, { error: 'events token required' });
+	const e = events.clean(await readBody(req));
+	if (!e) return send(res, 400, { error: 'agent, event and session are required' });
+	events.record(e);
+	res.writeHead(204).end();
+	// The column may change (waiting for approval, stopped): rebuild now so open boards hear of it at once.
+	board().catch(() => {});
+}
+
 async function api(req, res, url) {
 	const p = url.pathname;
 	const M = req.method;
 	if (M === 'GET' && p === '/api/board') return send(res, 200, await board());
+	if (M === 'GET' && p === '/api/stream') {
+		// Server-sent "changed" after each hook event, so a waiting approval shows within a second, not at the next poll.
+		res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+		res.write(': connected\n\n');
+		const off = events.subscribe(() => setTimeout(() => res.write('data: changed\n\n'), 150));
+		const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+		req.on('close', () => (off(), clearInterval(ping)));
+		return;
+	}
 	let m;
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
 		const c = findCard(decodeURIComponent(m[1]));

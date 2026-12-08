@@ -2870,6 +2870,8 @@ applyPanel();
 loadVersion();
 refresh();
 setInterval(refresh, POLL_MS);
+// Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
+if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
 
 // ---------- Resizable right panels ----------
 // Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.

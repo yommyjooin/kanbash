@@ -191,6 +191,60 @@ test('board API', { skip }, async (t) => {
 		assert.ok(!fs.existsSync(safe.path));
 	});
 
+	await t.test('events (3): only the events token opens /api/events; an approval request is In Review until the next event', async () => {
+		const tokenFile = path.join(board.home, '.claude-board', 'events-token');
+		const et = fs.readFileSync(tokenFile, 'utf8').trim();
+		assert.notEqual(et, board.token, 'not the board token (S1)');
+		const ev = (body, headers = { Authorization: `Bearer ${et}` }) => request(board.port, 'POST', '/api/events', { headers, body });
+		const approval = { agent: 'claude', event: 'PermissionRequest', session: SID, tool: 'Bash' };
+		assert.equal((await ev(approval, {})).status, 401);
+		assert.equal((await ev(approval, { Authorization: `Bearer ${board.token}` })).status, 401, 'the board token is not an events token');
+		assert.equal((await board.req('POST', '/api/events', { body: approval })).status, 401, 'the cookie is not enough');
+		assert.equal((await ev(approval, { Authorization: `Bearer ${et}`, Origin: `http://127.0.0.1:${board.port}` })).status, 403);
+		assert.equal((await ev({ ...approval, event: 'Nope' })).status, 400);
+		assert.equal((await ev({ ...approval, session: '../x' })).status, 400);
+		assert.equal((await ev(approval)).status, 204);
+		const card = async () => (await board.req('GET', '/api/board')).body;
+		let b = await card();
+		let c = b.cards.find((x) => x.sessionId === SID);
+		assert.equal(c.column, 'needs');
+		assert.equal(c.needs[0].kind, 'approval');
+		assert.equal(c.needs[0].text, 'Bash');
+		assert.ok(b.inbox.some((i) => i.kind === 'approval' && i.key === c.key));
+		assert.equal((await ev({ ...approval, event: 'PostToolUse' })).status, 204);
+		b = await card();
+		c = b.cards.find((x) => x.sessionId === SID);
+		assert.ok(!c.needs.some((n) => n.kind === 'approval'), 'answered: no longer waiting');
+	});
+
+	await t.test('events (3): scripts/notify.js forwards a hook to the board and prints nothing', async () => {
+		const { execFileSync } = require('child_process');
+		const input = JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: SID, tool_name: 'Edit', tool_input: { secret: 'never sent' } });
+		const out = execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'notify.js'), 'claude'], { input, encoding: 'utf8', env: { ...process.env, CLAUDE_BOARD_DIR: path.join(board.home, '.claude-board'), CLAUDE_BOARD_PORT: String(board.port) } });
+		assert.equal(out, '');
+		const c = (await board.req('GET', '/api/board')).body.cards.find((x) => x.sessionId === SID);
+		assert.equal(c.needs[0].text, 'Edit');
+		await request(board.port, 'POST', '/api/events', { headers: { Authorization: `Bearer ${fs.readFileSync(path.join(board.home, '.claude-board', 'events-token'), 'utf8').trim()}` }, body: { agent: 'claude', event: 'Stop', session: SID } });
+	});
+
+	await t.test('stream (3): /api/stream needs the cookie and says "changed" after an event', async () => {
+		assert.equal((await request(board.port, 'GET', '/api/board')).status, 401);
+		const http = require('http');
+		const got = await new Promise((resolve, reject) => {
+			const req = http.get({ host: '127.0.0.1', port: board.port, path: '/api/stream', headers: { Host: `127.0.0.1:${board.port}`, Cookie: `cb_token=${board.token}` } }, (res) => {
+				let b = '';
+				res.on('data', (d) => {
+					b += d;
+					if (b.includes('data: changed')) (req.destroy(), resolve(true));
+				});
+			});
+			req.on('error', reject);
+			setTimeout(() => request(board.port, 'POST', '/api/events', { headers: { Authorization: `Bearer ${fs.readFileSync(path.join(board.home, '.claude-board', 'events-token'), 'utf8').trim()}` }, body: { agent: 'claude', event: 'Stop', session: SID } }), 200);
+			setTimeout(() => (req.destroy(), resolve(false)), 3000);
+		});
+		assert.ok(got, 'a "changed" message within 3 s');
+	});
+
 	await t.test('inbox: Mark as done hides the item', async () => {
 		const before = (await board.req('GET', '/api/board')).body.inbox;
 		const item = before.find((i) => i.text === 'pick node:test or vitest');
