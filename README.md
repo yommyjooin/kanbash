@@ -237,6 +237,10 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
+## Install as an app
+
+Settings → App shows the steps. Chrome or Edge: the install icon in the address bar. Safari (macOS 14+): File → Add to Dock. The app window shows the In Review count on its Dock/taskbar icon; notifications are off until you turn them on (title and kind only). The app is bound to its port: after a port change, remove it and install it again.
+
 ## Labels
 
 Free-text labels group cards without an issue tracker (for example a client, a topic, or "later").

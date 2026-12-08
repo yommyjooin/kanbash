@@ -47,6 +47,18 @@ test('board API', { skip }, async (t) => {
 		assert.equal((await board.req('GET', '/api/board', { headers: { Host: 'evil.example:80' } })).status, 421);
 	});
 
+	await t.test('app install (6a): manifest and icons need no cookie; the favicon and pages still do; the cookie lasts', async () => {
+		const m = await request(board.port, 'GET', '/manifest.webmanifest');
+		assert.equal(m.status, 200);
+		assert.match(m.headers['content-type'], /application\/manifest\+json/);
+		assert.equal(m.body.name, 'Kanbash');
+		for (const i of m.body.icons) assert.equal((await request(board.port, 'GET', i.src)).status, 200, i.src);
+		assert.equal((await request(board.port, 'GET', '/favicon.ico')).status, 401, 'ourBoardOn() relies on this');
+		assert.equal((await request(board.port, 'GET', '/icons/nope.png')).status, 401);
+		const r = await request(board.port, 'GET', `/?t=${board.token}`);
+		assert.match(r.headers['set-cookie'][0], /Max-Age=\d{7,}/);
+	});
+
 	await t.test('a write from another origin is 403, even with the cookie', async () => {
 		const r = await board.req('PUT', '/api/settings', { headers: { Origin: 'http://evil.example' }, body: { editor: 'x' } });
 		assert.equal(r.status, 403);

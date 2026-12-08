@@ -2219,7 +2219,8 @@ function renderInbox() {
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {
 		for (const i of items)
 			if (!seenInbox.has(i.id)) {
-				const n = new Notification(t('inbox.notif', { name: i.name }), { body: i.text.slice(0, 180), tag: i.id });
+				// Title and kind only, never the session's text: screens and notification centres get shared (plan 6a).
+				const n = new Notification(t('inbox.notif', { name: i.name }), { body: needsLabel(i.kind), tag: i.id, icon: '/icons/icon-192.png' });
 				n.onclick = () => {
 					window.focus();
 					openCardPane(i.key);
@@ -2227,6 +2228,8 @@ function renderInbox() {
 			}
 	}
 	seenInbox = ids;
+	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
+	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
 	$('#inboxList').innerHTML =
 		items
 			.map(
@@ -2451,6 +2454,7 @@ $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) {
+		renderAppSettings();
 		loadSettings();
 		loadHosts();
 		loadAgents();
@@ -2532,12 +2536,22 @@ window.addEventListener('langchange', () => {
 		syncConverse();
 	}
 });
-$('#btnNotify').addEventListener('click', async () => {
-	if (!notifyOn && 'Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission();
-	notifyOn = !notifyOn && Notification.permission === 'granted';
+/** Turns notifications on or off; on asks the browser first. One switch in the inbox, one in Settings → App. */
+async function setNotify(on) {
+	if (on && 'Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission();
+	notifyOn = on && 'Notification' in window && Notification.permission === 'granted';
 	store.set('cb_notify', notifyOn);
+	if (on && !notifyOn) toast(t('app.notifyDenied'));
 	renderInbox();
-});
+	renderAppSettings();
+}
+$('#btnNotify').addEventListener('click', () => setNotify(!notifyOn));
+$('#setNotify').addEventListener('change', (e) => setNotify(e.target.checked));
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function renderAppSettings() {
+	$('#setAppState').textContent = t(isInstalled() ? 'app.installed' : 'app.inBrowser');
+	$('#setNotify').checked = notifyOn;
+}
 
 // Messages between sessions, grouped into one thread per pair of sessions.
 function renderComms() {

@@ -56,6 +56,13 @@ function loadToken() {
 	return t;
 }
 
+// Served without the sign-in cookie: browsers fetch the manifest and its icons without credentials (Phase 6a).
+// Nothing here is private. /favicon.ico stays behind the cookie: ourBoardOn() tells our board apart by its 204.
+const OPEN_FILES = {
+	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
+	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
+};
+
 const STATIC = {
 	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
 	'/app.js': [path.join(PUBLIC, 'app.js'), 'text/javascript'],
@@ -254,9 +261,12 @@ const server = http.createServer(async (req, res) => {
 	const url = new URL(req.url, `http://${req.headers.host}`);
 	if (req.headers.host !== `${HOST}:${PORT}` && req.headers.host !== `localhost:${PORT}`) return send(res, 421, { error: 'bad host' });
 	if (url.searchParams.get('t') === TOKEN) {
-		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/`, Location: '/' });
+		// 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
+		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`, Location: '/' });
 		return res.end();
 	}
+	const open = OPEN_FILES[url.pathname];
+	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
