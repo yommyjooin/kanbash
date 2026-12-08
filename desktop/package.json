@@ -29,6 +29,7 @@
       "lib/**",
       "public/**",
       "scripts/notify.js",
+      "scripts/mcp-stdio.js",
       "scripts/service.js",
       "desktop/main.js",
       "node_modules/**",

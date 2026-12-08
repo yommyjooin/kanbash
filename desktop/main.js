@@ -192,7 +192,7 @@ function refreshTray() {
 	app.setBadgeCount(count);
 }
 
-const KIND = { question: 'Question', approval: 'Approval needed', result: 'Result to check', input: 'Needs input', blocked: 'Blocked', needs: 'Needs you' };
+const KIND = { question: 'Question', approval: 'Approval needed', result: 'Result to check', input: 'Needs input', blocked: 'Blocked', needs: 'Needs you', ask: 'Question from the agent', contact: 'First message waits for you' };
 /** The In Review count for the tray and badge; a notification for each new item (name and kind only, rule 7). */
 async function poll() {
 	if (!board) return;

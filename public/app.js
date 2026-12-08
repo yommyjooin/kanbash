@@ -421,10 +421,12 @@ function cardHtml(c, inPane) {
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
+		${c.agentNote ? `<div class="card-note" title="${esc(t('card.noteTip'))}"><b>${esc(t('note.' + c.agentNote.state))}</b>${c.agentNote.note ? ' · ' + esc(c.agentNote.note) : ''}</div>` : ''}
+		${c.proposedBy ? `<div class="card-meta"><span class="chip" title="${esc(t('card.proposedTip'))}">${esc(t('card.proposed', { name: c.proposedBy.name }))}</span></div>` : ''}
 		${labelsHtml(c)}
 		${subsHtml(c)}
 		${cardLinksHtml(c)}
-		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
+		<div class="card-meta">${diffstatHtml(c)}${c.unread ? `<span title="${esc(t('card.unreadTip', { n: c.unread }))}">✉ ${c.unread}</span>` : ''}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
 	</div>`;
 }
 
@@ -550,13 +552,19 @@ function removable(c) {
 }
 async function removeSession(c) {
 	let force;
+	let writerUnknown = false;
 	for (;;) {
 		try {
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/remove`, { method: 'POST', body: force ? { force } : {} });
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/remove`, { method: 'POST', body: { ...(force ? { force } : {}), ...(writerUnknown ? { writerUnknown } : {}) } });
 			toast(r.output || t('drawer.removed'));
 			return true;
 		} catch (err) {
 			const d = err.data || {};
+			if (d.code === 'writer-unknown' && !writerUnknown) {
+				if (!confirm(t('pane.writerUnknown'))) return false;
+				writerUnknown = true;
+				continue;
+			}
 			if (d.code !== 'rm-refused' || force) throw err;
 			// Claude names discard/worktree overrides; a Codex task offers deleting ignored files, or keeping the worktree.
 			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : d.offer.ignored ? 'ignored' : d.offer.keep ? 'keep' : null;
@@ -1583,6 +1591,7 @@ function connectPane(p, restoring, confirmed) {
 	}
 	let mode = p.kind;
 	let force = false;
+	let proposed = false;
 	if (p.kind === 'card') {
 		const c = cardByKey(p.key);
 		const o = terminalOptions(c);
@@ -1594,7 +1603,7 @@ function connectPane(p, restoring, confirmed) {
 		if (mode === 'resume' && c && c.agent === 'codex') {
 			if (p.writerChecked !== c.key) {
 				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then((r) => r.writer && !confirm(t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then((r) => r.writer && !confirm(r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
 					.then((stop) => {
 						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 						p.writerChecked = c.key;
@@ -1605,6 +1614,13 @@ function connectPane(p, restoring, confirmed) {
 			p.writerChecked = null;
 			force = true;
 		}
+		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
+		if (mode === 'start' && c && c.proposedBy) {
+			const sp = c.spec || {};
+			const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+			if (!confirm(t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }))) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+			proposed = true;
+		}
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -1614,6 +1630,7 @@ function connectPane(p, restoring, confirmed) {
 	if (p.key) q.set('key', p.key);
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
 	if (force) q.set('force', '1');
+	if (proposed) q.set('proposed', '1');
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
@@ -2303,6 +2320,17 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
+	// The list re-renders on every refresh: keep a half-typed answer and its focus (Phase 4 ask_user).
+	const typed = new Map([...$('#inboxList').querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
+	const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.answerText : null;
+	const acts = (i) =>
+		i.msg && i.kind === 'ask'
+			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
+			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
+			: i.msg
+				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
+			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
+				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
 	$('#inboxList').innerHTML =
 		items
 			.map(
@@ -2310,10 +2338,14 @@ function renderInbox() {
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
 			<div class="muted small mono">${esc(short(i.cwd))}</div>
 			<div class="text">${esc(i.text)}</div>
-			<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>
+			${acts(i)}
 		</div>`,
 			)
 			.join('') || `<div class="empty">${esc(t('inbox.empty'))}</div>`;
+	for (const x of $('#inboxList').querySelectorAll('textarea[data-answer-text]')) {
+		x.value = typed.get(x.dataset.answerText) || '';
+		if (x.dataset.answerText === focused) x.focus();
+	}
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
 $('#inboxList').addEventListener('click', async (e) => {
@@ -2322,6 +2354,20 @@ $('#inboxList').addEventListener('click', async (e) => {
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
 		await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		refresh();
+	} else if (e.target.dataset.allow || e.target.dataset.block || e.target.dataset.answer) {
+		// Phase 4: the user's side of agent messages. An answer goes to the asking session only.
+		const d = e.target.dataset;
+		const id = d.allow || d.block || d.answer;
+		const box = d.answer && $('#inboxList').querySelector(`textarea[data-answer-text="${CSS.escape(id)}"]`);
+		if (box && !box.value.trim()) return box.focus();
+		e.target.disabled = true;
+		try {
+			await api(`/api/messages/${encodeURIComponent(id)}/${d.allow ? 'allow' : d.block ? 'block' : 'answer'}`, { method: 'POST', body: box ? { text: box.value } : {} });
+			if (box) toast(t('inbox.answered'));
+		} catch (err) {
+			toast(err.message);
+		}
 		refresh();
 	}
 });
@@ -2493,6 +2539,50 @@ $('#setHooks').addEventListener('click', async (e) => {
 	loadHooks();
 });
 
+// ---------- Settings → Agents → Connect messages (plan 4, D1, S4) ----------
+let mcpData = null;
+async function loadMcp() {
+	try {
+		mcpData = await api('/api/mcpconfig');
+		renderMcp();
+	} catch (e) {
+		$('#setMcp').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function renderMcp() {
+	$('#setMcp').innerHTML = mcpData.agents
+		.map((m) => {
+			const on = m.state === 'on';
+			const chip = `<span class="chip ${on ? 'done' : m.state === 'other' ? 'needs' : ''}">${esc(t('mcp.' + m.state))}</span>`;
+			const acts = m.cli
+				? `<button class="btn small ${on ? '' : 'primary'}" data-mcp="${esc(m.agent)}" data-action="${on ? 'remove' : 'install'}">${esc(t(on ? 'hook.remove' : 'hook.apply'))}</button>`
+				: `<span class="muted small">${esc(t('mcp.noCli'))}</span>`;
+			return `<div class="agent-row"><div class="host-head"><b>${esc(agentLabel(m.agent))}</b>${chip}<span class="muted small mono">${esc(short(m.file))}</span></div>
+			<div class="muted small">${esc(t('mcp.tools', { tools: m.tools.join(', ') }))}</div>
+			<div class="muted small">${esc(t('mcp.command'))}</div>${copyable(m.shell)}
+			<div class="row-end">${acts}</div></div>`;
+		})
+		.join('');
+}
+$('#setMcp').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-mcp]');
+	if (!b) return;
+	// D1: the first click arms the button (the command is shown above); the second runs the agent's CLI.
+	if (!b.dataset.armed) {
+		b.dataset.armed = '1';
+		b.textContent = t('hook.confirm');
+		return;
+	}
+	b.disabled = true;
+	try {
+		await api('/api/mcpconfig', { method: 'POST', body: { agent: b.dataset.mcp, action: b.dataset.action } });
+		toast(t('mcp.done'));
+	} catch (err) {
+		toast(err.message);
+	}
+	loadMcp();
+});
+
 // ---------- Settings → Worktrees (plan 2a) ----------
 const WT_CHIP = { merged: 'done', pushed: '', unpushed: 'needs', dirty: 'needs', locked: '', missing: '' };
 let wtData = null;
@@ -2644,6 +2734,7 @@ $('#btnSettings').addEventListener('click', () => {
 		renderAppSettings();
 		loadWorktrees();
 		loadHooks();
+		loadMcp();
 		loadSettings();
 		loadHosts();
 		loadAgents();
@@ -2755,7 +2846,30 @@ function renderComms() {
 		.map((th) => ({ ...th, msgs: th.msgs.sort((x, y) => String(x.at).localeCompare(String(y.at))) }))
 		.sort((x, y) => String(y.msgs.at(-1).at).localeCompare(String(x.msgs.at(-1).at)));
 	const link = (key, name) => (cardByKey(key) ? `<a href="#" data-goto="${esc(key)}" data-tab="agents">${esc(name)}</a>` : esc(name));
+	// Phase 4: messages through the board's tools, one thread per pair; questions to the user pair with "You".
+	const kb = new Map();
+	for (const m of board.agentMessages || []) {
+		const a = m.kind === 'answer' ? m.to : m.from;
+		const b = m.kind === 'message' ? m.to : 'user';
+		const k = [a, b].sort().join('|');
+		if (!kb.has(k)) kb.set(k, { a, b, aName: m.kind === 'answer' ? m.toName : m.fromName, bName: m.kind === 'message' ? m.toName : t('comms.you'), msgs: [] });
+		kb.get(k).msgs.push(m);
+	}
+	const kbList = [...kb.values()].sort((x, y) => String(y.msgs.at(-1).at).localeCompare(String(x.msgs.at(-1).at)));
+	const MSG_CHIP = { held: 'needs', open: 'needs', blocked: '', closed: '', delivered: 'working', read: 'done', answered: 'done' };
+	const kbHtml = kbList
+		.map(
+			(th) => `<div class="convo"><div class="convo-head">${link(th.a, th.aName)} <span class="muted">⇄</span> ${th.b === 'user' ? esc(th.bName) : link(th.b, th.bName)}<span class="spacer"></span><span class="muted small">${esc(ago(th.msgs.at(-1).at))}</span></div>
+			${th.msgs
+				.map((m) => {
+					const who = m.from === 'user' ? t('comms.you') : m.fromName;
+					return `<div class="convo-msg state" title="${esc(m.text)}"><span class="who">${m.from === th.a ? '→' : '←'}</span><span><b>${esc(who)}</b>: ${esc(m.text)}</span><span class="chip ${MSG_CHIP[m.state] || ''}">${esc(t('msg.' + m.state))}</span><span class="muted small">${esc(ago(m.at))}</span></div>`;
+				})
+				.join('')}</div>`,
+		)
+		.join('');
 	$('#commsBody').innerHTML = `
+		<div class="sec"><h3>${esc(t('comms.kanbash', { n: kbList.length }))}</h3>${kbHtml || `<div class="muted">${esc(t('comms.noKanbash'))}</div>`}</div>
 		<div class="sec"><h3>${esc(t('comms.threads', { n: list.length }))}</h3>${
 			list.length
 				? list
