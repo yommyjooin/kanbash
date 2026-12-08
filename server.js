@@ -27,8 +27,9 @@ const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
 const hosted = require('./lib/hosted');
+const APP_VERSION = require('./package.json').version;
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand } = require('./lib/platform');
+const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
 function readText(f) {
@@ -363,7 +364,11 @@ const server = http.createServer(async (req, res) => {
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
-	if (url.pathname === '/favicon.ico') return send(res, 204, '', 'image/x-icon');
+	// The desktop app (ADR 0002 rule 5) compares this with its own version and restarts a service it installed.
+	if (url.pathname === '/favicon.ico') {
+		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION });
+		return res.end();
+	}
 	const st = STATIC[url.pathname];
 	if (req.method === 'GET' && st) {
 		return fs.readFile(st[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, st[1])));
@@ -744,10 +749,19 @@ async function api(req, res, url) {
 		}
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/remove$/))) {
+		// One Remove for every agent: end it when the board owns it, take it off the board, delete its worktree only
+		// when safe, keep the conversation. Claude: `claude rm`. Codex: `codex archive`. Backlog card: the card.
 		const key = decodeURIComponent(m[1]);
 		const c = findCard(key);
-		if (!c || !c.jobId || c.kind !== 'background') return send(res, 400, { error: 'only background sessions can be removed here' });
+		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
+		if (c.agent === 'codex' || c.hosted) return removeCodex(res, c, b);
+		if (c.kind === 'board') {
+			store.removeCard(c.boardCard);
+			return send(res, 200, { ok: true, output: 'Removed the backlog card.' });
+		}
+		if (!c.jobId || c.kind !== 'background')
+			return send(res, 400, { error: 'An interactive Claude session ends in its own terminal (/exit). Archive hides its card.', code: 'not-removable' });
 		const offer = rmOffers.get(c.jobId) || {};
 		const args = ['rm', c.jobId];
 		// An override flag is sent only with the value `claude rm` itself reported for this session, never one from the client.
@@ -774,6 +788,67 @@ async function api(req, res, url) {
 		return send(res, 200, { ok: true });
 	}
 	send(res, 404, { error: 'not found' });
+}
+
+/**
+ * Remove for a Codex card (observed or hosted). Order: check the board-made worktree first (a refusal changes
+ * nothing), stop the hosted terminal, `codex archive` (the rollout moves to archived_sessions; `codex resume` still
+ * has it), delete the worktree (branch kept), forget the task card. force 'keep' removes but keeps the worktree;
+ * 'ignored' also deletes the worktree's large ignored files (W7).
+ */
+async function removeCodex(res, c, b) {
+	if (b.force !== undefined && b.force !== 'keep' && b.force !== 'ignored') return send(res, 400, { error: 'force must be keep or ignored' });
+	const bc = store.load().cards.find((x) => x.id === (c.boardCard || (c.hosted && c.hosted.boardCard)));
+	const ours = !!(c.hosted && c.hosted.alive);
+	const out = [];
+	if (c.sessionId && !ours) {
+		const w = await codex.writer(c.sessionId);
+		if (w)
+			return send(res, 409, {
+				error: `Another Codex process${w.pid ? ` (${w.command || 'codex'}, pid ${w.pid})` : ''} writes this session now. Close it there first.`,
+				code: 'writer',
+			});
+	}
+	if (c.sessionId && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found: it archives the session', code: 'no-cli' });
+	const wt = bc && bc.worktree;
+	let removeWt = false;
+	if (wt && fs.existsSync(wt.path) && b.force !== 'keep') {
+		const w = (await worktrees.list(bc.cwd).catch(() => [])).find((x) => pathKey(x.path) === pathKey(wt.path));
+		if (w && !w.safe) {
+			const output = `Worktree ${tildify(wt.path)} (${wt.branch}) is not safe to delete: ${w.reason || w.state}.`;
+			return send(res, 409, { error: output, code: 'rm-refused', output, offer: { keep: true } });
+		}
+		// W7: large ignored files and ignored folders go with the worktree; list them and ask first.
+		const ig = w && b.force !== 'ignored' ? await worktrees.ignoredBig(wt.path) : [];
+		if (ig.length) {
+			const output = `Worktree ${tildify(wt.path)} holds ignored files that would be deleted with it: ${ig.map((x) => x.path).join(', ')}.`;
+			return send(res, 409, { error: output, code: 'rm-refused', output, offer: { ignored: true, keep: true } });
+		}
+		removeWt = !!w;
+	}
+	if (c.hosted) {
+		await hosted.kill(c.hosted.name);
+		out.push('Stopped the hosted terminal.');
+	}
+	if (c.sessionId) {
+		const r = await new Promise((resolve) => runCli(codex.CODEX_BIN, ['archive', c.sessionId], { timeout: 30000 }, (err, o, e) => resolve({ err, text: `${o || ''}${e || ''}`.trim() })));
+		if (r.err) return send(res, 502, { error: r.text || r.err.message, output: r.text });
+		out.push(r.text || 'Archived the Codex session.');
+	}
+	if (removeWt) {
+		try {
+			await worktrees.remove(bc.cwd, wt.path, { ignoredOk: b.force === 'ignored' });
+			out.push(`Deleted worktree ${tildify(wt.path)}; branch ${wt.branch} is kept.`);
+		} catch (e) {
+			out.push(`Kept worktree ${tildify(wt.path)}: ${e.message}`);
+		}
+	} else if (wt && fs.existsSync(wt.path)) out.push(`Kept worktree ${tildify(wt.path)} (${wt.branch}).`);
+	if (bc) {
+		store.removeCard(bc.id);
+		if (bc.promptFile) fs.rmSync(bc.promptFile, { force: true });
+	}
+	board().catch(() => {});
+	return send(res, 200, { ok: true, output: out.join('\n') });
 }
 
 // `claude rm` refuses when the worktree has unpushed commits or cannot be deleted, and names the override:

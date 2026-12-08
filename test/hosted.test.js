@@ -39,6 +39,19 @@ test('tmux: start on the board socket, list, attach command, survives without a 
 	assert.equal(await hosted.alive(s.name), false);
 });
 
+test('tmux: Korean shows as text, not "_", in a pane attached with no locale (a launchd service)', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async (t) => {
+	const s = await hosted.start({ id: 'T3', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'printf "한글 확인\\n"; sleep 30']] });
+	t.after(() => hosted.kill(s.name));
+	const a = hosted.attach(s.name, {});
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(LANG|LC_\w+)$/.test(k)));
+	const term = require('node-pty').spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols: 80, rows: 10, env });
+	let out = '';
+	term.onData((d) => (out += d));
+	for (let i = 0; i < 30 && !/한글|_ _/.test(out); i++) await wait(100);
+	term.kill();
+	assert.match(out, /한글 확인/);
+});
+
 test('tmux: the session ends with its process', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async () => {
 	const s = await hosted.start({ id: 'T2', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'exit 0']] });
 	for (let i = 0; i < 20 && (await hosted.alive(s.name)); i++) await wait(100);

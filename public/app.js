@@ -493,9 +493,8 @@ function renderDrawerHead(c) {
 	if (c.kind !== 'board' && c.agent !== 'codex')
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
-	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
-	if (c.jobId && c.kind === 'background')
-		acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
+	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
 	const other = c.agent === 'codex' ? 'claude' : 'codex';
 	if (c.kind !== 'board' && board.clis && board.clis[other])
@@ -529,12 +528,9 @@ $('#dActions').addEventListener('click', async (e) => {
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
 			toast(r.output || t('drawer.stopped'));
 		} else if (act === 'remove') {
-			if (!confirm(t('drawer.confirmRemove', { name: c.name }))) return;
+			const backlog = c.kind === 'board' && !c.jobId && !c.hosted;
+			if (!confirm(backlog ? t('drawer.confirmDelete') : t('drawer.confirmRemove', { name: c.title || c.name }))) return;
 			if (await removeSession(c)) closeDetails();
-		} else if (act === 'delete') {
-			if (!confirm(t('drawer.confirmDelete'))) return;
-			await api(`/api/cards/${encodeURIComponent(c.key)}`, { method: 'DELETE' });
-			closeDetails();
 		} else {
 			await api(`/api/cards/${encodeURIComponent(c.key)}/${act}`, { method: 'POST' });
 			toast(t(act === 'archive' ? 'drawer.archived' : 'drawer.unarchived'));
@@ -546,6 +542,12 @@ $('#dActions').addEventListener('click', async (e) => {
 });
 
 /** `claude rm`, then at most one override the CLI itself offered, each behind its own confirm. True when removed. */
+/** Cards Remove works on: Claude background sessions, Codex sessions (with the CLI), board cards. */
+function removable(c) {
+	if (c.kind === 'board' || c.hosted) return true;
+	if (c.agent === 'codex') return !!(board.clis && board.clis.codex);
+	return !!(c.jobId && c.kind === 'background');
+}
 async function removeSession(c) {
 	let force;
 	for (;;) {
@@ -556,12 +558,18 @@ async function removeSession(c) {
 		} catch (err) {
 			const d = err.data || {};
 			if (d.code !== 'rm-refused' || force) throw err;
-			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : null;
+			// Claude names discard/worktree overrides; a Codex task offers deleting ignored files, or keeping the worktree.
+			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : d.offer.ignored ? 'ignored' : d.offer.keep ? 'keep' : null;
 			if (!force) {
 				alert(t('drawer.removeRefused', { output: d.output }));
 				return false;
 			}
-			if (!confirm(t(force === 'discard' ? 'drawer.confirmDiscard' : 'drawer.confirmForceWt', { output: d.output }))) return false;
+			const ask = { discard: 'drawer.confirmDiscard', worktree: 'drawer.confirmForceWt', ignored: 'drawer.confirmIgnored', keep: 'drawer.confirmKeepWt' }[force];
+			if (!confirm(t(ask, { output: d.output }))) {
+				// Not deleting the ignored files: offer the other way out, keeping the worktree.
+				if (force !== 'ignored' || !d.offer.keep || !confirm(t('drawer.confirmKeepWt', { output: d.output }))) return false;
+				force = 'keep';
+			}
 		}
 	}
 }
