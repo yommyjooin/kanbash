@@ -99,7 +99,7 @@ A badge shows each card's agent when the board has more than one. Codex sessions
 | In Progress | Job state `working` or process status `busy` |
 | In Review | Anything in the card's needs list (see Inbox). Formerly "Needs you" |
 | Idle | Process alive, nothing pending |
-| Done · stopped | Job `done`/`failed`/`stopped`, or the process is gone |
+| Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
 ## Subagents
 

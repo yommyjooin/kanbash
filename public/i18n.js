@@ -734,7 +734,7 @@ const I18N = {
 		'col.working': 'In Progress',
 		'col.needs': 'In Review',
 		'col.idle': 'Idle (open sessions)',
-		'col.done': 'Done · stopped',
+		'col.done': 'Done · Stopped',
 		'col.empty': 'None',
 		'state.failed': 'Failed',
 		'state.working': 'In Progress',
