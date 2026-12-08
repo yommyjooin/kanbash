@@ -43,7 +43,7 @@
 				</div>
 			</div>
 			<button class="btn icon" id="btnSettings" data-i18n-title="settings.open" title="설정" data-i18n-aria-label="settings.open" aria-label="설정">⚙</button>
-			<button class="btn icon" id="btnHelp" data-i18n-title="help.title" title="단축키">?</button>
+			<button class="btn icon" id="btnHelp" data-i18n-title="help.title" title="단축키" data-i18n-aria-label="help.title" aria-label="Shortcuts">?</button>
 			<button class="btn primary" id="btnNew" data-i18n="top.newTask">+ 새 태스크</button>
 		</header>
 		<div class="error-bar" id="errorBar" hidden></div>
@@ -62,11 +62,11 @@
 				<aside class="drawer" id="drawer" hidden>
 					<div class="drawer-head">
 						<div class="drawer-title">
-							<div class="title" id="dTitle"></div>
+							<div class="title"><span class="drawer-avatar" id="dAvatar"></span><span id="dTitle"></span></div>
 							<div class="muted small" id="dSub"></div>
 						</div>
 						<div class="drawer-actions" id="dActions"></div>
-						<button class="btn icon" id="dClose" data-i18n-title="drawer.closeTip" title="닫기 (Esc)">✕</button>
+						<button class="btn icon" id="dClose" data-i18n-title="drawer.closeTip" title="닫기 (Esc)" data-i18n-aria-label="drawer.closeTip" aria-label="Close (Esc)">✕</button>
 					</div>
 					<nav class="tabs" id="dTabs">
 						<button data-tab="overview" class="active" data-i18n="drawer.tabOverview">개요</button>
@@ -96,7 +96,7 @@
 					<button class="btn small popout-only" id="btnDockBack" data-i18n="pane.dockBack" data-i18n-title="pane.dockBackTip" title="이 창을 닫고 터미널을 보드로 돌려놓습니다">보드로 돌려놓기</button>
 					<button class="btn small board-only" id="btnDock" data-i18n-title="pane.dockTip" title="패널 위치 바꾸기">오른쪽에 두기</button>
 					<button class="btn small board-only" id="btnPanelMax" data-i18n-title="pane.maxPanelTip" title="패널 최대화">최대화</button>
-					<button class="btn small icon board-only" id="btnPanelHide" data-i18n-title="pane.hideTip" title="패널 숨기기 (Ctrl+`) · 세션은 계속 연결">—</button>
+					<button class="btn small icon board-only" id="btnPanelHide" data-i18n-title="pane.hideTip" title="패널 숨기기 (Ctrl+`) · 세션은 계속 연결" data-i18n-aria-label="pane.hideTip" aria-label="Hide panel">—</button>
 				</div>
 				<div class="layout-root" id="layoutRoot"></div>
 			</section>
@@ -107,7 +107,7 @@
 			<div class="panel-head">
 				<div class="title" data-i18n="inbox.title">검토</div>
 				<button class="btn small" id="btnNotify">브라우저 알림 켜기</button>
-				<button class="btn icon" data-close="inbox">✕</button>
+				<button class="btn icon" data-close="inbox" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 			</div>
 			<div class="panel-body" id="inboxList"></div>
 		</aside>
@@ -117,7 +117,7 @@
 			<div class="panel-head">
 				<div class="title" data-i18n="comms.title">메시지</div>
 				<button class="btn primary small" data-converse="" data-i18n="comms.start">+ 세션 간 대화 시작</button>
-				<button class="btn icon" data-close="comms">✕</button>
+				<button class="btn icon" data-close="comms" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 			</div>
 			<div class="panel-body" id="commsBody"></div>
 		</aside>
@@ -126,7 +126,7 @@
 		<aside class="panel" id="help" hidden>
 			<div class="panel-head">
 				<div class="title" data-i18n="help.title">단축키</div>
-				<button class="btn icon" data-close="help">✕</button>
+				<button class="btn icon" data-close="help" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 			</div>
 			<div class="panel-body">
 				<table class="list" id="helpTable"></table>
@@ -137,7 +137,7 @@
 		<aside class="panel" id="settings" hidden>
 			<div class="panel-head">
 				<div class="title" data-i18n="settings.title">설정</div>
-				<button class="btn icon" data-close="settings">✕</button>
+				<button class="btn icon" data-close="settings" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 			</div>
 			<div class="panel-body settings">
 				<section>
@@ -229,7 +229,7 @@
 			<form class="modal narrow" id="converseForm">
 				<div class="modal-head">
 					<div class="title" data-i18n="converse.title">다른 세션에 말 걸기</div>
-					<button type="button" class="btn icon" data-close="converseModal">✕</button>
+					<button type="button" class="btn icon" data-close="converseModal" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 				</div>
 				<p class="muted small lead-text" data-i18n-html="converse.lead">
 					보드가 <b>보내는 세션</b>에게 지시를 넣으면, 그 세션이 <span class="mono">ListAgents</span>로 상대를 찾아
@@ -237,7 +237,7 @@
 				</p>
 				<div class="converse-pair">
 					<label><span data-i18n="converse.from">보내는 세션</span> <select class="input h10" name="from" id="cvFrom"></select></label>
-					<button type="button" class="btn icon swap" id="cvSwap" data-i18n-title="converse.swapTip" title="방향 바꾸기">⇄</button>
+					<button type="button" class="btn icon swap" id="cvSwap" data-i18n-title="converse.swapTip" title="방향 바꾸기" data-i18n-aria-label="converse.swapTip" aria-label="Swap direction">⇄</button>
 					<label><span data-i18n="converse.to">받는 세션</span> <select class="input h10" name="to" id="cvTo"></select></label>
 				</div>
 				<div class="notice" id="cvNote" hidden></div>
@@ -257,7 +257,7 @@
 			<form class="modal" id="newForm">
 				<div class="modal-head">
 					<div class="title" data-i18n="newTask.title">새 태스크</div>
-					<button type="button" class="btn icon" data-close="newModal">✕</button>
+					<button type="button" class="btn icon" data-close="newModal" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 				</div>
 				<div class="grid2">
 					<label
@@ -318,6 +318,25 @@
 				</div>
 			</form>
 		</div>
+
+		<!-- In-app dialog: replaces the browser's prompt, confirm and alert (askDialog in app.js) -->
+		<div class="modal-backdrop dlg-backdrop" id="askModal" hidden>
+			<form class="modal narrow" id="askForm" role="dialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askBody">
+				<div class="modal-head"><div class="title" id="askTitle"></div></div>
+				<p class="ask-body" id="askBody" hidden></p>
+				<fieldset class="ask-choices" id="askChoices" hidden><legend class="sr-only" id="askChoicesLabel"></legend></fieldset>
+				<input class="input h10" id="askText" hidden autocomplete="off" />
+				<textarea id="askMulti" rows="5" hidden></textarea>
+				<label class="toggle" id="askRemember" hidden><input type="checkbox" id="askRememberBox" /> <span></span></label>
+				<div class="modal-foot">
+					<button type="button" class="btn h10" id="askCancel"></button>
+					<button type="submit" class="btn primary h10" id="askOk"></button>
+				</div>
+			</form>
+		</div>
+
+		<!-- Menu of one pane's secondary actions (opened by the pane head's ⋯) -->
+		<div class="menu menu-pane" id="paneMenu" role="menu" hidden></div>
 
 		<script src="/vendor/xterm.js"></script>
 		<script src="/vendor/addon-fit.js"></script>

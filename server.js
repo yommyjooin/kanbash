@@ -201,6 +201,17 @@ async function buildBoard() {
 			proposedBy: bc.proposedBy || null,
 		});
 	}
+	// A review card points back at the card it reviews; the original shows a "Review" chip that opens it.
+	for (const bc of s.cards) {
+		const from = bc.options && bc.options.askedFrom;
+		if (!from) continue;
+		const ask = live.cards.find((x) => x.boardCard === bc.id || x.key === 'card:' + bc.id || (bc.jobId && (x.jobId === bc.jobId || x.key === bc.jobId)));
+		const origin = live.cards.find((x) => x.key === from || x.jobId === from || x.sessionId === from);
+		if (ask && origin && ask !== origin && !ask.archived) {
+			ask.reviewOf = origin.key;
+			origin.review = { key: ask.key, agent: ask.agent, title: ask.title || ask.name };
+		}
+	}
 	for (const c of live.cards) {
 		c.repos = changes.reposOf(c);
 		// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (rule 5).
@@ -931,7 +942,10 @@ async function api(req, res, url) {
 		const from = c.agent || 'claude';
 		// The asked agent is Claude or Codex: both have a checked read-only mode. A Claude card asks Codex, a Codex card
 		// asks Claude, an observed agent's card (Phase 5) asks Claude when its CLI is there, else Codex.
-		const to = from === 'claude' ? 'codex' : from === 'codex' ? 'claude' : CLAUDE_FOUND || !codex.CODEX_BIN ? 'claude' : 'codex';
+		const dflt = from === 'claude' ? 'codex' : from === 'codex' ? 'claude' : CLAUDE_FOUND || !codex.CODEX_BIN ? 'claude' : 'codex';
+		// The user may pick the reviewer; only Claude and Codex have a checked read-only mode (decision U7).
+		if (b.agent !== undefined && b.agent !== 'claude' && b.agent !== 'codex') return send(res, 400, { error: 'agent must be claude or codex', code: 'bad-agent' });
+		const to = b.agent || dflt;
 		if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) return send(res, 400, { error: `${to} CLI not found`, code: 'no-cli' });
 		const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
 		if (!cwd) return send(res, 400, { error: 'the session folder no longer exists', code: 'no-folder' });

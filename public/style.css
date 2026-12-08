@@ -380,8 +380,8 @@ textarea {
 	border-bottom: 1px solid var(--border);
 }
 .drawer-title {
-	flex: 1;
-	min-width: 0;
+	flex: 1 1 160px;
+	min-width: 160px;
 }
 .drawer-title .small {
 	margin-top: 2px;
@@ -391,6 +391,8 @@ textarea {
 }
 .drawer-actions {
 	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
 	gap: 6px;
 }
 .tabs {
@@ -1409,13 +1411,6 @@ body.popout .term-panel {
 	align-self: flex-start;
 }
 
-/* Agent badge (shown only when more than one agent is on the board) */
-.chip.agent {
-	font-weight: 600;
-	background: var(--surface-2);
-	color: var(--fg);
-}
-
 /* Changes (plan changes-view P1) */
 .diffstat {
 	cursor: pointer;
@@ -1692,11 +1687,6 @@ body.popout .term-panel {
 	font-variant-numeric: tabular-nums;
 }
 
-/* Pin of a Changes pane: dimmed while the pane follows focus, full while pinned. */
-.pane-btn[data-pa='pin'][aria-pressed='false'] {
-	opacity: 0.4;
-	filter: grayscale(1);
-}
 
 /* Settings: layout presets (plan changes-view P4). */
 .preset-row {
@@ -2036,12 +2026,6 @@ body.resizing {
 	color: var(--failed);
 }
 
-/* An empty pane has no session to reconnect, compare or message */
-.pane[data-kind='empty'] .pane-btn[data-pa='reconnect'],
-.pane[data-kind='empty'] .pane-btn[data-pa='converse'],
-.pane[data-kind='empty'] .pane-btn[data-pa='changes'] {
-	display: none;
-}
 #hostedNote {
 	margin-bottom: 10px;
 }
@@ -2110,4 +2094,148 @@ body.resizing {
 	white-space: normal;
 	max-height: 60%;
 	overflow: auto;
+}
+
+/* ---------- Phase U batch B ---------- */
+/* One ring for every keyboard-focused control; the dark pane head and overlay need a light one. */
+:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.pane-head :focus-visible,
+.pane-overlay :focus-visible {
+	outline-color: #ececee;
+	outline-offset: -1px;
+}
+.card:focus-visible {
+	outline-offset: 2px;
+}
+
+/* In-app dialog (askDialog): above every other modal and the panels */
+.dlg-backdrop {
+	z-index: 90;
+}
+.ask-body {
+	margin: 0 0 12px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 40vh;
+	overflow: auto;
+}
+.ask-choices {
+	border: 0;
+	margin: 0 0 12px;
+	padding: 0;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+}
+.ask-choices .toggle {
+	margin: 0;
+}
+#askText,
+#askMulti {
+	width: 100%;
+	margin-bottom: 12px;
+}
+#askRemember {
+	margin-bottom: 12px;
+}
+
+/* Avatars (Decision U1): agent initials on a tint of the agent colour. Solid ring = the board can type into the
+   session; dashed = it only watches. Status colours are never used here. */
+.avatar {
+	--a: var(--fg-3);
+	--size: 20px;
+	width: var(--size);
+	height: var(--size);
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 50%;
+	border: 1.5px solid var(--a);
+	background: color-mix(in srgb, var(--a) 14%, var(--surface));
+	color: var(--a);
+	font-size: calc(var(--size) * 0.42);
+	font-weight: 700;
+	line-height: 1;
+	letter-spacing: -0.02em;
+	box-sizing: border-box;
+	user-select: none;
+}
+.avatar.watch {
+	border-style: dashed;
+}
+.avatar.agent-claude {
+	--a: var(--agent-claude);
+}
+.avatar.agent-codex {
+	--a: var(--agent-codex);
+}
+.avatar.agent-opencode {
+	--a: var(--agent-opencode);
+}
+.avatar.agent-antigravity {
+	--a: var(--agent-antigravity);
+}
+.avatar.you {
+	overflow: hidden;
+	border-color: var(--fg);
+	background: var(--fg);
+	color: var(--bg);
+}
+.avatars {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+}
+.avatars .avatar + .avatar {
+	margin-left: calc(var(--size) * -0.2);
+	box-shadow: 0 0 0 2px var(--surface);
+}
+.card-meta .avatars {
+	margin-left: 4px;
+}
+.pane-avatar {
+	display: inline-flex;
+	flex: none;
+}
+.pane-avatar:empty {
+	display: none;
+}
+.drawer-avatar {
+	display: inline-flex;
+	vertical-align: middle;
+	margin-right: 8px;
+}
+
+/* Pane head: title, Mark reviewed, ⋯, ✕. The title takes the space and cuts only at its end. */
+.pane-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.pane-head .pane-more {
+	font-size: 15px;
+	font-weight: 700;
+}
+.menu-pane {
+	position: fixed;
+	right: auto;
+	top: 0;
+	width: max-content;
+	min-width: 220px;
+	max-width: min(420px, 94vw);
+	white-space: normal;
+	z-index: 60;
+}
+.menu-pane .menu-item {
+	width: 100%;
+}
+.menu-pane .menu-item:focus-visible {
+	outline-offset: -2px;
+}
+.menu-pane .menu-item[aria-checked='true']::before {
+	content: '✓ ';
 }

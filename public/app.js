@@ -175,6 +175,8 @@ function renderBoard() {
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
+	// The board redraws on every refresh: a card the keyboard sits on keeps its focus.
+	const focusedKey = document.activeElement && document.activeElement.classList.contains('card') && el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
@@ -187,6 +189,10 @@ function renderBoard() {
 		</div>`;
 	}).join('');
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
+	if (focusedKey) {
+		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
+		if (again) again.focus({ preventScroll: true });
+	}
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
 	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
@@ -236,6 +242,12 @@ function subsHtml(c) {
 function reviewedMark(c) {
 	return c.reviewedAt && !c.needs.length && c.column !== 'working' && (!c.updatedAt || c.reviewedAt >= c.updatedAt) ? `<span class="chip" title="${esc(t('review.markTip'))}">✓ ${esc(t('review.marked'))}</span>` : '';
 }
+/** The state chip's words, for screen readers. */
+function stateText(c) {
+	if (c.failed) return t('state.failed');
+	if (c.state === 'starting') return t('state.starting');
+	return ['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? t('state.' + c.column) : c.state || '';
+}
 function stateChip(c) {
 	if (!c) return '';
 	if (c.failed) return `<span class="chip failed">${esc(t('state.failed'))}</span>`;
@@ -254,8 +266,32 @@ const OBSERVED_UI = {
 };
 /** The agent "Ask" sends a card to (same rule as the server): Claude ↔ Codex; observed agents ask Claude, else Codex. */
 const askTarget = (c) => (c.agent === 'codex' ? 'claude' : OBSERVED_UI[c.agent] ? (board.clis && board.clis.claude ? 'claude' : 'codex') : 'codex');
+/** Agents that can review a card: Claude and Codex, the two with a checked read-only mode (Decision U7), when their CLI is there. */
+const reviewers = () => ['claude', 'codex'].filter((id) => board.clis && board.clis[id]);
 const observedUi = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED_UI, c.agent) ? OBSERVED_UI[c.agent] : null);
 const agentLabel = (id) => AGENT_LABELS[id] || id;
+
+// ---------- avatars (Decision U1) ----------
+const AGENT_INITIALS = { claude: 'CL', codex: 'CX', opencode: 'OC', antigravity: 'AG' };
+/** Solid ring: the board can type into the session (live Claude, an alive hosted terminal, a card it owns). */
+function boardCanType(c) {
+	if (c.hosted) return c.hosted.alive !== false;
+	if (c.kind === 'board') return true;
+	return c.agent === 'claude' && c.live !== false;
+}
+/** Round agent avatar. `you` puts a filled "You" circle in front: the card waits for the user's review. */
+// A person mark, like Jira's default avatar: a word does not fit a 20 px circle. The name is in aria-label and title.
+const YOU_ICON = '<svg viewBox="0 0 16 16" width="62%" height="62%" aria-hidden="true"><circle cx="8" cy="5.2" r="3" fill="currentColor"/><path d="M2.2 15c0-3.3 2.6-5.6 5.8-5.6s5.8 2.3 5.8 5.6z" fill="currentColor"/></svg>';
+function avatarHtml(c, size = 20, { you = false } = {}) {
+	if (!c || !c.agent) return '';
+	const solid = boardCanType(c);
+	const name = agentLabel(c.agent);
+	const label = t(solid ? 'avatar.label' : 'avatar.watch', { agent: name });
+	const initials = AGENT_INITIALS[c.agent] || name.slice(0, 2).toUpperCase();
+	const agent = `<span class="avatar agent-${esc(c.agent)}${solid ? '' : ' watch'}" role="img" aria-label="${esc(label)}" title="${esc(label)}">${esc(initials)}</span>`;
+	const me = you ? `<span class="avatar you" role="img" aria-label="${esc(t('avatar.you'))}" title="${esc(t('avatar.youTip'))}">${YOU_ICON}</span>` : '';
+	return `<span class="avatars" style="--size:${size}px">${me}${agent}</span>`;
+}
 
 /** Repository tabs of a session (plan changes-view P2b): home, edited and visited repositories with file counts. */
 function repoTabsHtml(repos, current, attr) {
@@ -431,17 +467,20 @@ function kindLabel(c) {
 function cardHtml(c, inPane) {
 	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
 	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
-	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
-	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
+	// A hosted card says who started it instead of the terminal kind; its worktree chip names the branch, so the plain branch is not repeated.
+	const kindText = c.hosted ? t('card.hostedChip') : kind;
+	const wtText = c.worktree ? (c.hosted && c.worktree.branch) || c.worktree.name : '';
+	const showBranch = c.branch && c.branch !== 'HEAD' && !(c.hosted && wtText === c.branch);
+	const reviewChip = c.review ? `<button type="button" class="chip click" data-review="${esc(c.review.key)}" title="${esc(t('card.reviewTip', { agent: agentLabel(c.review.agent) }))}">${esc(t('card.reviewChip'))}</button>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
 	const comm = [];
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" title="${esc(t('card.tip'))}">
-		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${reviewedMark(c)}${agentChip}${kind ? `<span class="chip">${esc(kind)}</span>` : ''}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
-			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${c.branch && c.branch !== 'HEAD' ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
+		<div class="card-meta">${stateChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
@@ -451,7 +490,7 @@ function cardHtml(c, inPane) {
 		${labelsHtml(c)}
 		${subsHtml(c)}
 		${cardLinksHtml(c)}
-		<div class="card-meta">${diffstatHtml(c)}${c.unread ? `<span title="${esc(t('card.unreadTip', { n: c.unread }))}">✉ ${c.unread}</span>` : ''}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
+		<div class="card-meta">${diffstatHtml(c)}${c.unread ? `<span title="${esc(t('card.unreadTip', { n: c.unread }))}">✉ ${c.unread}</span>` : ''}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span>${avatarHtml(c, 20, { you: c.column === 'needs' })}</div>
 	</div>`;
 }
 
@@ -468,11 +507,25 @@ $('#board').addEventListener('click', (e) => {
 	if (ch) return openDetails(ch.dataset.changes, 'changes');
 	const ov = e.target.closest('[data-overlap]');
 	if (ov) return openOverlap(ov.dataset.overlap, ov);
+	const rv = e.target.closest('[data-review]');
+	if (rv) return openCardPane(rv.dataset.review);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
 	const lb = e.target.closest('[data-label]');
 	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
+});
+// Keyboard (UX-8): Enter on a focused card opens its terminal, `i` its details.
+$('#board').addEventListener('keydown', (e) => {
+	const card = e.target.classList && e.target.classList.contains('card') ? e.target : null;
+	if (!card || e.ctrlKey || e.metaKey || e.altKey) return;
+	if (e.key === 'Enter') {
+		e.preventDefault();
+		openCardPane(card.dataset.key);
+	} else if (e.key === 'i' || e.key === 'I') {
+		e.preventDefault();
+		openDetails(card.dataset.key);
+	}
 });
 $('#board').addEventListener('dragstart', (e) => {
 	const card = e.target.closest('.card');
@@ -511,6 +564,7 @@ $('#dClose').addEventListener('click', closeDetails);
 
 function renderDrawerHead(c) {
 	$('#dTitle').textContent = c.title || c.name;
+	$('#dAvatar').innerHTML = avatarHtml(c, 24);
 	$('#dChangesCount').textContent = c.changes && c.changes.files ? c.changes.files : '';
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
@@ -524,9 +578,7 @@ function renderDrawerHead(c) {
 	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
 	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
-	const other = askTarget(c);
-	if (c.kind !== 'board' && board.clis && board.clis[other])
-		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
+	if (c.kind !== 'board' && reviewers().length) acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button'))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
@@ -544,20 +596,28 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
 		if (act === 'ask') {
-			const other = askTarget(c);
-			const question = prompt(t('ask.prompt', { agent: AGENT_LABEL[other] }), t('ask.default'));
-			if (!question || !question.trim()) return;
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question } });
+			const picks = reviewers();
+			const got = await askDialog({
+				title: t('ask.title'),
+				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
+				body: t('ask.prompt'),
+				choices: picks.map((id) => ({ value: id, label: AGENT_LABEL[id] })),
+				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
+				choicesLabel: t('ask.reviewer'),
+				confirm: t('ask.send'),
+			});
+			if (!got) return;
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question: got.input, agent: got.choice } });
 			await refresh();
 			return openAndStart('card:' + r.id);
 		}
 		if (act === 'stop') {
-			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
+			if (!(await askDialog({ title: t('drawer.stop'), body: t('drawer.confirmStop', { name: c.name }), confirm: t('drawer.stop'), danger: true }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
 			toast(r.output || t('drawer.stopped'));
 		} else if (act === 'remove') {
 			const backlog = c.kind === 'board' && !c.jobId && !c.hosted;
-			if (!confirm(backlog ? t('drawer.confirmDelete') : t('drawer.confirmRemove', { name: c.title || c.name }))) return;
+			if (!(await askDialog({ title: t('drawer.remove'), body: backlog ? t('drawer.confirmDelete') : t('drawer.confirmRemove', { name: c.title || c.name }), confirm: t('drawer.remove'), danger: true }))) return;
 			if (await removeSession(c)) closeDetails();
 		} else {
 			await api(`/api/cards/${encodeURIComponent(c.key)}/${act}`, { method: 'POST' });
@@ -588,7 +648,7 @@ async function removeSession(c) {
 		} catch (err) {
 			const d = err.data || {};
 			if (d.code === 'writer-unknown' && !writerUnknown) {
-				if (!confirm(t('pane.writerUnknown'))) return false;
+				if (!(await askDialog({ title: t('drawer.remove'), body: t('pane.writerUnknown'), confirm: t('dlg.continue'), danger: true }))) return false;
 				writerUnknown = true;
 				continue;
 			}
@@ -596,17 +656,126 @@ async function removeSession(c) {
 			// Claude names discard/worktree overrides; a Codex task offers deleting ignored files, or keeping the worktree.
 			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : d.offer.ignored ? 'ignored' : d.offer.keep ? 'keep' : null;
 			if (!force) {
-				alert(t('drawer.removeRefused', { output: d.output }));
+				await askDialog({ title: t('drawer.remove'), body: t('drawer.removeRefused', { output: d.output }), cancel: null });
 				return false;
 			}
 			const ask = { discard: 'drawer.confirmDiscard', worktree: 'drawer.confirmForceWt', ignored: 'drawer.confirmIgnored', keep: 'drawer.confirmKeepWt' }[force];
-			if (!confirm(t(ask, { output: d.output }))) {
+			const sure = (key) => askDialog({ title: t('drawer.remove'), body: t(key, { output: d.output }), confirm: t('dlg.continue'), danger: true });
+			if (!(await sure(ask))) {
 				// Not deleting the ignored files: offer the other way out, keeping the worktree.
-				if (force !== 'ignored' || !d.offer.keep || !confirm(t('drawer.confirmKeepWt', { output: d.output }))) return false;
+				if (force !== 'ignored' || !d.offer.keep || !(await sure('drawer.confirmKeepWt'))) return false;
 				force = 'keep';
 			}
 		}
 	}
+}
+
+// ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
+let dialogQueue = Promise.resolve();
+/**
+ * One modal for every question. Options: title, body, input { placeholder, value, multiline, required },
+ * choices [{ value, label }] (+ `choice`: the preselected value), remember { key, label }, confirm, cancel (null: no
+ * Cancel button, an alert), danger.
+ * Resolves null on cancel; true when it only confirms; the text for an input; the value for choices; { input, choice }
+ * for both. `remember`: a ticked box stores `key` and later calls resolve true without showing.
+ * Dialogs queue, so two asked at once (several panes restoring) appear one after the other.
+ */
+function askDialog(opts) {
+	if (opts.remember && store.get(opts.remember.key, false)) return Promise.resolve(true);
+	const run = () =>
+		new Promise((resolve) => {
+			const m = $('#askModal');
+			const form = $('#askForm');
+			const opener = document.activeElement;
+			const input = opts.input && (opts.input.multiline ? $('#askMulti') : $('#askText'));
+			const required = !opts.input || opts.input.required !== false;
+			$('#askTitle').textContent = opts.title || t('dlg.confirmTitle');
+			$('#askBody').textContent = opts.body || '';
+			$('#askBody').hidden = !opts.body;
+			$('#askText').hidden = $('#askMulti').hidden = true;
+			if (input) {
+				input.hidden = false;
+				input.value = opts.input.value || '';
+				input.placeholder = opts.input.placeholder || '';
+				input.setAttribute('aria-label', opts.input.label || opts.title || '');
+			}
+			const box = $('#askChoices');
+			box.hidden = !(opts.choices && opts.choices.length);
+			box.querySelectorAll('label').forEach((x) => x.remove());
+			$('#askChoicesLabel').textContent = opts.choicesLabel || opts.title || '';
+			(opts.choices || []).forEach((ch, i) => {
+				const l = document.createElement('label');
+				l.className = 'toggle';
+				const r = document.createElement('input');
+				r.type = 'radio';
+				r.name = 'askChoice';
+				r.value = ch.value;
+				r.checked = opts.choice !== undefined ? ch.value === opts.choice : i === 0;
+				l.append(r, ' ', document.createTextNode(ch.label));
+				box.append(l);
+			});
+			$('#askRemember').hidden = !opts.remember;
+			$('#askRememberBox').checked = false;
+			if (opts.remember) $('#askRemember span').textContent = opts.remember.label;
+			const ok = $('#askOk');
+			const cancel = $('#askCancel');
+			ok.textContent = opts.confirm || t('dlg.ok');
+			ok.classList.toggle('danger', !!opts.danger);
+			ok.classList.toggle('primary', !opts.danger);
+			cancel.textContent = opts.cancel || t('misc.cancel');
+			cancel.hidden = opts.cancel === null;
+			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
+			sync();
+			const done = (v) => {
+				m.hidden = true;
+				form.removeEventListener('submit', onSubmit);
+				cancel.removeEventListener('click', onCancel);
+				document.removeEventListener('keydown', onKey, true);
+				if (input) input.removeEventListener('input', sync);
+				// A confirm that destroys something gets no default focus on its confirm button; the opener may be gone by now.
+				if (opener && opener.isConnected && opener.focus) opener.focus();
+				resolve(v);
+			};
+			const onSubmit = (e) => {
+				e.preventDefault();
+				if (ok.disabled) return;
+				if (opts.remember && $('#askRememberBox').checked) store.set(opts.remember.key, true);
+				const choice = opts.choices && opts.choices.length ? (box.querySelector('input:checked') || {}).value : undefined;
+				const text = input ? input.value.trim() : undefined;
+				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
+			};
+			const onCancel = () => done(null);
+			// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
+			const onKey = (e) => {
+				if (e.key === 'Escape') {
+					e.preventDefault();
+					e.stopPropagation();
+					return onCancel();
+				}
+				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target === input) {
+					e.preventDefault();
+					return form.requestSubmit();
+				}
+				if (e.key !== 'Tab') return;
+				const items = [...form.querySelectorAll('input, textarea, button')].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
+				if (!items.length) return;
+				const at = items.indexOf(document.activeElement);
+				const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+				e.preventDefault();
+				items[next].focus();
+			};
+			form.addEventListener('submit', onSubmit);
+			cancel.addEventListener('click', onCancel);
+			document.addEventListener('keydown', onKey, true);
+			if (input) input.addEventListener('input', sync);
+			m.hidden = false;
+			if (input) input.focus();
+			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
+			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
+		});
+	const next = dialogQueue.then(run);
+	dialogQueue = next;
+	return next;
 }
 
 /** `action` = { label, run }: one button in the toast, for a message the user may want to follow up. */
@@ -1103,17 +1272,10 @@ function createPane(spec) {
 	el.className = 'pane';
 	el.dataset.pane = id;
 	el.innerHTML = `<div class="pane-head">
-			<span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
+			<span class="pane-avatar"></span><span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
 			<button class="pane-btn pane-done" data-pa="done" data-i18n-title="review.doneTip" hidden></button>
-			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
-			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
-			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
-			<button class="pane-btn" data-pa="pin">📌</button>
-			<button class="pane-btn" data-pa="each" data-i18n-title="pane.eachTip">⊞</button>
-			<button class="pane-btn" data-pa="converse" data-i18n-title="pane.converseTip">💬</button>
-			<button class="pane-btn" data-pa="reconnect" data-i18n-title="pane.reconnect">↻</button>
-			<button class="pane-btn" data-pa="max" data-i18n-title="pane.maxTip">⤢</button>
-			<button class="pane-btn" data-pa="close">✕</button>
+			<button class="pane-btn pane-more" data-pa="more" aria-haspopup="menu" aria-expanded="false" data-i18n-title="pane.more" data-i18n-aria-label="pane.more">⋯</button>
+			<button class="pane-btn" data-pa="close" data-i18n-aria-label="pane.closePane">✕</button>
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
@@ -1122,20 +1284,89 @@ function createPane(spec) {
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
 		const a = e.target.dataset.pa;
-		if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
-		else if (a === 'close') closePaneByUser(id);
-		else if (a === 'max') toggleMax(id);
-		else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
-		else if (a === 'changes') openChangesPane(p.key);
-		else if (a === 'pin') togglePin(p);
-		else if (a === 'each') changesForEach(p);
-		else if (a === 'converse') openConverse(p.key);
-		else if (a === 'done') markDone(p.key);
+		if (a === 'more') return togglePaneMenu(p, e.target);
+		if (a) paneAction(p, a);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
 	return p;
 }
+
+function paneAction(p, a) {
+	const id = p.id;
+	if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
+	else if (a === 'close') closePaneByUser(id);
+	else if (a === 'max') toggleMax(id);
+	else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
+	else if (a === 'changes') openChangesPane(p.key);
+	else if (a === 'pin') togglePin(p);
+	else if (a === 'each') changesForEach(p);
+	else if (a === 'converse') openConverse(p.key);
+	else if (a === 'done') markDone(p.key);
+}
+
+// ---------- pane menu (UX-25): the pane head's small actions in one ⋯ menu ----------
+let paneMenuFor = null;
+function paneMenuItems(p) {
+	const c = p.kind === 'card' ? cardByKey(p.key) : null;
+	const live = p.kind !== 'empty';
+	return [
+		['right', t('pane.splitRight')],
+		['down', t('pane.splitDown')],
+		['max', t('pane.maxTip')],
+		live && ['changes', t('pane.changesTip')],
+		['pin', t(p.pin ? 'pane.unpinTip' : 'pane.pinTip'), p.pin],
+		['each', t('pane.eachTip')],
+		p.kind === 'card' && canConverse(c) && ['converse', t('pane.converseTip')],
+		live && ['reconnect', t('pane.reconnect')],
+	].filter(Boolean);
+}
+function closePaneMenu(refocus) {
+	const menu = $('#paneMenu');
+	const btn = paneMenuFor && paneMenuFor.el.isConnected ? $('.pane-more', paneMenuFor.el) : null;
+	menu.hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	paneMenuFor = null;
+}
+function togglePaneMenu(p, btn) {
+	if (paneMenuFor === p && !$('#paneMenu').hidden) return closePaneMenu(true);
+	closePaneMenu(false);
+	const menu = $('#paneMenu');
+	menu.innerHTML = paneMenuItems(p)
+		.map(([a, label, on]) => `<button type="button" class="menu-item" role="${a === 'pin' ? 'menuitemcheckbox' : 'menuitem'}"${a === 'pin' ? ` aria-checked="${!!on}"` : ''} data-pa="${a}">${esc(label)}</button>`)
+		.join('');
+	paneMenuFor = p;
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#paneMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-pa]');
+	const p = paneMenuFor;
+	if (!a || !p) return;
+	closePaneMenu(false);
+	paneAction(p, a.dataset.pa);
+});
+$('#paneMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#paneMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closePaneMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#paneMenu').hidden && !e.target.closest('#paneMenu') && !e.target.closest('.pane-more')) closePaneMenu(false);
+});
 
 // ---------- tree operations ----------
 function replaceNode(node, id, fn) {
@@ -1174,7 +1405,16 @@ function closePane(id) {
 	renderBoard();
 }
 /** The user's X on a pane: closing the last one folds the whole panel away (Gini, 2026-12-09). */
-function closePaneByUser(id) {
+async function closePaneByUser(id) {
+	const p = panes.get(id);
+	// Closing ends the process of a running shell or of a card that is working: ask first (UX-2).
+	const c = p && p.kind === 'card' ? cardByKey(p.key) : null;
+	const ends = p && closeEndsProcess(p) === true;
+	const shell = ends && p.kind === 'shell' && p.ws && p.exitCode === null;
+	if (shell || (ends && c && c.column === 'working')) {
+		const body = shell ? t('pane.confirmCloseShell') : t('pane.confirmCloseTask', { name: c.title || c.name });
+		if (!(await askDialog({ title: t('pane.closePane'), body, confirm: t('pane.closePane'), danger: true }))) return;
+	}
 	closePane(id);
 	if (!panes.size) showPanel(false);
 }
@@ -1325,7 +1565,9 @@ function focusNeighbor(dir) {
 function updatePaneHeads() {
 	for (const p of panes.values()) {
 		$('.pane-title', p.el).textContent = paneTitle(p);
-		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
+		const own = p.kind === 'card' || p.kind === 'changes' ? cardByKey(p.key) : null;
+		$('.pane-avatar', p.el).innerHTML = own ? avatarHtml(own, 18) : '';
+		$('.pane-chip', p.el).innerHTML = own ? stateChip(own) : '';
 		p.el.dataset.kind = p.kind;
 		// Phase R: Mark as done in the pane's top bar while its card is In Review.
 		const c = p.kind === 'card' ? cardByKey(p.key) : null;
@@ -1334,10 +1576,6 @@ function updatePaneHeads() {
 		done.textContent = '✓ ' + t('review.done');
 		const ends = closeEndsProcess(p);
 		$('[data-pa="close"]', p.el).title = t(ends === null ? 'pane.closeTipPlain' : ends ? 'pane.closeTipEnds' : 'pane.closeTipKeeps');
-		$('[data-pa="converse"]', p.el).hidden = !(p.kind === 'card' && canConverse(c));
-		const pin = $('[data-pa="pin"]', p.el);
-		pin.setAttribute('aria-pressed', String(!!p.pin));
-		pin.title = t(p.pin ? 'pane.unpinTip' : 'pane.pinTip');
 	}
 }
 /** What the ✕ does to the process: a background job or tmux session keeps running; anything the board spawned itself ends. */
@@ -1443,14 +1681,16 @@ function showPicker(p) {
 	ov.onclick = (e) => {
 		const it = e.target.closest('[data-key]');
 		if (it) assignPane(p, { kind: 'card', key: it.dataset.key });
-		else if (e.target.closest('[data-shell]')) assignPane(p, { kind: 'shell', cwd: promptCwd() });
+		else if (e.target.closest('[data-shell]')) promptCwd().then((cwd) => cwd && assignPane(p, { kind: 'shell', cwd }));
 		else if (e.target.closest('[data-close]')) closePaneByUser(p.id);
 	};
 	draw();
 	p.redrawOverlay = draw;
 }
-function promptCwd() {
-	return prompt(t('pane.shellPrompt'), short(repoRoots[0]) || '~') || '~';
+/** The folder for a new shell; null when the user cancels, `~` when the field is left empty. */
+async function promptCwd() {
+	const got = await askDialog({ title: t('pane.shellPrompt'), input: { value: short(repoRoots[0]) || '~', required: false, label: t('pane.shellPrompt') }, confirm: t('pane.openShell') });
+	return got === null ? null : got || '~';
 }
 
 // ---------- drag and drop: card → pane edge/centre ----------
@@ -1625,6 +1865,12 @@ function renderHelp() {
 		row(k.changes, 'help.changes'),
 		row('Ctrl `', 'help.togglePanel'),
 		row('Esc', 'help.esc'),
+		head('help.board'),
+		row('/', 'help.search'),
+		row('n', 'help.newTask'),
+		row('j / k', 'help.moveCard'),
+		row('Enter', 'help.openCard'),
+		row('i', 'help.openDetails'),
 		head('help.session'),
 		row('←', 'help.agentList'),
 		row('Ctrl Z', 'help.detach'),
@@ -1690,7 +1936,16 @@ function connectPane(p, restoring, confirmed) {
 		if (mode === 'resume' && c && c.agent === 'codex') {
 			if (p.writerChecked !== c.key) {
 				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then((r) => r.writer && !confirm(r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then(
+						(r) =>
+							r.writer &&
+							askDialog({
+								title: t('pane.observedTitle'),
+								body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
+								confirm: t('pane.observedOpen'),
+								danger: true,
+							}).then((ok) => !ok),
+					)
 					.then((stop) => {
 						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 						p.writerChecked = c.key;
@@ -1701,11 +1956,36 @@ function connectPane(p, restoring, confirmed) {
 			p.writerChecked = null;
 			force = true;
 		}
+		// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
+		if (mode === 'resume' && c && observedUi(c)) {
+			if (p.observedChecked !== c.key) {
+				askDialog({
+					title: t('pane.observedTitle'),
+					body: t('pane.observedWriters'),
+					confirm: t('pane.observedOpen'),
+					remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
+				}).then((ok) => {
+					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+					p.observedChecked = c.key;
+					connectPane(p, restoring, true);
+				});
+				return;
+			}
+			p.observedChecked = null;
+		}
 		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
 		if (mode === 'start' && c && c.proposedBy) {
-			const sp = c.spec || {};
-			const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
-			if (!confirm(t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }))) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+			if (p.proposedChecked !== c.key) {
+				const sp = c.spec || {};
+				const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+				askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') }).then((ok) => {
+					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+					p.proposedChecked = c.key;
+					connectPane(p, restoring, true);
+				});
+				return;
+			}
+			p.proposedChecked = null;
 			proposed = true;
 		}
 	}
@@ -2360,6 +2640,7 @@ window.addEventListener('resize', () => requestAnimationFrame(fitAll));
 document.addEventListener(
 	'keydown',
 	(e) => {
+		if (!$('#askModal').hidden) return; // askDialog has its own key handling
 		const k = isPanelKey(e);
 		if (k === 'toggle') {
 			e.preventDefault();
@@ -2384,6 +2665,7 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleChangesPane();
 		}
+		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
 			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
@@ -2391,6 +2673,28 @@ document.addEventListener(
 	},
 	true,
 );
+
+// Board shortcuts (PM-B12): only while no field, terminal or dialog has the keys.
+document.addEventListener('keydown', (e) => {
+	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k'].includes(e.key)) return;
+	const a = document.activeElement;
+	if (a && a.closest('input, textarea, select, [contenteditable], .pane, .xterm')) return;
+	if ([...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden)) return;
+	if (e.key === '/') {
+		e.preventDefault();
+		return $('#filter').focus();
+	}
+	if (e.key === 'n') {
+		e.preventDefault();
+		return $('#btnNew').click();
+	}
+	if (!$('#drawer').hidden) return;
+	const cards = [...document.querySelectorAll('#board .card')].filter((x) => x.offsetParent);
+	if (!cards.length) return;
+	e.preventDefault();
+	const at = cards.indexOf(a && a.closest('.card'));
+	cards[at < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, at + (e.key === 'j' ? 1 : -1)))].focus();
+});
 
 // =====================================================================================
 // Inbox, comms, help
@@ -2845,7 +3149,7 @@ $('#setViewChanges').addEventListener('change', (e) => setView({ changes: e.targ
 $('#setViewNumbers').addEventListener('change', (e) => setView({ numbers: e.target.checked }));
 const fmtBytes = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 $('#setSnapClear').addEventListener('click', async () => {
-	if (!confirm(t('snap.confirm'))) return;
+	if (!(await askDialog({ title: t('settings.title'), body: t('snap.confirm'), confirm: t('dlg.continue'), danger: true }))) return;
 	try {
 		settingsData = await api('/api/snapshots/clear', { method: 'POST' });
 		renderSettings();
@@ -3161,15 +3465,15 @@ $('#btnMore').addEventListener('click', () => {
 	setMenu('agentsMenu', 'btnAgents', false);
 	setMenu('moreMenu', 'btnMore', $('#moreMenu').hidden);
 });
-$('#agentsMenu').addEventListener('click', (e) => {
+$('#agentsMenu').addEventListener('click', async (e) => {
 	const run = e.target.closest('[data-run]');
 	if (!run) return;
 	setMenu('agentsMenu', 'btnAgents', false);
 	if (run.dataset.run === 'respawn') {
 		const busy = board.cards.filter((c) => c.kind === 'background' && c.column === 'working').length;
 		const warn = busy ? t('version.busyWarn', { n: busy }) : '';
-		if (!confirm(t('version.confirmRespawn', { warn }))) return;
-	} else if (!confirm(t('version.confirmUpdate'))) return;
+		if (!(await askDialog({ title: t('top.agents'), body: t('version.confirmRespawn', { warn }), confirm: t('dlg.continue'), danger: true }))) return;
+	} else if (!(await askDialog({ title: t('top.agents'), body: t('version.confirmUpdate'), confirm: t('dlg.continue') }))) return;
 	if (popped) return toTerminals({ type: 'run', kind: run.dataset.run });
 	showPanel(true);
 	splitPane(focusedId, 'row', true, { kind: run.dataset.run });
