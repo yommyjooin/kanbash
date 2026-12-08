@@ -67,6 +67,7 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | `CLAUDE_BOARD_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
 | `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
 | `CLAUDE_BOARD_EXTRA_PATH` | (none) | More folders to search for agent CLIs, separated by `:` (`;` on Windows). The board also checks `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`, `~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin`, then asks your login shell |
+| `CLAUDE_BOARD_TMUX` | (found on PATH) | Full path of `tmux` (3.2 or later) for hosted Codex tasks; empty turns tmux off, and the board holds the terminal itself |
 | `CLAUDE_BOARD_CODEX_DAYS` | `30` | How many days of Codex sessions show as cards |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's own setting; the board reads from the same place |
 | `CODEX_HOME` | `~/.codex` | Codex's own setting; the board reads from the same place |
@@ -80,7 +81,7 @@ UI labels below are the English ones; switch with KO / EN in the top bar.
 | Agent | What the board does | Needs |
 | --- | --- | --- |
 | Claude Code | Everything in this README | `claude` CLI |
-| Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>` | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue a session |
+| Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>`. New task with Agent **Codex** runs it hosted (below) | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue or start a session; tmux to keep hosted tasks over a board restart |
 
 **Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
 
@@ -241,9 +242,22 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
-## Worktrees
+## Clean up worktrees
 
 `npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped.
+
+## Hosted Codex tasks
+
+New task → Agent **Codex** starts `codex` with the spec as its first prompt, in a terminal the board keeps running. Codex has no background daemon of its own, so the board hosts it.
+
+| Item | Rule |
+| --- | --- |
+| Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
+| Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
+| Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
+| Model | Free text; suggestions come from Codex's own model list |
+| The card | One card: the task joins the Codex session it started. Closing the pane only detaches |
+| Ended | The card moves to Done. Open it → **Continue with codex resume** runs `codex resume <id>` in a new hosted terminal. Nothing resumes by itself |
 
 ## Install as an app
 

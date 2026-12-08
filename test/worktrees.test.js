@@ -7,7 +7,15 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { repo, git, tmp, ROOT } = require('./helpers');
+const helpers = require('./helpers');
+const { git, tmp, ROOT } = helpers;
+// Worktrees land beside each temporary repository (W1): remove this file's own `<repo>--*` folders afterwards.
+const made = [];
+const repo = (...a) => (made.push(helpers.repo(...a)), made[made.length - 1]);
+test.after(() => {
+	for (const m of made)
+		for (const n of fs.readdirSync(path.dirname(m)).filter((x) => x.startsWith(path.basename(m) + '--'))) fs.rmSync(path.join(path.dirname(m), n), { recursive: true, force: true });
+});
 const wt = require('../lib/worktrees');
 
 const byPath = (list, p) => list.find((w) => fs.realpathSync(w.path) === fs.realpathSync(p));

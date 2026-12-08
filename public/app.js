@@ -117,7 +117,9 @@ async function refresh() {
 }
 
 function cardByKey(key) {
-	return key ? board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) : null;
+	if (!key) return null;
+	// A hosted task keeps answering to its backlog key (card:<id>) after it joins its Codex session (Phase 2b).
+	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
 
 // Label filter (Phase L): one label at a time; '' shows every card. Kept across reloads.
@@ -967,6 +969,12 @@ let remoteKeys = []; // board window: cards open in the terminal window
 
 function terminalOptions(c) {
 	if (!c) return { mode: null, note: t('pane.noCard') };
+	// Phase 2b: a hosted task attaches by itself while it runs; an ended one continues in a new hosted terminal.
+	if (c.hosted && c.hosted.alive) return { mode: 'hosted', label: t('pane.reconnect'), auto: true, note: c.hosted.via === 'board' ? t('pane.hostedHeld') : null };
+	if (c.hosted)
+		return c.sessionId && c.resumable !== false
+			? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.hostedEnded') }
+			: { mode: null, note: t('pane.hostedGone') };
 	if (c.kind === 'board')
 		return c.jobId
 			? { mode: null, note: t('pane.starting') }
@@ -1233,8 +1241,8 @@ function updatePaneHeads() {
 // A started backlog card reappears under its session id: follow it by job id.
 function rekeyPanes() {
 	for (const p of panes.values()) {
-		if (p.kind !== 'card' || !p.jobId) continue;
-		const c = cardByKey(p.jobId);
+		if (p.kind !== 'card' || !(p.jobId || String(p.key).startsWith('card:'))) continue;
+		const c = cardByKey(p.jobId || p.key);
 		if (c && c.key !== p.key) {
 			p.key = c.key;
 			saveLayout();
@@ -2916,11 +2924,36 @@ function syncFindRepo() {
 	const on = $('#findRepo').checked;
 	$('#newForm').cwd.disabled = on;
 	$('#findRepoNote').hidden = !on;
+	// "Find the repository" starts outside any repository, so there is nothing to branch a worktree from.
+	$('#ownWorktree').disabled = on;
 }
+// Phase 2b: the agent picks the model list; permission modes are Claude's only.
+// Codex's list comes from its own model cache (board.codexModels); the field also takes any other name.
+const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [] };
+function syncAgent() {
+	const f = $('#newForm');
+	const agent = f.agent.value;
+	MODELS.codex = board.codexModels || [];
+	$('#modelList').innerHTML = MODELS[agent].map((m) => `<option value="${m}"></option>`).join('');
+	if (f.model.value && !MODELS[agent].includes(f.model.value)) f.model.value = '';
+	$('#permWrap').hidden = agent !== 'claude';
+	$('#findRepo').closest('label').hidden = agent !== 'claude';
+	if (agent !== 'claude' && $('#findRepo').checked) {
+		$('#findRepo').checked = false;
+		syncFindRepo();
+	}
+	const held = agent === 'codex' && board.hostedVia === 'board';
+	$('#hostedNote').hidden = !held;
+}
+$('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	$('#newModal').hidden = false;
 	$('#newError').textContent = '';
+	const codexOpt = $('#newForm').agent.querySelector('option[value="codex"]');
+	codexOpt.disabled = !(board.clis && board.clis.codex);
+	codexOpt.textContent = codexOpt.disabled ? t('newTask.codexMissing') : 'Codex';
+	syncAgent();
 	loadRepos();
 	$('#newForm').title.focus();
 });
@@ -2929,10 +2962,12 @@ $('#newForm').addEventListener('submit', async (e) => {
 	const startNow = e.submitter && e.submitter.value === 'start';
 	const body = Object.fromEntries(new FormData(e.target));
 	body.findRepo = $('#findRepo').checked;
+	body.worktree = $('#ownWorktree').checked && !body.findRepo;
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
 		syncFindRepo();
+		syncAgent();
 		$('#newModal').hidden = true;
 		await refresh();
 		const key = 'card:' + card.id;

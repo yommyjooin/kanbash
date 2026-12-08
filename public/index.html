@@ -262,6 +262,17 @@
 					<label class="toggle"><input type="checkbox" name="findRepo" id="findRepo" /> <span data-i18n="newTask.findRepo">저장소를 모름 — Claude가 찾게 하기</span></label>
 				</div>
 				<div class="muted small" id="findRepoNote" hidden></div>
+				<div class="grid2">
+					<label
+						><span data-i18n="newTask.agent">에이전트</span>
+						<select class="input h10" name="agent">
+							<option value="claude">Claude</option>
+							<option value="codex">Codex</option>
+						</select>
+					</label>
+					<label class="toggle self-end"><input type="checkbox" name="ownWorktree" id="ownWorktree" checked /> <span data-i18n="newTask.worktree">자기 worktree에서 작업 (파일을 고칠 때)</span></label>
+				</div>
+				<div class="muted small" id="hostedNote" data-i18n="newTask.hostedNote" hidden>tmux가 없어 이 작업은 보드가 꺼지면 함께 끝납니다.</div>
 				<label><span data-i18n="label.title">라벨</span> <input class="input h10" name="labels" autocomplete="off" data-i18n-placeholder="label.ph" placeholder="쉼표로 구분 · 예: 버그, 고객A" /></label>
 				<label><span data-i18n="spec.goal">목표</span> <textarea name="goal" rows="3" data-i18n-placeholder="newTask.goalPh" placeholder="이 세션이 끝내야 하는 일"></textarea></label>
 				<div class="grid2">
@@ -271,7 +282,7 @@
 					<label><span data-i18n="spec.verify">확인 방법</span> <textarea name="verify" rows="4"></textarea></label>
 				</div>
 				<div class="grid2">
-					<label
+					<label id="permWrap"
 						><span data-i18n="newTask.perm">권한 모드</span>
 						<select class="input h10" name="permissionMode">
 							<option value="" data-i18n="newTask.default">기본 설정</option>
@@ -283,13 +294,8 @@
 					</label>
 					<label
 						><span data-i18n="newTask.model">모델</span>
-						<select class="input h10" name="model">
-							<option value="" data-i18n="newTask.default">기본 설정</option>
-							<option value="fable">fable</option>
-							<option value="opus">opus</option>
-							<option value="sonnet">sonnet</option>
-							<option value="haiku">haiku</option>
-						</select>
+						<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
+						<datalist id="modelList"></datalist>
 					</label>
 				</div>
 				<div class="form-error" id="newError"></div>

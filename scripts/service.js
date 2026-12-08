@@ -60,10 +60,11 @@ function servicePath(nodeBin) {
 }
 // Values the board needs from the user's shell, copied at install: run `npm run service:install` again after
 // changing one of them (restart keeps the installed copy).
-const PASS_ENV = ['CLAUDE_BOARD_PORT', 'CLAUDE_BOARD_ROOTS', 'CLAUDE_BOARD_CLAUDE', 'CLAUDE_BOARD_CODEX', 'CLAUDE_BOARD_EXTRA_PATH', 'CLAUDE_BOARD_CODEX_DAYS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
+const PASS_ENV = ['CLAUDE_BOARD_PORT', 'CLAUDE_BOARD_ROOTS', 'CLAUDE_BOARD_CLAUDE', 'CLAUDE_BOARD_CODEX', 'CLAUDE_BOARD_EXTRA_PATH', 'CLAUDE_BOARD_CODEX_DAYS', 'CLAUDE_BOARD_TMUX', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
 function envFor(nodeBin) {
 	const env = { PATH: servicePath(nodeBin), CLAUDE_BOARD_DIR: DATA_DIR };
-	for (const k of PASS_ENV) if (process.env[k]) env[k] = process.env[k];
+	// CLAUDE_BOARD_TMUX='' means "tmux off": an empty value is kept too.
+	for (const k of PASS_ENV) if (process.env[k] || (k === 'CLAUDE_BOARD_TMUX' && process.env[k] === '')) env[k] = process.env[k];
 	return env;
 }
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

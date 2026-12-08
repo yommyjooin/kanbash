@@ -125,6 +125,10 @@ textarea {
 	align-items: center;
 	color: var(--fg-2);
 }
+.toggle.self-end {
+	align-self: end;
+	height: 40px;
+}
 .btn {
 	height: 32px;
 	padding: 0 12px;

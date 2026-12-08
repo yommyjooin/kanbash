@@ -25,8 +25,9 @@ const { applyIdentity, identityOf } = require('./lib/identity');
 const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
+const hosted = require('./lib/hosted');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
+const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
 function readText(f) {
@@ -100,8 +101,38 @@ async function board() {
 		known.add(c.jobId);
 		known.add(c.sessionId);
 	}
+	// Phase 2b: a hosted Codex task becomes one card with the Codex session it started: the session id once known
+	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
+	const running = await hosted.list().catch(() => ({}));
+	const linked = new Set();
+	const claimed = new Set();
+	const unlinked = new Map(); // board card id -> hosted view, for a task whose session has not shown yet
+	for (const bc of s.cards) {
+		if (!bc.hosted) continue;
+		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
+		const codexCards = live.cards.filter((x) => x.agent === 'codex' && !claimed.has(x.key));
+		const c =
+			(bc.sessionId && codexCards.find((x) => x.sessionId === bc.sessionId)) ||
+			(!bc.sessionId &&
+				codexCards
+					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
+					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
+		if (!c) {
+			unlinked.set(bc.id, h);
+			continue;
+		}
+		if (!bc.sessionId) store.patchCard(bc.id, { sessionId: c.sessionId });
+		claimed.add(c.key);
+		linked.add(bc.id);
+		Object.assign(c, { hosted: h, boardCard: bc.id, name: bc.title, title: bc.title, kind: 'hosted', live: h.alive, worktree: c.worktree || (bc.worktree ? { name: path.basename(bc.worktree.path), path: bc.worktree.path, branch: bc.worktree.branch, originalCwd: bc.cwd } : null) });
+		if (!c.spec) c.spec = bc.spec;
+		if (!c.labels || !c.labels.length) c.labels = bc.labels || [];
+		if (h.alive && c.column === 'done') c.column = 'idle';
+		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
+	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
+		if (linked.has(bc.id)) continue;
 		if (bc.jobId && known.has(bc.jobId)) continue;
 		// Started but no longer listed (removed with `claude rm`): nothing left to show.
 		if (bc.jobId && Date.now() - Date.parse(bc.startedAt || bc.createdAt) > 90000) continue;
@@ -110,11 +141,13 @@ async function board() {
 			boardCard: bc.id,
 			jobId: bc.jobId || null,
 			name: bc.title,
-			cwd: bc.cwd,
+			cwd: bc.runCwd || bc.cwd,
 			labels: bc.labels || [],
 			kind: 'board',
-			column: bc.jobId ? 'working' : 'backlog',
-			state: bc.jobId ? 'starting' : 'backlog',
+			agent: (bc.options && bc.options.agent) || 'claude',
+			hosted: unlinked.get(bc.id) || null,
+			column: bc.jobId || (unlinked.has(bc.id) && unlinked.get(bc.id).alive) ? 'working' : unlinked.has(bc.id) ? 'done' : 'backlog',
+			state: bc.jobId || unlinked.has(bc.id) ? 'starting' : 'backlog',
 			intent: bc.spec.goal,
 			spec: bc.spec,
 			needs: [],
@@ -163,6 +196,9 @@ async function board() {
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
+	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN };
+	live.codexModels = codex.models();
+	live.hostedVia = hosted.info().via;
 	lastBoard = live;
 	lastBoardAt = Date.now();
 	return live;
@@ -238,7 +274,8 @@ async function boardRepoMains() {
 	return [...mains.values()];
 }
 function findCard(key) {
-	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key);
+	// A hosted task keeps answering to its backlog key (card:<id>) after it joins its Codex session (Phase 2b).
+	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key) || lastBoard.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key);
 }
 
 // ---------- spec drafting with a small model ----------
@@ -464,6 +501,9 @@ async function api(req, res, url) {
 		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
 		const labels = cleanLabels(b.labels);
 		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
+		const agent = b.agent || 'claude';
+		if (!['claude', 'codex'].includes(agent)) return send(res, 400, { error: 'agent must be claude or codex', code: 'bad-agent' });
+		if (agent === 'codex' && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found', code: 'no-cli' });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
@@ -473,6 +513,9 @@ async function api(req, res, url) {
 				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
 				model: /^[\w.-]{1,40}$/.test(b.model || '') ? b.model : null,
 				findRepo,
+				agent,
+				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".
+				worktree: !findRepo && !!b.worktree && b.worktree !== 'false',
 			},
 		});
 		return send(res, 201, card);
@@ -815,17 +858,146 @@ server.on('upgrade', (req, socket, head) => {
 	wss.handleUpgrade(req, socket, head, (ws) => openTerminal(ws, url.searchParams));
 });
 
+/**
+ * Phase 2b: the task's own worktree (Phase 2a, W1–W5) when the task asked for one; on failure the task runs in its
+ * folder and the pane says why. Returns { path, branch, base } or null.
+ */
+async function taskWorktree(bc, say) {
+	if (!bc.options.worktree) return null;
+	try {
+		const w = await worktrees.add(bc.cwd, bc.title);
+		say(`\x1b[2mworktree ${tildify(w.path)} on ${w.branch} (from ${w.base})${w.fallback ? ' — in the data folder: ../ paths differ' : ''}\x1b[0m\n`);
+		return { path: w.path, branch: w.branch, base: w.base };
+	} catch (e) {
+		say(`\x1b[2mno worktree (${e.message}); working in ${tildify(bc.cwd)}\x1b[0m\n`);
+		return null;
+	}
+}
+
+/** A first prompt as an argument; through a file when it is long or on Windows (cmd.exe quoting). Never pasted. */
+function promptArg(text, id) {
+	if (!IS_WIN && text.length < 100000) return text;
+	const dir = path.join(store.DIR, 'prompts');
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = path.join(dir, `${id}.md`);
+	fs.writeFileSync(file, text, { mode: 0o600 });
+	return `Read the task in ${file} and do it.`;
+}
+
+/** Wires a pty to a pane socket: output out, input and resize in; closing the pane ends only this pty. */
+function pipePty(ws, term) {
+	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
+	term.onExit(({ exitCode }) => {
+		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code: exitCode }));
+		ws.close();
+	});
+	ws.on('message', (raw) => {
+		let msg;
+		try {
+			msg = JSON.parse(raw);
+		} catch {
+			return;
+		}
+		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
+		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+	});
+	ws.on('close', () => {
+		try {
+			term.kill();
+		} catch {}
+	});
+}
+
+/**
+ * Phase 2b: start (a board-made Codex task, in its own worktree when asked), resume (an ended hosted session, with
+ * `codex resume <id>` in a new hosted terminal), or attach. Closing the pane detaches; the session keeps running.
+ */
+async function openHosted(ws, card, mode, cols, rows, say) {
+	const bc = store.load().cards.find((x) => x.id === (card.boardCard || (card.hosted && card.hosted.boardCard)));
+	if (!bc) {
+		say('This hosted task is no longer on the board.\n');
+		return ws.close();
+	}
+	let name = bc.hosted && bc.hosted.name;
+	let args = null;
+	let cwd = bc.runCwd || bc.cwd;
+	const patch = {};
+	if (mode === 'start' && !bc.hosted) {
+		const w = await taskWorktree(bc, say);
+		if (w) {
+			cwd = w.path;
+			patch.worktree = w;
+		}
+		args = [];
+		if (bc.options.model) args.push('--model', bc.options.model);
+		args.push(promptArg(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null), bc.id));
+	} else if (mode === 'resume' && !(name && (await hosted.alive(name)))) {
+		// Still running: attach to it instead of starting a second copy.
+		if (!card.sessionId) {
+			say('Codex wrote no session for this task, so there is nothing to resume.\n');
+			return ws.close();
+		}
+		args = ['resume', card.sessionId];
+	}
+	if (args) {
+		if (!codex.CODEX_BIN) {
+			say('Codex CLI not found. Install it or set CLAUDE_BOARD_CODEX, then restart the board.\n');
+			return ws.close();
+		}
+		const id = mode === 'resume' ? `${bc.id}-r${Date.now().toString(36).slice(-5)}` : bc.id;
+		say(`\x1b[2m$ codex ${mode === 'resume' ? `resume ${card.sessionId}` : '… (spec as first prompt)'} in ${tildify(cwd)}\x1b[0m\n`);
+		try {
+			const r = await hosted.start({ id, cwd, cmd: cliCommand(codex.CODEX_BIN, args), cols, rows });
+			name = r.name;
+			store.patchCard(bc.id, { hosted: { name: r.name, via: r.via, at: new Date().toISOString() }, runCwd: cwd, startedAt: bc.startedAt || new Date().toISOString(), ...patch });
+			if (r.via === 'board') say('\x1b[33mNo tmux: this session ends when the board stops.\x1b[0m\n');
+		} catch (e) {
+			say(`Could not start: ${e.message}\n`);
+			return ws.close();
+		}
+		board().catch(() => {});
+	}
+	const sink = {
+		data: (d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })),
+		exit: (code) => {
+			if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code }));
+			ws.close();
+		},
+	};
+	const a = name && (await hosted.alive(name)) ? hosted.attach(name, sink) : null;
+	if (!a) {
+		say('This hosted session has ended. Use Resume to continue it.\n');
+		return ws.close();
+	}
+	if (!a.held) return pipePty(ws, pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols, rows, cwd: HOME, env: ENV }));
+	ws.on('message', (raw) => {
+		let msg;
+		try {
+			msg = JSON.parse(raw);
+		} catch {
+			return;
+		}
+		if (msg.type === 'in' && typeof msg.data === 'string') a.write(msg.data);
+		else if (msg.type === 'resize') a.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+	});
+	ws.on('close', a.detach);
+}
+
 async function openTerminal(ws, q) {
 	const say = (t) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: t.replace(/\n/g, '\r\n') }));
 	const cols = Math.min(Number(q.get('cols')) || 120, 400);
 	const rows = Math.min(Number(q.get('rows')) || 32, 200);
 	const mode = q.get('mode');
-	const card = q.get('key') ? findCard(q.get('key')) : null;
+	const key = q.get('key');
+	// A card made since the last poll is not in the cached board yet: build it once more.
+	const card = key ? findCard(key) || (await board().then(() => findCard(key), () => null)) : null;
 	let file = null;
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
-	if (card && card.agent === 'codex') {
+	// Phase 2b: hosted sessions (start a Codex task, attach, resume an ended one) go through lib/hosted.js.
+	if (card && (mode === 'hosted' || (card.hosted && mode === 'resume') || (mode === 'start' && card.kind === 'board' && card.agent === 'codex'))) return openHosted(ws, card, mode, cols, rows, say);
+	if (card && card.agent === 'codex' && card.kind !== 'board') {
 		const cmd = mode === 'resume' && codex.resumeCommand(card);
 		if (!cmd) {
 			say('Codex CLI not found, so this session cannot be continued here. Install it (npm i -g @openai/codex) or set CLAUDE_BOARD_CODEX, then restart the board.\n');
@@ -856,10 +1028,13 @@ async function openTerminal(ws, q) {
 		if (bc.options.permissionMode) a.push('--permission-mode', bc.options.permissionMode);
 		if (bc.options.model) a.push('--model', bc.options.model);
 		a.push(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null));
-		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${bc.cwd}\x1b[0m\n`);
-		const r = await bgLaunch(a, bc.cwd);
+		const w = await taskWorktree(bc, say);
+		const runCwd = w ? w.path : bc.cwd;
+		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);
+		const r = await bgLaunch(a, runCwd);
 		say(r.text + '\n');
 		if (!r.id) return ws.close();
+		if (w) store.patchCard(bc.id, { worktree: w, runCwd });
 		store.markStarted(bc.id, r.id);
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
 		args = ['attach', r.id];
