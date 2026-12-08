@@ -241,9 +241,11 @@ function stateChip(c) {
 const AGENT_LABELS = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', antigravity: 'Antigravity' };
 // Phase 5: agents the board only observes (read-only). `source` names where the card data comes from.
 const OBSERVED_UI = {
-	opencode: { resume: 'opencode -s', relogin: 'opencode auth login', install: 'brew install opencode', source: 'opencode.db' },
-	antigravity: { resume: 'agy --conversation', relogin: 'agy', install: 'brew install --cask antigravity-cli', source: 'conversation_summaries.db' },
+	opencode: { resume: 'opencode -s', relogin: 'opencode auth login', install: 'brew install opencode', source: 'opencode.db', model: false },
+	antigravity: { resume: 'agy --conversation', relogin: 'agy', install: 'brew install --cask antigravity-cli', source: 'conversation_summaries.db', model: true },
 };
+/** The agent "Ask" sends a card to (same rule as the server): Claude ↔ Codex; observed agents ask Claude, else Codex. */
+const askTarget = (c) => (c.agent === 'codex' ? 'claude' : OBSERVED_UI[c.agent] ? (board.clis && board.clis.claude ? 'claude' : 'codex') : 'codex');
 const observedUi = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED_UI, c.agent) ? OBSERVED_UI[c.agent] : null);
 const agentLabel = (id) => AGENT_LABELS[id] || id;
 
@@ -504,9 +506,8 @@ function renderDrawerHead(c) {
 	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
 	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
-	// Phase 5: not for observed agents yet (the server's Ask knows Claude and Codex only).
-	const other = c.agent === 'codex' ? 'claude' : observedUi(c) ? null : 'codex';
-	if (other && c.kind !== 'board' && board.clis && board.clis[other])
+	const other = askTarget(c);
+	if (c.kind !== 'board' && board.clis && board.clis[other])
 		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
@@ -525,7 +526,7 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
 		if (act === 'ask') {
-			const other = c.agent === 'codex' ? 'claude' : 'codex';
+			const other = askTarget(c);
 			const question = prompt(t('ask.prompt', { agent: AGENT_LABEL[other] }), t('ask.default'));
 			if (!question || !question.trim()) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question } });
@@ -1013,7 +1014,12 @@ function terminalOptions(c) {
 	if (c.hosted && c.hosted.alive) return { mode: 'hosted', label: t('pane.reconnect'), auto: true, note: c.hosted.via === 'board' ? t('pane.hostedHeld') : null };
 	if (c.hosted)
 		return c.sessionId && c.resumable !== false
-			? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.hostedEnded') }
+			? {
+					mode: 'resume',
+					label: observedUi(c) ? t('pane.labelResumeObserved', { cmd: observedUi(c).resume }) : t('pane.labelResumeCodex'),
+					auto: false,
+					note: t('pane.hostedEnded', { cmd: observedUi(c) ? observedUi(c).resume : 'codex resume' }),
+				}
 			: { mode: null, note: t('pane.hostedGone') };
 	if (c.kind === 'board')
 		return c.jobId
@@ -3106,7 +3112,8 @@ function syncFindRepo() {
 }
 // Phase 2b: the agent picks the model list; permission modes are Claude's only.
 // Codex's list comes from its own model cache (board.codexModels); the field also takes any other name.
-const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [] };
+// Phase 5: opencode and Antigravity have no model list; opencode's interactive start takes no model at all.
+const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [], opencode: [], antigravity: [] };
 function syncAgent() {
 	const f = $('#newForm');
 	const agent = f.agent.value;
@@ -3114,12 +3121,14 @@ function syncAgent() {
 	$('#modelList').innerHTML = MODELS[agent].map((m) => `<option value="${m}"></option>`).join('');
 	if (f.model.value && !MODELS[agent].includes(f.model.value)) f.model.value = '';
 	$('#permWrap').hidden = agent !== 'claude';
+	$('#modelWrap').hidden = !!OBSERVED_UI[agent] && !OBSERVED_UI[agent].model;
+	if ($('#modelWrap').hidden) f.model.value = '';
 	$('#findRepo').closest('label').hidden = agent !== 'claude';
 	if (agent !== 'claude' && $('#findRepo').checked) {
 		$('#findRepo').checked = false;
 		syncFindRepo();
 	}
-	const held = agent === 'codex' && board.hostedVia === 'board';
+	const held = agent !== 'claude' && board.hostedVia === 'board';
 	$('#hostedNote').hidden = !held;
 }
 $('#newForm').agent.addEventListener('change', syncAgent);
@@ -3127,9 +3136,11 @@ $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	$('#newModal').hidden = false;
 	$('#newError').textContent = '';
-	const codexOpt = $('#newForm').agent.querySelector('option[value="codex"]');
-	codexOpt.disabled = !(board.clis && board.clis.codex);
-	codexOpt.textContent = codexOpt.disabled ? t('newTask.codexMissing') : 'Codex';
+	for (const id of ['codex', ...Object.keys(OBSERVED_UI)]) {
+		const opt = $('#newForm').agent.querySelector(`option[value="${id}"]`);
+		opt.disabled = !(board.clis && board.clis[id]);
+		opt.textContent = opt.disabled ? t('newTask.cliMissing', { agent: agentLabel(id) }) : agentLabel(id);
+	}
 	syncAgent();
 	loadRepos();
 	$('#newForm').title.focus();

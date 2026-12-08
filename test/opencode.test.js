@@ -109,9 +109,10 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	assert.match(out, /\$ opencode -s ses_done00000001/);
 	assert.match(out, /fake-opencode -s ses_done00000001 in /);
 
-	// Not built for opencode yet: Remove (it would delete the conversation) and Ask the other agent.
+	// Remove: the board did not start this session, so there is nothing to end (Archive hides the card).
 	assert.equal((await b.req('POST', '/api/cards/opencode%3Ases_done00000001/remove', { body: {} })).body.code, 'not-supported');
-	assert.equal((await b.req('POST', '/api/cards/opencode%3Ases_done00000001/ask', { body: { question: 'x' } })).body.code, 'bad-agent');
+	// Ask the other agent: a read-only Claude card (the stand-in Claude CLI is there).
+	assert.equal((await b.req('POST', '/api/cards/opencode%3Ases_done00000001/ask', { body: { question: 'x' } })).body.options.agent, 'claude');
 
 	// Inventory: the CLI and its version; no stored provider credentials.
 	const inv = (await b.req('GET', '/api/agents?fresh=1')).body.agents.find((a) => a.id === 'opencode');

@@ -271,6 +271,8 @@
 						<select class="input h10" name="agent">
 							<option value="claude">Claude</option>
 							<option value="codex">Codex</option>
+							<option value="opencode">opencode</option>
+							<option value="antigravity">Antigravity</option>
 						</select>
 					</label>
 					<label class="toggle self-end"><input type="checkbox" name="ownWorktree" id="ownWorktree" checked /> <span data-i18n="newTask.worktree">자기 worktree에서 작업 (파일을 고칠 때)</span></label>
@@ -295,7 +297,7 @@
 							<option value="default">default</option>
 						</select>
 					</label>
-					<label
+					<label id="modelWrap"
 						><span data-i18n="newTask.model">모델</span>
 						<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
 						<datalist id="modelList"></datalist>

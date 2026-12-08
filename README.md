@@ -68,7 +68,7 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | `CLAUDE_BOARD_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
 | `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
 | `CLAUDE_BOARD_EXTRA_PATH` | (none) | More folders to search for agent CLIs, separated by `:` (`;` on Windows). The board also checks `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`, `~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin`, then asks your login shell |
-| `CLAUDE_BOARD_TMUX` | (found on PATH) | Full path of `tmux` (3.2 or later) for hosted Codex tasks; empty turns tmux off, and the board holds the terminal itself |
+| `CLAUDE_BOARD_TMUX` | (found on PATH) | Full path of `tmux` (3.2 or later) for hosted tasks (Codex, opencode, Antigravity); empty turns tmux off, and the board holds the terminal itself |
 | `CLAUDE_BOARD_CODEX_DAYS` | `30` | How many days of Codex, opencode and Antigravity sessions show as cards |
 | `CLAUDE_BOARD_OPENCODE` | (found on PATH) | Full path of the `opencode` executable |
 | `CLAUDE_BOARD_AGY` | (found on PATH) | Full path of the Antigravity CLI (`agy`) executable |
@@ -86,8 +86,8 @@ UI labels below are the English ones; switch with KO / EN in the top bar.
 | --- | --- | --- |
 | Claude Code | Everything in this README | `claude` CLI |
 | Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>`. New task with Agent **Codex** runs it hosted (below) | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue or start a session; tmux to keep hosted tasks over a board restart |
-| opencode | Read-only cards for top-level sessions of the last 30 days: folder, title, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. In Progress while a run has not finished and opencode's background server runs. "Open terminal" runs `opencode -s <id>`. No Remove, Ask or hosted start yet | `opencode.db` in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (`OPENCODE_DB` for another file), read with the system `sqlite3` or `node:sqlite`; the `opencode` CLI to continue a session |
-| Antigravity (`agy`) | **Unverified** (built without a signed-in run). Read-only cards for top-level conversations of the last 30 days: folder, title, last preview, step count, `needs input:` / `result:` lines. In Progress while its status says running and an `agy` process runs. "Open terminal" runs `agy --conversation <id>`. Sign-in shows as unknown: agy keeps it in the system keychain, which the board does not read. No Remove, Ask or usage yet | `conversation_summaries.db` in `~/.gemini/antigravity-cli` (`ANTIGRAVITY_GEMINI_DIR` for another folder), read with the system `sqlite3` or `node:sqlite`; the `agy` CLI to continue a conversation |
+| opencode | Read-only cards for top-level sessions of the last 30 days: folder, title, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. In Progress while a run has not finished and opencode's background server runs. "Open terminal" runs `opencode -s <id>`. New task with Agent **opencode** runs it hosted (below). No usage yet | `opencode.db` in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (`OPENCODE_DB` for another file), read with the system `sqlite3` or `node:sqlite`; the `opencode` CLI to continue a session |
+| Antigravity (`agy`) | **Unverified** (built without a signed-in run). Read-only cards for top-level conversations of the last 30 days: folder, title, last preview, step count, `needs input:` / `result:` lines. In Progress while its status says running and an `agy` process runs. "Open terminal" runs `agy --conversation <id>`. Sign-in shows as unknown: agy keeps it in the system keychain, which the board does not read. New task with Agent **Antigravity** runs it hosted (below), unverified. No usage yet | `conversation_summaries.db` in `~/.gemini/antigravity-cli` (`ANTIGRAVITY_GEMINI_DIR` for another folder), read with the system `sqlite3` or `node:sqlite`; the `agy` CLI to continue a conversation |
 
 **Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
 
@@ -271,21 +271,27 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 
 `npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped.
 
-## Hosted Codex tasks
+## Hosted tasks (Codex, opencode, Antigravity)
 
-New task → Agent **Codex** starts `codex` with the spec as its first prompt, in a terminal the board keeps running. Codex has no background daemon of its own, so the board hosts it.
+New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's CLI with the spec as its first prompt, in a terminal the board keeps running. These agents have no background daemon the board can use, so the board hosts them.
+
+| Agent | Start | Continue after it ends |
+| --- | --- | --- |
+| Codex | `codex [--model <m>] <spec>`, with the board's MCP tools through `-c` | `codex resume <id>` |
+| opencode | `opencode --prompt <spec>`. opencode's own default model and agent: the interactive start takes no model (switch to Plan with Tab) | `opencode -s <id>` |
+| Antigravity | `agy [--model <m>] -i <spec>` (unverified: needs a signed-in run) | `agy --conversation <id>` |
 
 | Item | Rule |
 | --- | --- |
 | Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
 | Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
 | Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
-| Model | Free text; suggestions come from Codex's own model list |
-| The card | One card: the task joins the Codex session it started. Closing the pane only detaches |
-| Ended | The card moves to Done. Open it → **Continue with codex resume** runs `codex resume <id>` in a new hosted terminal. Nothing resumes by itself |
+| Model | Free text; suggestions come from Codex's own model list. Hidden for opencode |
+| The card | One card: the task joins the agent session it started. Closing the pane only detaches |
+| Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
 
-**Ask the other agent.** Card drawer → **Ask Claude** (on a Codex card) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
+**Ask the other agent.** Card drawer → **Ask Claude** (on a Codex, opencode or Antigravity card; Codex when Claude is not installed) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 
 ## Desktop app
 
@@ -355,6 +361,8 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | Claude background session | `claude rm` | `claude --resume` |
 | Codex session | `codex archive` (refused while another process, e.g. the Codex app, writes it) | Moves to `~/.codex/archived_sessions` |
 | Hosted Codex task | Stops its terminal, `codex archive`, deletes the board-made worktree when safe | As above |
+| Hosted opencode or Antigravity task | Stops its terminal, archives its card on the board, deletes the board-made worktree when safe. Their CLIs can only delete a conversation, so the board does not call them | Kept: `opencode -s <id>`, `agy --conversation <id>` |
+| opencode or Antigravity session the board did not start | Not offered: nothing to end; Archive hides the card | — |
 | Backlog card | Deletes the card | — |
 | Interactive Claude session | Not offered: end it with `/exit` in its terminal; Archive hides the card | — |
 

@@ -13,6 +13,9 @@ const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
 // Phase 5: agents the board only observes (read-only): cards, drawer, resume in a terminal. Keyed by card.agent.
 const OBSERVED = Object.fromEntries([require('./lib/providers/opencode'), require('./lib/providers/antigravity')].map((p) => [p.id, p]));
+// Agents the board starts as hosted tasks (Phase 2b, Phase 5): every agent but Claude, which has `claude --bg`.
+const HOSTED_AGENTS = ['codex', ...Object.keys(OBSERVED)];
+const agentOf = (bc) => (bc && bc.options && bc.options.agent) || 'claude';
 const observedOf = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED, c.agent) ? OBSERVED[c.agent] : null);
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
@@ -137,7 +140,7 @@ async function buildBoard() {
 		known.add(c.jobId);
 		known.add(c.sessionId);
 	}
-	// Phase 2b: a hosted Codex task becomes one card with the Codex session it started: the session id once known
+	// Phase 2b: a hosted task becomes one card with the agent session it started: the session id once known
 	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
 	const running = await hosted.list().catch(() => ({}));
 	const linked = new Set();
@@ -146,11 +149,11 @@ async function buildBoard() {
 	for (const bc of s.cards) {
 		if (!bc.hosted) continue;
 		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
-		const codexCards = live.cards.filter((x) => x.agent === 'codex' && !claimed.has(x.key));
+		const agentCards = live.cards.filter((x) => x.agent === agentOf(bc) && !claimed.has(x.key));
 		const c =
-			(bc.sessionId && codexCards.find((x) => x.sessionId === bc.sessionId)) ||
+			(bc.sessionId && agentCards.find((x) => x.sessionId === bc.sessionId)) ||
 			(!bc.sessionId &&
-				codexCards
+				agentCards
 					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
 					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
 		if (!c) {
@@ -731,8 +734,9 @@ async function api(req, res, url) {
 		const labels = cleanLabels(b.labels);
 		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
 		const agent = b.agent || 'claude';
-		if (!['claude', 'codex'].includes(agent)) return send(res, 400, { error: 'agent must be claude or codex', code: 'bad-agent' });
+		if (agent !== 'claude' && !HOSTED_AGENTS.includes(agent)) return send(res, 400, { error: `agent must be one of claude, ${HOSTED_AGENTS.join(', ')}`, code: 'bad-agent' });
 		if (agent === 'codex' && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found', code: 'no-cli' });
+		if (OBSERVED[agent] && !OBSERVED[agent].BIN) return send(res, 400, { error: `${OBSERVED[agent].label} CLI not found`, code: 'no-cli' });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
@@ -918,8 +922,9 @@ async function api(req, res, url) {
 		const question = String(b.question || '').trim().slice(0, 4000);
 		if (!question) return send(res, 400, { error: 'question is required', code: 'no-question' });
 		const from = c.agent || 'claude';
-		if (!['claude', 'codex'].includes(from)) return send(res, 400, { error: `Ask the other agent works for Claude and Codex sessions, not ${from} yet`, code: 'bad-agent' });
-		const to = from === 'codex' ? 'claude' : 'codex';
+		// The asked agent is Claude or Codex: both have a checked read-only mode. A Claude card asks Codex, a Codex card
+		// asks Claude, an observed agent's card (Phase 5) asks Claude when its CLI is there, else Codex.
+		const to = from === 'claude' ? 'codex' : from === 'codex' ? 'claude' : CLAUDE_FOUND || !codex.CODEX_BIN ? 'claude' : 'codex';
 		if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) return send(res, 400, { error: `${to} CLI not found`, code: 'no-cli' });
 		const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
 		if (!cwd) return send(res, 400, { error: 'the session folder no longer exists', code: 'no-folder' });
@@ -983,9 +988,10 @@ async function api(req, res, url) {
 		const c = findCard(key);
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
-		if (c.agent === 'codex' || c.hosted) return removeCodex(res, c, b);
-		// Phase 5: observed agents only; their own delete commands delete the conversation, so no Remove yet.
-		if (observedOf(c)) return send(res, 400, { error: `Remove is not available for ${observedOf(c).label} sessions yet`, code: 'not-supported' });
+		if (c.agent === 'codex' || c.hosted) return removeHosted(res, c, b);
+		// Phase 5: an observed session the board did not start: nothing to end. Their own delete commands delete the
+		// conversation, so Remove is not offered; Archive hides the card.
+		if (observedOf(c)) return send(res, 400, { error: `Remove works on ${observedOf(c).label} tasks the board started. Archive hides this card.`, code: 'not-supported' });
 		if (c.kind === 'board') {
 			store.removeCard(c.boardCard);
 			return send(res, 200, { ok: true, output: 'Removed the backlog card.' });
@@ -1054,17 +1060,19 @@ async function api(req, res, url) {
 }
 
 /**
- * Remove for a Codex card (observed or hosted). Order: check the board-made worktree first (a refusal changes
- * nothing), stop the hosted terminal, `codex archive` (the rollout moves to archived_sessions; `codex resume` still
- * has it), delete the worktree (branch kept), forget the task card. force 'keep' removes but keeps the worktree;
+ * Remove for a Codex card (observed or hosted) or a hosted opencode / Antigravity task. Order: check the board-made
+ * worktree first (a refusal changes nothing), stop the hosted terminal, keep the conversation (Codex: `codex archive`,
+ * the rollout moves to archived_sessions and `codex resume` still has it; others: the board archives the card), delete
+ * the worktree (branch kept), forget the task card. force 'keep' removes but keeps the worktree;
  * 'ignored' also deletes the worktree's large ignored files (W7).
  */
-async function removeCodex(res, c, b) {
+async function removeHosted(res, c, b) {
 	if (b.force !== undefined && b.force !== 'keep' && b.force !== 'ignored') return send(res, 400, { error: 'force must be keep or ignored' });
 	const bc = store.load().cards.find((x) => x.id === (c.boardCard || (c.hosted && c.hosted.boardCard)));
 	const ours = !!(c.hosted && c.hosted.alive);
 	const out = [];
-	if (c.sessionId && !ours) {
+	const isCodex = c.agent === 'codex';
+	if (isCodex && c.sessionId && !ours) {
 		const w = await codex.writer(c.sessionId);
 		// "Cannot tell" (review R15) asks for a confirm; the board's confirm sends writerUnknown: true.
 		if (w && w.unknown && b.writerUnknown !== true)
@@ -1075,7 +1083,7 @@ async function removeCodex(res, c, b) {
 				code: 'writer',
 			});
 	}
-	if (c.sessionId && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found: it archives the session', code: 'no-cli' });
+	if (isCodex && c.sessionId && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found: it archives the session', code: 'no-cli' });
 	const wt = bc && bc.worktree;
 	let removeWt = false;
 	if (wt && fs.existsSync(wt.path) && b.force !== 'keep') {
@@ -1096,10 +1104,14 @@ async function removeCodex(res, c, b) {
 		await hosted.kill(c.hosted.name);
 		out.push('Stopped the hosted terminal.');
 	}
-	if (c.sessionId) {
+	if (isCodex && c.sessionId) {
 		const r = await new Promise((resolve) => runCli(codex.CODEX_BIN, ['archive', c.sessionId], { timeout: 30000 }, (err, o, e) => resolve({ err, text: `${o || ''}${e || ''}`.trim() })));
 		if (r.err) return send(res, 502, { error: r.text || r.err.message, output: r.text });
 		out.push(r.text || 'Archived the Codex session.');
+	} else if (c.sessionId && observedOf(c)) {
+		// Phase 5: opencode and agy can only delete a conversation. The board keeps it and archives its card.
+		store.setArchived(c.key, true);
+		out.push(`Kept the ${observedOf(c).label} conversation (${observedOf(c).resumeText(c)} continues it); its card is archived.`);
 	}
 	if (removeWt) {
 		try {
@@ -1320,6 +1332,30 @@ function pipePty(ws, term) {
  * Phase 2b: start (a board-made Codex task, in its own worktree when asked), resume (an ended hosted session, with
  * `codex resume <id>` in a new hosted terminal), or attach. Closing the pane detaches; the session keeps running.
  */
+const agentName = (agent) => (agent === 'codex' ? 'Codex' : OBSERVED[agent] ? OBSERVED[agent].label : agent);
+
+/**
+ * The CLI command of a hosted task: { bin, args, shown } for a start (the spec as first prompt) or a resume, or
+ * { error } when the CLI is missing. Codex gets the board's MCP tools through -c overrides (Phase 4); opencode and
+ * Antigravity do not have Connect messages yet.
+ */
+function hostedCommand(agent, bc, mode, card) {
+	const o = bc.options || {};
+	if (agent === 'codex') {
+		if (!codex.CODEX_BIN) return { error: 'Codex CLI not found. Install it or set CLAUDE_BOARD_CODEX, then restart the board.' };
+		const base = mcpconfig.codexOverrides(); // Phase 4: the board's tools, without a write to config.toml
+		if (mode === 'resume') return { bin: codex.CODEX_BIN, args: [...base, 'resume', card.sessionId], shown: `codex resume ${card.sessionId}` };
+		const args = [...base, ...(o.model ? ['--model', o.model] : []), ...(o.readOnly ? ['--sandbox', 'read-only'] : []), promptArg(firstPrompt(bc), bc.id)];
+		return { bin: codex.CODEX_BIN, args, shown: 'codex … (spec as first prompt)' };
+	}
+	const p = OBSERVED[agent];
+	if (!p) return { error: `Kanbash cannot host ${agent} tasks.` };
+	if (!p.BIN) return { error: `${p.label} CLI not found. Install it (${p.install}) or set ${p.envVar}, then restart the board.` };
+	if (mode === 'resume') return { bin: p.BIN, args: p.resumeArgs(card.sessionId), shown: p.resumeText(card) };
+	const opts = { model: p.hostedOptions.model ? o.model : null, readOnly: p.hostedOptions.readOnly && !!o.readOnly };
+	return { bin: p.BIN, args: p.startArgs(promptArg(firstPrompt(bc), bc.id), opts), shown: `${p.cli} … (spec as first prompt)` };
+}
+
 async function openHosted(ws, card, mode, cols, rows, say) {
 	const bc = store.load().cards.find((x) => x.id === (card.boardCard || (card.hosted && card.hosted.boardCard)));
 	if (!bc) {
@@ -1327,36 +1363,38 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 		return ws.close();
 	}
 	let name = bc.hosted && bc.hosted.name;
-	let args = null;
 	let cwd = bc.runCwd || bc.cwd;
 	const patch = {};
+	const agent = agentOf(bc);
+	let run = null;
 	if (mode === 'start' && !bc.hosted) {
+		run = hostedCommand(agent, bc, 'start');
+		if (run.error) {
+			say(run.error + '\n');
+			return ws.close();
+		}
 		const w = await taskWorktree(bc, say);
 		if (w) {
 			cwd = w.path;
 			patch.worktree = w;
 		}
-		args = mcpconfig.codexOverrides(); // Phase 4: the board's tools, without a write to config.toml
-		if (bc.options.model) args.push('--model', bc.options.model);
-		if (bc.options.readOnly) args.push('--sandbox', 'read-only');
-		args.push(promptArg(firstPrompt(bc), bc.id));
 	} else if (mode === 'resume' && !(name && (await hosted.alive(name)))) {
 		// Still running: attach to it instead of starting a second copy.
 		if (!card.sessionId) {
-			say('Codex wrote no session for this task, so there is nothing to resume.\n');
+			say(`${agentName(agent)} wrote no session for this task, so there is nothing to resume.\n`);
 			return ws.close();
 		}
-		args = [...mcpconfig.codexOverrides(), 'resume', card.sessionId];
+		run = hostedCommand(agent, bc, 'resume', card);
+		if (run.error) {
+			say(run.error + '\n');
+			return ws.close();
+		}
 	}
-	if (args) {
-		if (!codex.CODEX_BIN) {
-			say('Codex CLI not found. Install it or set CLAUDE_BOARD_CODEX, then restart the board.\n');
-			return ws.close();
-		}
+	if (run) {
 		const id = mode === 'resume' ? `${bc.id}-r${Date.now().toString(36).slice(-5)}` : bc.id;
-		say(`\x1b[2m$ codex ${mode === 'resume' ? `resume ${card.sessionId}` : '… (spec as first prompt)'} in ${tildify(cwd)}\x1b[0m\n`);
+		say(`\x1b[2m$ ${run.shown} in ${tildify(cwd)}\x1b[0m\n`);
 		try {
-			const r = await hosted.start({ id, cwd, cmd: cliCommand(codex.CODEX_BIN, args), cols, rows });
+			const r = await hosted.start({ id, cwd, cmd: cliCommand(run.bin, run.args), cols, rows });
 			name = r.name;
 			store.patchCard(bc.id, { hosted: { name: r.name, via: r.via, at: new Date().toISOString() }, runCwd: cwd, startedAt: bc.startedAt || new Date().toISOString(), ...patch });
 			if (r.via === 'board') say('\x1b[33mNo tmux: this session ends when the board stops.\x1b[0m\n');
@@ -1422,7 +1460,7 @@ async function openTerminal(ws, q) {
 		return ws.close();
 	}
 	// Phase 2b: hosted sessions (start a Codex task, attach, resume an ended one) go through lib/hosted.js.
-	if (card && (mode === 'hosted' || (card.hosted && mode === 'resume') || (mode === 'start' && card.kind === 'board' && card.agent === 'codex'))) return openHosted(ws, card, mode, cols, rows, say);
+	if (card && (mode === 'hosted' || (card.hosted && mode === 'resume') || (mode === 'start' && card.kind === 'board' && HOSTED_AGENTS.includes(card.agent)))) return openHosted(ws, card, mode, cols, rows, say);
 	if (card && card.agent === 'codex' && card.kind !== 'board') {
 		const cmd = mode === 'resume' && codex.resumeCommand(card);
 		if (!cmd) {

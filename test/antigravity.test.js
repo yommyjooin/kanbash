@@ -135,9 +135,10 @@ test('antigravity: conversations from conversation_summaries.db, columns, resume
 	assert.match(out, /\$ agy --conversation conv-done-0001/);
 	assert.match(out, /fake-agy --conversation conv-done-0001 in /);
 
-	// Not built for observed agents yet: Remove and Ask the other agent.
+	// Remove: the board did not start this session, so there is nothing to end (Archive hides the card).
 	assert.equal((await b.req('POST', '/api/cards/antigravity%3Aconv-done-0001/remove', { body: {} })).body.code, 'not-supported');
-	assert.equal((await b.req('POST', '/api/cards/antigravity%3Aconv-done-0001/ask', { body: { question: 'x' } })).body.code, 'bad-agent');
+	// Ask the other agent: a read-only Claude card (the stand-in Claude CLI is there).
+	assert.equal((await b.req('POST', '/api/cards/antigravity%3Aconv-done-0001/ask', { body: { question: 'x' } })).body.options.agent, 'claude');
 
 	// Inventory: the CLI and its version; the sign-in state is unknown (system keychain, not read).
 	const inv = (await b.req('GET', '/api/agents?fresh=1')).body.agents.find((a) => a.id === 'antigravity');
