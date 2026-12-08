@@ -364,8 +364,10 @@ document.addEventListener('mousedown', (e) => {
 	if (!pop.hidden && !e.target.closest('#overlapPop') && !e.target.closest('[data-overlap]')) pop.hidden = true;
 });
 
+/** Codex origin as a word ("Desktop", "CLI", …); the raw originator when the pair is not known. */
+const originLabel = (origin, raw) => (origin && origin !== 'other' ? t('origin.' + origin) : raw || 'Codex');
 function cardHtml(c, inPane) {
-	const kind = c.agent === 'codex' ? c.origin || 'codex' : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
 	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
@@ -655,9 +657,9 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.lastReply'))}</h3><pre>${esc(c.lastText || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.info'))}</h3><div class="kv">
 			<div>${esc(t('drawer.kind'))}</div><div>${
-				c.agent === 'codex' ? esc(`Codex · ${c.origin || ''}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
+				c.agent === 'codex' ? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
-			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? 'Codex' : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
+			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
 			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
@@ -2307,7 +2309,7 @@ function agentRow(a) {
 	const kv = [];
 	const where = [];
 	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
-	for (const o of a.apps) where.push(`${esc(o.originator)}${o.source ? ` <span class="muted">(${esc(o.source)})</span>` : ''} ×${o.count}`);
+	for (const o of a.apps) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
 	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);

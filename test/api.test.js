@@ -67,6 +67,7 @@ test('board API', { skip }, async (t) => {
 		assert.equal(x.version, '0.174.0');
 		assert.equal(x.model, 'gpt-test');
 		assert.equal(x.originator, 'codex_cli_rs');
+		assert.equal(x.origin, 'cli');
 		assert.equal(x.result, 'the bug is fixed');
 	});
 
@@ -124,4 +125,14 @@ test('board API', { skip }, async (t) => {
 		const after = (await board.req('GET', '/api/board')).body.inbox;
 		assert.ok(!after.some((i) => i.id === item.id));
 	});
+});
+
+test('codex originOf: known originator/source pairs; unknown stays other', () => {
+	const { originOf } = require('../lib/providers/codex');
+	assert.equal(originOf('Codex Desktop', 'vscode'), 'desktop');
+	assert.equal(originOf('codex_exec', 'exec'), 'exec');
+	assert.equal(originOf('codex_cli_rs', 'cli'), 'cli');
+	assert.equal(originOf('codex_vscode', 'vscode'), 'ide');
+	assert.equal(originOf('something_new', null), 'other');
+	assert.equal(originOf(undefined, { nested: true }), 'other');
 });
