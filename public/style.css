@@ -1263,3 +1263,80 @@ body.popout .term-panel {
 	background: var(--surface-2);
 	color: var(--fg);
 }
+
+/* Changes (plan changes-view P1) */
+.diffstat {
+	cursor: pointer;
+	font-size: 11px;
+}
+.diffstat:hover {
+	text-decoration: underline;
+}
+.add {
+	color: var(--done);
+}
+.del {
+	color: var(--failed);
+}
+.tab-count {
+	color: var(--fg-3);
+	font-size: 11px;
+}
+.changes-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+.changes-head .spacer {
+	flex: 1;
+}
+.changes-total {
+	margin: 12px 0 4px;
+	font-size: 12px;
+}
+.cdir {
+	margin-top: 10px;
+	padding: 2px 0;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.cfile {
+	display: grid;
+	grid-template-columns: 18px minmax(0, 1fr) auto;
+	gap: 8px;
+	align-items: center;
+	height: 26px;
+	padding-left: 10px;
+	font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+	font-size: 12px;
+}
+.cfile:hover {
+	background: var(--surface-2);
+}
+.cname {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cnum {
+	white-space: nowrap;
+}
+.cst {
+	font-weight: 700;
+}
+.cst-a,
+.cst-u {
+	color: var(--done);
+}
+.cst-m,
+.cst-t {
+	color: var(--needs);
+}
+.cst-r,
+.cst-c {
+	color: var(--working);
+}
+.cst-d {
+	color: var(--failed);
+}

@@ -202,6 +202,13 @@ function stateChip(c) {
 const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
 const agentLabel = (id) => AGENT_LABELS[id] || id;
 
+/** "+add −del · N files" on a card: branch totals from the server (plan changes-view P1). Click opens the Changes tab. */
+function diffstatHtml(c) {
+	const ch = c.changes;
+	if (!ch || !ch.files) return '';
+	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(t('card.changesTip', { base: ch.base }))}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}</span>`;
+}
+
 function cardHtml(c, inPane) {
 	const kind = c.agent === 'codex' ? c.origin || 'codex' : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
@@ -220,7 +227,7 @@ function cardHtml(c, inPane) {
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
 		${subsHtml(c)}
-		<div class="card-meta">${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
+		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
 	</div>`;
 }
 
@@ -233,6 +240,8 @@ $('#board').addEventListener('click', (e) => {
 	}
 	const info = e.target.closest('[data-info]');
 	if (info) return openDetails(info.dataset.info);
+	const ch = e.target.closest('[data-changes]');
+	if (ch) return openDetails(ch.dataset.changes, 'changes');
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -273,6 +282,7 @@ $('#dClose').addEventListener('click', closeDetails);
 
 function renderDrawerHead(c) {
 	$('#dTitle').textContent = c.title || c.name;
+	$('#dChangesCount').textContent = c.changes && c.changes.files ? c.changes.files : '';
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
@@ -321,20 +331,87 @@ function toast(text) {
 }
 
 $('#dTabs').addEventListener('click', (e) => {
-	if (e.target.dataset.tab) showTab(e.target.dataset.tab);
+	const b = e.target.closest('[data-tab]');
+	if (b) showTab(b.dataset.tab);
 });
 function showTab(tab) {
 	activeTab = tab;
 	$('#dTabs')
 		.querySelectorAll('button')
 		.forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-	for (const t of ['overview', 'spec', 'agents', 'timeline']) $('#tab-' + t).hidden = t !== tab;
+	for (const t of ['overview', 'spec', 'agents', 'timeline', 'changes']) $('#tab-' + t).hidden = t !== tab;
 	const c = cardByKey(detailKey);
 	if (!c) return;
 	if (tab === 'overview') renderOverview(c);
 	if (tab === 'spec') renderSpec(c);
 	if (tab === 'agents' || tab === 'timeline') renderDetail(c, tab);
+	if (tab === 'changes') renderChanges(c);
 }
+
+// Changes tab (plan changes-view P1). Board polls re-render the tab; git is asked again only after CHANGES_TTL.
+const CHANGES_TTL = 10000;
+let changesMode = store.get('cb_changes_mode', 'branch');
+let changesView = { key: null, mode: null, at: 0, data: null, error: null };
+async function renderChanges(c, force) {
+	const el = $('#tab-changes');
+	if (c.kind === 'board' && !c.jobId) return (el.innerHTML = `<div class="muted">${esc(t('misc.afterStart'))}</div>`);
+	const same = changesView.key === c.key && changesView.mode === changesMode;
+	if (same && !force && Date.now() - changesView.at < CHANGES_TTL) return drawChanges(el);
+	if (!same) el.innerHTML = `<div class="muted">${esc(t('misc.loading'))}</div>`;
+	const key = c.key;
+	const mode = changesMode;
+	let data = null;
+	let error = null;
+	try {
+		data = await api(`/api/cards/${encodeURIComponent(key)}/changes?mode=${mode}`);
+	} catch (e) {
+		error = e.message;
+	}
+	if (detailKey !== key || changesMode !== mode) return; // the user moved on while git ran
+	changesView = { key, mode, at: Date.now(), data, error };
+	drawChanges(el);
+}
+function drawChanges(el) {
+	const { data, error } = changesView;
+	const seg = `<div class="seg" role="group" aria-label="${esc(t('changes.mode'))}">${['uncommitted', 'branch']
+		.map((m) => `<button type="button" class="seg-btn" data-cmode="${m}" aria-pressed="${m === changesMode}" title="${esc(t('changes.' + m + 'Tip'))}">${esc(t('changes.' + m))}</button>`)
+		.join('')}</div>`;
+	const head = (extra) => `<div class="changes-head">${seg}${extra || ''}<span class="spacer"></span><button class="btn small" data-crefresh>${esc(t('changes.refresh'))}</button></div>`;
+	if (error) return (el.innerHTML = head() + `<div class="form-error">${esc(error)}</div>`);
+	const d = data;
+	const base = d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead');
+	const sum = `<span class="muted">${esc(base)}</span>`;
+	if (!d.files.length) return (el.innerHTML = head(sum) + `<div class="muted" style="margin-top:12px">${esc(t('changes.none'))}</div>`);
+	const groups = new Map();
+	for (const f of d.files) {
+		const i = f.path.lastIndexOf('/');
+		const dir = i < 0 ? '' : f.path.slice(0, i + 1);
+		if (!groups.has(dir)) groups.set(dir, []);
+		groups.get(dir).push(f);
+	}
+	const row = (f) => {
+		const name = f.path.slice(f.path.lastIndexOf('/') + 1);
+		const from = f.oldPath ? `<span class="muted"> ← ${esc(f.oldPath)}</span>` : '';
+		const nums = f.binary ? `<span class="muted">${esc(t('changes.binary'))}</span>` : `${f.add ? `<span class="add">+${f.add}</span>` : ''} ${f.del ? `<span class="del">−${f.del}</span>` : ''}`;
+		return `<div class="cfile"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></div>`;
+	};
+	el.innerHTML =
+		head(sum) +
+		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</div>` +
+		[...groups].map(([dir, fs]) => `<div class="cdir mono">${esc(dir || './')}</div>${fs.map(row).join('')}`).join('') +
+		(d.untrackedCut ? `<div class="muted" style="margin-top:8px">${esc(t('changes.cut'))}</div>` : '');
+}
+$('#tab-changes').addEventListener('click', (e) => {
+	const c = cardByKey(detailKey);
+	if (!c) return;
+	const m = e.target.closest('[data-cmode]');
+	if (m && m.dataset.cmode !== changesMode) {
+		changesMode = m.dataset.cmode;
+		store.set('cb_changes_mode', changesMode);
+		return renderChanges(c);
+	}
+	if (e.target.closest('[data-crefresh]')) renderChanges(c, true);
+});
 
 function list(items) {
 	return items && items.length ? `<ul class="clean">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<div class="muted">—</div>';

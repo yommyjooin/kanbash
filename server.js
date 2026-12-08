@@ -11,6 +11,7 @@ const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
+const changes = require('./lib/changes');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -89,6 +90,8 @@ async function board() {
 			archived: !!s.archived['card:' + bc.id],
 		});
 	}
+	// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (changes-view rule 5).
+	for (const c of live.cards) if (c.cwd && c.column !== 'done' && c.column !== 'backlog') c.changes = changes.peek(c.cwd);
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
@@ -214,6 +217,20 @@ async function api(req, res, url) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
+	}
+	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/changes$/))) {
+		const mode = url.searchParams.get('mode') || 'branch';
+		if (!changes.MODES.includes(mode)) return send(res, 400, { error: `mode must be one of ${changes.MODES.join(', ')}` });
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		if (!c.cwd || !isDir(c.cwd)) return send(res, 409, { error: `Folder does not exist: ${c.cwd}`, code: 'no-folder', path: c.cwd });
+		try {
+			return send(res, 200, await changes.files(c.cwd, mode));
+		} catch (e) {
+			if (e.code === 'not-git') return send(res, 409, { error: e.message, code: 'not-git' });
+			console.error('changes:', e.message);
+			return send(res, 502, { error: 'git failed: ' + String(e.message).split('\n')[0] });
+		}
 	}
 	if (M === 'POST' && p === '/api/cards') {
 		const b = await readBody(req);

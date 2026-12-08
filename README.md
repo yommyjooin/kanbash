@@ -117,6 +117,20 @@ A background subagent's tool result only says "launched". Its real end arrives l
 - A subagent counts as a worktree run when it was started with `isolation: "worktree"` or works in a different worktree than its parent.
 - "Group by repo" groups cards by original repository (from the transcript's `worktree-state`, or the path before `/.claude/worktrees/`).
 
+## Changes
+
+A card shows `+added −deleted · N files` for its folder, from git. Click it to open the drawer's **Changes** tab.
+
+| Mode | Compares | Use it for |
+| --- | --- | --- |
+| Uncommitted | Last commit → files on disk, new files included | Review before a commit |
+| Whole branch (card default) | Where the branch left the default branch (`origin/HEAD`, else `main`/`master`) → files on disk | Review before a PR |
+
+- Git runs only in the card's own folder. The board never stages, commits or stashes.
+- Done cards show no numbers: an old session in a shared checkout would repeat that checkout's numbers.
+- Sessions that share one folder show the same numbers. Use a worktree per session to keep them apart.
+- Line diffs, a "last turn" mode and screen layouts are planned: `docs/plans/changes-view.md` (in the repository, not in the zip).
+
 ## Session ↔ session messages
 
 "Message another session" (card details) or "+ Start session chat" (Messages panel) asks one session to message another.
@@ -231,6 +245,7 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | Agent ↔ agent messages | `SendMessage` calls and `<agent-message from=…>` (in-session) |
 | Subagent end | `<task-notification>` (`<tool-use-id>`, `<status>`, `<summary>`) in the parent transcript |
 | Worktree | `worktree-state` records in the transcript; subagent `cwd` lines |
+| Code changes | `git diff --numstat` / `--name-status` and `git ls-files --others` in the card's folder |
 | Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=… from-name=…>`. The nth sent copy pairs with the nth received copy, so a repeated message stays two entries |
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
@@ -293,6 +308,7 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 6. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4777/api/board` → `401`.
 7. Start two sessions (`haiku`). In one card's details, "Message another session" → the other, "What is 6 times 7?". Within ~30 s the Messages panel shows the question and the reply, marked "Replied" (verified 2026-12-07).
 8. Turn on "Group by repo". Worktree cards sit under their original repository with a `⑂` chip.
+9. In a session's folder, edit a file and add a new one. Within ~15 s its card shows `+n −n · 2 files`; the Changes tab lists both (verified 2026-12-08).
 
 ## Share it (make the zip)
 
