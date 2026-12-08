@@ -1,6 +1,6 @@
 {
   "name": "claude-board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Local kanban over every Claude Code session on this machine, with attachable terminals and an inbox for decisions",
   "main": "server.js",

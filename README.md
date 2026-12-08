@@ -22,6 +22,8 @@ npm start                # prints the board URL (with a token) and opens it
 
 Open the printed URL once. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the URL again.
 
+> **Warning — the board is a shell.** Anyone who has the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`), and never paste the sign-in link into chat, tickets or screenshots. See [Security](#security).
+
 ## Always on
 
 | OS | Command | What it does |
@@ -224,14 +226,49 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
 
-## Rules
+## Security
 
-1. The server listens on `127.0.0.1` only. Enforced in `server.js` `listen`.
-2. Every request needs the per-start token cookie (401 otherwise). A wrong `Host` gets 421 (DNS-rebinding guard).
-3. Cross-origin POST/PUT/DELETE get 403. WebSocket upgrades need a same-origin `Origin` (403 otherwise), because the socket spawns shells.
-4. The board never writes into `~/.claude`. Its own state is in `CLAUDE_BOARD_DIR`.
-5. "Stop session" runs `claude stop <id>` after a confirm dialog.
-6. The token file is created with mode 0600.
+The board opens terminals and runs `claude` as you. Treat the token like an SSH key.
+
+### Rules
+
+| # | Rule | Where enforced | Result when broken |
+| --- | --- | --- | --- |
+| 1 | The server listens on `127.0.0.1` only | `server.js` `listen` | Not reachable from the network |
+| 2 | Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`) | `server.js` request handler | 401 |
+| 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard) | `server.js` request handler | 421 |
+| 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
+| 5 | A terminal WebSocket needs the token and a same-origin `Origin` | `server.js` `upgrade` | 403 |
+| 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
+| 7 | The token is printed only to an interactive terminal; a service log gets the address without it | `server.js` `shownUrl` | — |
+| 8 | Session text is escaped before it is shown | `public/app.js` `esc` | — |
+| 9 | The board never writes into `~/.claude` | all of `lib/` | — |
+| 10 | "Stop session" and "Restart all background sessions" ask first | `public/app.js` | — |
+
+### Do not
+
+- Expose the port: no ngrok, tunnels, port forwarding, reverse proxy, or binding to `0.0.0.0`. The board has no TLS and no user accounts.
+- Share the sign-in link (`?t=…`) or the `token` file. Browser history keeps the first sign-in link; clear it on a shared computer.
+- Run the board on a machine other people log in to, unless only you can read your home folder.
+
+### Rotate the token
+
+When the token may have leaked (pasted somewhere, an old log, a shared machine):
+
+1. Delete `~/.claude-board/token` (or `CLAUDE_BOARD_DIR/token`).
+2. Restart: `npm run service:restart`, or stop and run `npm start` again.
+3. Open the new link from `npm run url`. The old cookie and link stop working.
+
+### Known risks
+
+| Risk | Note |
+| --- | --- |
+| Prompt injection between sessions | A session that read a hostile file can send instructions to another session. The receiver sees them marked "from another session", not from you; that is a hint, not a guarantee |
+| Browser extensions | An extension with access to all sites can read and drive this page |
+| Dependencies | `node-pty`, `ws`, `@xterm/*`, pinned in `package-lock.json` |
+| Other local programs running as you | They can read your files, the token included. The board does not defend against your own user account |
+
+Before version 0.1.1 (2026-12-08), the service log stored the sign-in link readable by other local users. If you ran an older copy as a service, rotate the token.
 
 ## Spec drafting
 

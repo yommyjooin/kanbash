@@ -22,13 +22,13 @@ const MODULES = path.join(__dirname, 'node_modules');
 
 // The token survives restarts (file mode 0600), so a bookmarked board keeps working under launchd.
 function loadToken() {
+	store.secureDir();
 	const file = path.join(store.DIR, 'token');
 	try {
 		const t = fs.readFileSync(file, 'utf8').trim();
 		if (/^[a-f0-9]{48}$/.test(t)) return t;
 	} catch {}
 	const t = crypto.randomBytes(24).toString('hex');
-	fs.mkdirSync(store.DIR, { recursive: true });
 	fs.writeFileSync(file, t, { mode: 0o600 });
 	return t;
 }
@@ -480,16 +480,18 @@ async function openTerminal(ws, q) {
 }
 
 const boardUrl = `http://${HOST}:${PORT}/?t=${TOKEN}`;
+// The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
+const shownUrl = process.stdout.isTTY ? boardUrl : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`;
 // Port taken = usually the board service is already running: open it instead of crashing.
 server.on('error', (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
 	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
-	console.log(`Claude Board → ${boardUrl}`);
+	console.log(`Claude Board → ${shownUrl}`);
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 	process.exitCode = 1;
 });
 server.listen(PORT, HOST, () => {
-	console.log(`Claude Board → ${boardUrl}`);
+	console.log(`Claude Board → ${shownUrl}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 });
