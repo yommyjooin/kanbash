@@ -32,3 +32,14 @@ test('the board sends its version on /favicon.ico (only with the cookie)', { ski
 	assert.notEqual(anon.status, 204);
 	assert.equal(anon.headers['x-kanbash-version'], undefined);
 });
+
+test('the desktop package holds every script the board runs (hooks, MCP shim, service)', () => {
+	const fs = require('fs');
+	const path = require('path');
+	const root = path.join(__dirname, '..');
+	const files = require('../desktop/package.json').build.files;
+	const code = ['server.js', ...fs.readdirSync(path.join(root, 'lib')).map((f) => path.join('lib', f))].filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+	const used = [...new Set([...code.matchAll(/'scripts',\s*'([\w.-]+\.js)'/g)].map((m) => m[1]))];
+	assert.ok(used.includes('mcp-stdio.js') && used.includes('notify.js'), `found ${used}`);
+	for (const s of used) assert.ok(files.includes(`scripts/${s}`), `scripts/${s} is not packaged`);
+});

@@ -48,3 +48,8 @@ test('data folder: KANBASH_DIR, then CLAUDE_BOARD_DIR, win over the default', ()
 	assert.equal(probe({ KANBASH_DIR: '/tmp/a', CLAUDE_BOARD_DIR: '/tmp/b' }, 'e.dataDir()').value, '/tmp/a');
 	assert.equal(probe({ CLAUDE_BOARD_DIR: '/tmp/b' }, 'e.dataDir()').value, '/tmp/b');
 });
+
+test('defaultDataDir ignores the variables (what an MCP shim with a bare environment finds)', () => {
+	const { value, home } = probe({ KANBASH_DIR: '/tmp/a' }, '[e.dataDir(), e.defaultDataDir()]');
+	assert.deepEqual(value, ['/tmp/a', path.join(home, '.kanbash')]);
+});

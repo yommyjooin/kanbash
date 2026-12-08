@@ -56,8 +56,13 @@ test('Remove works the same for every agent', { skip }, async (t) => {
 	codexRollout(b.codexHome, BUSY, meta(BUSY));
 	const cards = (await b.req('GET', '/api/board')).body.cards;
 
-	// Codex, observed: archived; the conversation file is kept.
-	const r1 = await rm(b, `codex:${OID}`);
+	// No writer-lock folder (a Codex without locks): the board cannot tell, so Remove asks first (review R15).
+	const r0 = await rm(b, `codex:${OID}`);
+	assert.equal(r0.status, 409);
+	assert.equal(r0.body.code, 'writer-unknown');
+
+	// Codex, observed, confirmed: archived; the conversation file is kept.
+	const r1 = await rm(b, `codex:${OID}`, { writerUnknown: true });
 	assert.equal(r1.status, 200, JSON.stringify(r1.body));
 	assert.match(r1.body.output, /Archived session/);
 	assert.equal(fs.readdirSync(path.join(b.codexHome, 'archived_sessions')).filter((f) => f.includes(OID)).length, 1);
@@ -65,7 +70,7 @@ test('Remove works the same for every agent', { skip }, async (t) => {
 
 	// Codex written by another process now: refused, nothing changes.
 	const locks = path.join(b.codexHome, 'thread-writer-locks');
-	fs.mkdirSync(locks);
+	fs.mkdirSync(locks, { recursive: true });
 	fs.writeFileSync(path.join(locks, `${BUSY}.lock`), '');
 	const holder = spawn('/bin/sh', ['-c', `exec 3<"${path.join(locks, `${BUSY}.lock`)}"; exec sleep 20`], { stdio: 'ignore' });
 	t.after(() => holder.kill());
