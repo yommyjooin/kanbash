@@ -186,6 +186,7 @@ function renderBoard() {
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
+	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
 }
 
 // Worktree sessions count under their original repository.

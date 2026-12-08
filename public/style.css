@@ -18,6 +18,11 @@
 	--failed: #b91c1c;
 	--failed-bg: #fdeeee;
 	--term-bg: #0f0f10;
+	/* One colour per agent: office characters (Phase G) and agent marks */
+	--agent-claude: #c2410c;
+	--agent-codex: #0f766e;
+	--agent-opencode: #6d28d9;
+	--agent-antigravity: #be185d;
 	--radius: 8px;
 	font-family:
 		-apple-system,
@@ -49,6 +54,10 @@
 		--done: #6fcf8f;
 		--failed-bg: #351616;
 		--failed: #ff8a8a;
+		--agent-claude: #fb923c;
+		--agent-codex: #2dd4bf;
+		--agent-opencode: #a78bfa;
+		--agent-antigravity: #f472b6;
 	}
 }
 * {
@@ -1922,4 +1931,61 @@ body.resizing {
 	font-size: 12px;
 	border: 1px solid #55555c;
 	color: #ececee;
+}
+
+/* ---------- Phase G: office view ---------- */
+.office {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	background: var(--bg);
+}
+.office canvas {
+	display: block;
+}
+.office-tip {
+	position: absolute;
+	z-index: 5;
+	max-width: 260px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+	pointer-events: none;
+	display: grid;
+	gap: 2px;
+}
+.office-tip-title {
+	font-weight: 600;
+}
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+	border: 0;
+}
+.sr-only:focus-within {
+	/* Keyboard users see the list while they move through it. */
+	position: absolute;
+	left: 16px;
+	top: 12px;
+	width: auto;
+	height: auto;
+	margin: 0;
+	clip: auto;
+	z-index: 6;
+	padding: 8px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	list-style: none;
+	white-space: normal;
+	max-height: 60%;
+	overflow: auto;
 }
