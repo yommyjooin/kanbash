@@ -1,0 +1,19 @@
+name: Feature request / 기능 제안
+description: An idea for the board. / 보드에 대한 아이디어.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / 무엇을 하려고 하나요?
+      description: The situation and what gets in the way today. / 지금 상황과 무엇이 불편한지.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help? / 어떻게 되면 좋을까요?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you tried instead? / 대신 해 본 방법이 있나요?

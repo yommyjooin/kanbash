@@ -1,0 +1,294 @@
+# Kanbash reference
+
+**English** · [한국어](reference.ko.md)
+
+Everything the board does, in detail. For install and a quick start, see the [README](../README.md).
+
+- [Settings (⚙ in the top bar)](#settings--in-the-top-bar)
+- [Other agents](#other-agents)
+- [Terms](#terms)
+- [Columns](#columns)
+- [Subagents](#subagents)
+- [Worktrees](#worktrees)
+- [Changes](#changes)
+- [Session ↔ session messages](#session--session-messages)
+- [Inbox sources](#inbox-sources)
+- [Terminal panel](#terminal-panel)
+- [Editing a card's spec](#editing-a-cards-spec)
+- [End or remove a session](#end-or-remove-a-session)
+- [Archive](#archive)
+- [New task: repository unknown](#new-task-repository-unknown)
+- [Claude Code updates](#claude-code-updates)
+- [Spec drafting](#spec-drafting)
+- [Data sources (read-only)](#data-sources-read-only)
+- [How to check](#how-to-check)
+- [Share it (make the zip)](#share-it-make-the-zip)
+- [Limits](#limits)
+
+## Settings (⚙ in the top bar)
+
+| Setting | Effect |
+| --- | --- |
+| Language | Korean or English. Stored per browser. The first visit follows the browser language |
+| Repository folders | Folders searched (two levels deep) for repository candidates in "New task". Empty = detected automatically |
+| Claude Code CLI | The path the board found, or a warning when it found none |
+
+Repository candidates come from three sources, merged and sorted by latest git activity:
+
+1. Every folder Claude Code has run in (the `projects` keys of `~/.claude.json`; nothing else in that file is read).
+2. Git repositories under the repository folders.
+3. When no folders are set: common folders that exist (`~/Development`, `~/dev`, `~/code`, `~/src`, `~/projects`, `~/workspace`, `~/repos`, `~/git`, `~/Documents/GitHub`, …) plus the parent folders of the repositories from source 1.
+
+### Environment variables
+
+See [Configuration](../README.md#configuration) in the README.
+
+UI labels in this reference are the English ones; switch with KO / EN in the top bar.
+
+## Other agents
+
+| Agent | What the board does | Needs |
+| --- | --- | --- |
+| Claude Code | Everything in this reference | `claude` CLI |
+| Codex | Read-only cards for sessions of the last 30 days (`KANBASH_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>` | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue a session |
+
+A badge shows each card's agent when the board has more than one. Codex sessions cannot send or receive session messages and cannot be stopped from the board.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Card | One Claude Code session, or one backlog task made on the board |
+| Spec | Goal, doing now, do, don't, done when, how to verify. Stored by the board, not by Claude Code |
+| Inbox item | Something a session waits on you for |
+| Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
+| Interactive session | A session running in some terminal window; the board cannot take over that window |
+| Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
+| Worktree | A session or subagent working in `.claude/worktrees/<name>`. Grouped under its original repository |
+
+## Columns
+
+| Column | Rule |
+| --- | --- |
+| Backlog | Board card not started |
+| Working | Job state `working` or process status `busy` |
+| Needs you | Anything in the card's needs list (see Inbox) |
+| Idle | Process alive, nothing pending |
+| Done · stopped | Job `done`/`failed`/`stopped`, or the process is gone |
+
+## Subagents
+
+Each card lists up to 6 running or failed subagents and counts the rest. Click a row for the full list (the "Agents · messages" tab, filterable).
+
+| Status | Rule (first match wins) |
+| --- | --- |
+| Done | `<task-notification>` with `completed`, or a foreground call returned a result |
+| Failed | Notification `failed`, or the tool result is an error (the reason is shown) |
+| Stopped | Notification `stopped`/`killed` |
+| No response | Still "running", but the parent session is gone or nothing moved for 15 min |
+| Running | Otherwise |
+
+A background subagent's tool result only says "launched". Its real end arrives later as a `<task-notification>` in the parent transcript.
+
+## Worktrees
+
+- A card working in `.claude/worktrees/<name>` gets a `⑂ <name>` chip.
+- A subagent counts as a worktree run when it was started with `isolation: "worktree"` or works in a different worktree than its parent.
+- "Group by repo" groups cards by original repository (from the transcript's `worktree-state`, or the path before `/.claude/worktrees/`).
+
+## Changes
+
+A card shows `+added −deleted · N files` for its folder, from git. Click it to open the drawer's **Changes** tab.
+
+| Mode | Compares | Use it for |
+| --- | --- | --- |
+| Uncommitted | Last commit → files on disk, new files included | Review before a commit |
+| Whole branch (card default) | Where the branch left its base branch → files on disk | Review before a PR |
+| Last turn (Changes pane) | Snapshot taken at the session's latest prompt → files on disk | Follow what the agent just did |
+
+**Base branch**: any name works. Auto tries the tracked remote's HEAD, `origin/HEAD`, any remote's HEAD, `init.defaultBranch`, then main/master/trunk/develop, then guesses the nearest branch. Click the base label ("vs origin/main · auto ▾") to pick one branch instead; the choice applies to every worktree of that repository and is saved in the board's settings, not in the repository. Only local refs are read: run `git fetch` yourself to update remote branches.
+
+**Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
+
+**Many terminals**: one Changes pane follows the terminal you focus. 📌 pins it to its session. ⊞ opens a pinned Changes pane beside every terminal. Maximising a terminal (⤢) keeps the Changes pane of its session beside it.
+
+**Layout and settings** (⚙ → Layout): One monitor, Two monitors (terminals in their own window), With editor (terminals only), and My layout (save the current one first). Presets rearrange open terminals; they never close or start one. ⌘⇧E (Ctrl+Shift+E) opens or closes the Changes pane. ⚙ → Changes view turns off the pane and drawer tab, or the card numbers. ⚙ → Editor sets the command for "Open in editor" (drawer and Changes pane); the folder is its last argument (`code`, `cursor`, `subl -n`; on macOS an app name works too).
+
+**Same-file warning**: when sessions in different worktrees of one repository change the same file, their cards get a chip. Amber = same file; red = the same or adjacent lines (compared against the branch's merge base, uncommitted changes included). The chip opens the files and line ranges, "View both diffs", "Message the other session" and "Hide". Only local git is used, so any git host works.
+
+**Hosting services** (⚙ → Hosting): off by default; no request leaves the machine until you turn a host on. When on, a card links its open pull request, and the same-file warning turns red when the other branch is in an open pull request. Read only. Sign-in: `gh` or `glab` when installed and signed in; otherwise a token in the OS keychain, which you add in your own terminal with the command Settings shows (it asks for the token). Bitbucket Cloud takes `email:api-token` or an access token. Details: [ADR 0001](adr/0001-hosting-service-access.md).
+
+**Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile. Snapshots go into generation folders: a new one starts every 24 h (or at 200 MB), and the board deletes generations no session's latest turn uses (hourly, 1 h grace). A session's baseline expires when it leaves the board or after 7 days. Untracked files over 5 MB are left out. Settings → board data folder shows the size and clears all baselines.
+
+**Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.
+
+- Git runs only in the card's own folder. The board never stages, commits or stashes.
+- Done cards show no numbers: an old session in a shared checkout would repeat that checkout's numbers.
+- Sessions that share one folder show the same numbers. Use a worktree per session to keep them apart.
+- Architecture decisions: [`docs/adr/`](adr/).
+
+## Session ↔ session messages
+
+"Message another session" (card details) or "+ Start session chat" (Messages panel) asks one session to message another.
+
+1. Pick the sender, the receiver and the message. "⇄" swaps the direction.
+2. The board types an instruction into the **sender**: find the receiver with `ListAgents`, then `SendMessage` the pasted text. "Preview" shows the exact instruction.
+3. The receiver gets it as `<cross-session-message from="uds:/tmp/cc-socks/<pid>.sock" from-name="<name>">`, marked as coming from another session, not from the user.
+4. With "When a reply arrives, have the sending session summarize it for me" on, the sender waits for the reply and summarizes it in its last message.
+5. The Messages panel shows one thread per session pair: "Waiting for reply" until the other side writes back, then "Replied".
+
+| Sender | Delivery |
+| --- | --- |
+| Open in a pane | Typed into that pane |
+| Background session | `claude attach` in a hidden pty, typed, then detached |
+| Interactive session in another window | "Copy instruction"; paste it in that window |
+
+The board does not send the message itself: Claude Code has no CLI to message a session from outside. The sender session does it, so the message carries a real sender.
+
+## Inbox sources
+
+1. `needs` in `~/.claude/jobs/<id>/state.json` (set by the daemon).
+2. An `AskUserQuestion` with no answer yet in the transcript.
+3. A `needs input:` line in the last assistant message, when the session is not working.
+4. Job state `blocked` with none of the above (shows the job detail).
+
+"Mark as done" hides an item. The same text never comes back. New text from the same session shows as a new item.
+
+## Terminal panel
+
+Click a card to open its session in the panel. Each session gets its own pane.
+
+| Action | How |
+| --- | --- |
+| Open a session | Click its card. An open session gets focus instead of a second pane |
+| Split where you want | Drag a card onto a pane: left/right/top/bottom edge splits that side; centre replaces |
+| Split the focused pane | ⌘\\ / Ctrl+\\ (right), ⌘⇧\\ / Ctrl+Shift+\\ (down), or the pane header buttons |
+| Resize | Drag any divider, and the bar between board and panel |
+| Maximize one pane | ⌘⇧Enter / Ctrl+Shift+Enter, or ⤢ |
+| Panel position, size | "Dock right" / "Dock bottom", "Maximize", Ctrl+\` to show or hide, "Open in new window" (see Terminal window) |
+| Focus another pane | ⌘⌥ / Ctrl+Alt + arrow keys |
+
+The layout, panel size and dock side are saved in the browser and restored on reload.
+
+| Card | What its pane does |
+| --- | --- |
+| Background session | `claude attach <id>`, starts on open |
+| Finished interactive session | `claude --bg --resume <sessionId>`, then attach |
+| Interactive session still running elsewhere | Asks first: resuming makes a **copy** session (the CLI says so) |
+| Backlog card | "Start session" runs `claude --bg -n <title>` with the spec as the first prompt, then attaches |
+
+Closing a pane detaches only. A background session keeps running.
+
+### Terminal window
+
+"Open in new window" in the panel bar moves the terminals into their own browser window (another screen, its own size).
+
+1. The board saves the layout, closes its own panes, and opens `/?view=terminals`. That window restores the same panes.
+2. While it is open, clicking a card (or "Add and start now", or a Claude Code update) opens the terminal in that window. The board's "Terminal" button reads "Terminal window" and brings it to the front.
+3. "Back to board", or closing the window, puts the terminals back in the board with the window's latest layout.
+4. One window holds the terminals at a time. A board reload while the window is open does not attach them a second time.
+
+The two windows talk over a `BroadcastChannel` (same browser, same origin). The window sends a heartbeat every 2 s; after 8 s of silence the board takes the terminals back. Allow pop-ups for the board's address if the browser blocks the window.
+
+### Keys inside a pane
+
+Editing keys are mapped to the readline keys Claude Code's input accepts (verified against a live session). The help panel (?) shows the keys of your OS.
+
+| macOS | Windows / Linux | Sends | Effect |
+| --- | --- | --- | --- |
+| ⌘← / ⌘→ | Home / End | `^A` / `^E` | Line start / end |
+| ⌥← / ⌥→ | Ctrl+← / Ctrl+→ | `ESC b` / `ESC f` | Word back / forward |
+| ⌘⌫ | — | `^U` | Delete to line start |
+| ⌥⌫ | Ctrl+Backspace | `^W` | Delete the previous word |
+| ⇧Enter | Shift+Enter | `ESC CR` | Newline in the input |
+| ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V | (local) | Copy the selection / paste |
+| — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
+| ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
+
+## Editing a card's spec
+
+| Session | "Save" | Delivery |
+| --- | --- | --- |
+| Backlog card | Saved on the card | Sent as the first prompt at start |
+| Background session | Board only; the session does not know | "Save and send to session" types the change into the session (queued if it is busy) |
+| Interactive session in another window | Board only | "Copy message", then paste it in that window |
+
+Delivery types one lead sentence as the user's own words, then pastes the card. A message that is only a paste reads as quoted material, and the session does not treat it as an instruction (observed 2026-12-07).
+
+## End or remove a session
+
+| Goal | Where | What happens |
+| --- | --- | --- |
+| Close the view only | ✕ on the pane | Detaches. A background session keeps running |
+| End an interactive session | `/exit` in the session | The process ends; the card moves to Done |
+| Stop a background session | Drawer → **Stop session** (`claude stop`) | It stops; `claude attach <id>` resumes it |
+| Hide a card | Drawer → **Archive** | Board only; nothing is deleted. "Include archived" shows it again |
+| Remove a background session | Drawer → **Remove** (`claude rm`) | Leaves the list; its worktree is deleted only when safe. The conversation stays (`claude --resume`) |
+
+- When `claude rm` refuses (unpushed commits, uncommitted changes, a worktree it cannot delete), the board shows its message. If the CLI names an override, the board offers it behind a second confirmation.
+- The override value always comes from the CLI's own message for that session; the browser cannot send one.
+- The board does not end interactive sessions: that would mean killing a process in your terminal.
+
+## Archive
+
+"Archive" hides a card from the board and its items from the inbox. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.
+
+## New task: repository unknown
+
+- The folder field suggests every repository candidate (see Settings), newest activity first, plus chips for recently used folders.
+- "I don't know the repository — let Claude find it" starts the session in the first repository folder. Its first prompt tells it to find the repository, state the path with evidence, and write `needs input:` (→ inbox) when two candidates fit equally.
+
+## Claude Code updates
+
+"Claude vX" in the top bar runs `claude update` in a pane. Sessions already running keep the old binary until "Restart all background sessions" (`claude respawn --all`, asks first and warns when sessions are working).
+
+## Spec drafting
+
+"Draft from transcript" sends a digest (first request, latest prompt, task list, last reply) to `claude -p --model haiku` with tools off. Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and a task list, so the card can track it.
+
+## Data sources (read-only)
+
+| Data | Source |
+| --- | --- |
+| Session list | `claude agents --json --all` |
+| Job state, needs, result | `~/.claude/jobs/<id>/state.json`, `timeline.jsonl` |
+| Interactive process status | `~/.claude/sessions/<pid>.json` |
+| Task progress | `~/.claude/tasks/<sessionId>/*.json` |
+| Title, prompts, last reply, PR links, questions | `~/.claude/projects/*/<sessionId>.jsonl` (parsed incrementally) |
+| Subagents | `<transcript>/subagents/*.meta.json` and `Agent` tool calls |
+| Agent ↔ agent messages | `SendMessage` calls and `<agent-message from=…>` (in-session) |
+| Subagent end | `<task-notification>` (`<tool-use-id>`, `<status>`, `<summary>`) in the parent transcript |
+| Worktree | `worktree-state` records in the transcript; subagent `cwd` lines |
+| Code changes | `git diff --numstat` / `--name-status` and `git ls-files --others` in the card's folder |
+| Last-turn snapshots | `<data dir>/snapshots/` (git objects), `<data dir>/turns.json` (prompt time and tree per card) |
+| Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=… from-name=…>`. The nth sent copy pairs with the nth received copy, so a repeated message stays two entries |
+
+These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
+
+## How to check
+
+1. `npm start`, open the URL. The columns fill within ~2 s.
+2. Click a background card. The terminal shows the live session view.
+3. "+ New task" with model `haiku` → "Add and start now". A session starts and attaches; the card moves to Working, then Done.
+4. Drag a second card onto the right edge of the first pane. Two panes show side by side.
+5. In a pane type `abc def`, press ⌘← (Home on Windows/Linux), type `X`. The input line reads `Xabc def`.
+6. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4777/api/board` → `401`.
+7. Start two sessions (`haiku`). In one card's details, "Message another session" → the other, "What is 6 times 7?". Within ~30 s the Messages panel shows the question and the reply, marked "Replied" (verified 2026-12-07).
+8. Turn on "Group by repo". Worktree cards sit under their original repository with a `⑂` chip.
+9. In a session's folder, edit a file and add a new one. Within ~15 s its card shows `+n −n · 2 files`; the Changes tab lists both (verified 2026-12-08).
+
+## Share it (make the zip)
+
+```bash
+npm run pack   # → dist/kanbash-<version>.zip
+```
+
+The zip holds the committed files only (`git archive HEAD`): no `node_modules`, no token, no board data. Commit first; `pack` warns about uncommitted changes. The receiver unzips it and follows [Install](../README.md#install).
+
+## Limits
+
+- An interactive session running in another terminal window cannot be mirrored. Its card shows status, transcript data and the copy option.
+- Hangul in the terminal shows small gaps when no Korean monospace font (e.g. D2Coding) is installed.
+- Status refreshes every 4 s by polling.
+- Windows: untested. node-pty and the claude CLI paths are handled, but whether Claude Code's background sessions (`--bg`, `attach`, `agents`) behave the same there is unknown.
+- Linux: tested in a container (install, start, terminals). Session-to-session messages rely on Claude Code's own sockets, which were observed on macOS only.

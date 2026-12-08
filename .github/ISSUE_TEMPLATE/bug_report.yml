@@ -1,0 +1,47 @@
+name: Bug report / 버그 제보
+description: Something on the board is wrong or missing. / 보드에서 뭔가 틀리거나 빠졌어요.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. English or Korean, either is fine. / 영어, 한국어 모두 괜찮습니다.
+        **Security problems**: please use the Security tab → Report a vulnerability instead. / 보안 문제는 Security 탭 → Report a vulnerability로 제보해 주세요.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 무슨 일이 있었나요?
+      description: What you did, what you expected, what you saw. Screenshots help (hide paths and tokens). / 한 일, 기대한 것, 실제로 본 것. 스크린샷이 있으면 좋아요 (경로와 토큰은 가려 주세요).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kanbash version or commit / Kanbash 버전 또는 커밋
+      placeholder: 0.2.0 or a1b2c3d
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: claude --version
+      placeholder: 2.1.42 (Claude Code)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options: [macOS, Linux, Windows, Other]
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: node --version
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server output or browser console / 서버 출력 또는 브라우저 콘솔
+      description: Remove the sign-in token (`?t=…`) before pasting. / 붙여 넣기 전에 로그인 토큰(`?t=…`)을 지워 주세요.
+      render: text

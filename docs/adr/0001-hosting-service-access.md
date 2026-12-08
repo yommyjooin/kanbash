@@ -1,11 +1,10 @@
 # ADR 0001 — Hosting service access: opt-in, read-only, tokens in the OS keychain
 
-- Status: Accepted (Gini, 2026-12-08: plan `docs/plans/changes-view.md` decisions D6–D8)
-- Plan: `docs/plans/changes-view.md` → P8
+- Status: Accepted (2026-12-08)
 
 ## Summary
 
-Claude Board reads open pull requests from GitHub, GitLab and Bitbucket Cloud. It is off by default per host. It only reads. Sign-in uses the service's own CLI, or a token the user puts into the OS keychain. The board never receives, stores or shows a token.
+Kanbash reads open pull requests from GitHub, GitLab and Bitbucket Cloud. It is off by default per host. It only reads. Sign-in uses the service's own CLI, or a token the user puts into the OS keychain. The board never receives, stores or shows a token.
 
 ## Terms
 
@@ -13,12 +12,12 @@ Claude Board reads open pull requests from GitHub, GitLab and Bitbucket Cloud. I
 | --- | --- |
 | Host | The host name in a repository's remote URL, e.g. `bitbucket.org`, `github.example.com` |
 | Service | The API that host speaks: `github`, `gitlab`, `bitbucket`, or `none` |
-| Keychain item | Service `claude-board`, account `<host>` (macOS Keychain, Linux Secret Service); target `claude-board:<host>` (Windows Credential Manager) |
+| Keychain item | Service `kanbash` (items under the old name `claude-board` are still read), account `<host>` (macOS Keychain, Linux Secret Service); target `kanbash:<host>` (Windows Credential Manager) |
 
 ## Context
 
-- Until P8 the board made no network calls. All its data came from local files and local git.
-- The same-file warning (P5) cannot tell whether the other branch is already in review. A pull request makes a conflict more costly.
+- Until this change the board made no network calls. All its data came from local files and local git.
+- The same-file warning cannot tell whether the other branch is already in review. A pull request makes a conflict more costly.
 - The service cannot be known from the URL alone: self-hosted GitLab, GitHub Enterprise and Bitbucket Data Center use any host name.
 - Bitbucket has no official CLI. GitHub and GitLab have `gh` and `glab`, which keep their own sign-in.
 - The user's rule: credentials never pass through chat or the board's files.
@@ -48,9 +47,9 @@ Claude Board reads open pull requests from GitHub, GitLab and Bitbucket Cloud. I
 
 | Date | Decision | Reason |
 | --- | --- | --- |
-| 2026-12-08 | Build P8, opt-in per host, off by default (D6) | Network calls need consent; the board was offline before |
-| 2026-12-08 | Tokens only in the OS keychain, never the data folder or chat (D7) | The data folder is plain JSON; chat is logged |
-| 2026-12-08 | Read-only pull request list (D8) | Writes to a hosting service are outside a local board's job |
+| 2026-12-08 | Read pull requests, opt-in per host, off by default | Network calls need consent; the board was offline before |
+| 2026-12-08 | Tokens only in the OS keychain, never the data folder or chat | The data folder is plain JSON; chat is logged |
+| 2026-12-08 | Read-only pull request list | Writes to a hosting service are outside a local board's job |
 | 2026-12-08 | The board reads keychain items but never writes them | The token then never crosses the board's HTTP API |
 
 ## How to check

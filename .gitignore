@@ -1,3 +1,5 @@
 node_modules/
 .DS_Store
 dist/
+# Private planning notes stay local
+docs/plans/
