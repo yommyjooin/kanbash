@@ -22,6 +22,10 @@ if (args[0] === '--version') {
 		if (!j.mcpServers[name]) (console.error(`No MCP server found with name: ${name}`), process.exit(1));
 		delete j.mcpServers[name];
 	} else {
+		// Like the real CLI: an existing name is refused. A file .fail-mcp-add makes adding the board's shim fail (review R9).
+		if (j.mcpServers[name]) (console.error(`MCP server ${name} already exists in user config`), process.exit(1));
+		if (fs.existsSync(require('path').join(process.env.CLAUDE_CONFIG_DIR, '.fail-mcp-add')) && args.some((x) => x.endsWith('mcp-stdio.js')))
+			(console.error('fake add failure'), process.exit(1));
 		const env = {};
 		args.forEach((x, i) => x === '-e' && (env[args[i + 1].split('=')[0]] = args[i + 1].split('=')[1]));
 		j.mcpServers[name] = { type: 'stdio', command: args[sep + 1], args: args.slice(sep + 2), env };

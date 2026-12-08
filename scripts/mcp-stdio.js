@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The board's MCP server for agents (plan multi-agent Phase 4): `node mcp-stdio.js <claude|codex> [--dir <data>]`,
 // started by the agent over stdio. It answers initialize and tools/list itself and forwards tool calls to the board's
-// /mcp with the agent token (never the board token, S1). The session is found here, from this process, never from
-// tool arguments (S3): Claude Code gives its MCP servers CLAUDE_CODE_SESSION_ID and CLAUDE_PID; for Codex the
-// parent is the Codex process, and the board looks up which thread it writes.
+// /mcp with the agent token (never the board token, S1). Identity never comes from tool arguments (S3). The board
+// finds this process from the connection and checks its parent chain (ADR 0003): for Claude, against the
+// CLAUDE_CODE_SESSION_ID and CLAUDE_PID that Claude Code gives its MCP servers; for Codex, the nearest Codex process
+// above this one and the thread-writer lock it holds.
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -26,7 +27,7 @@ const read = (n) => {
 const claim =
 	agent === 'claude'
 		? { agent, session: process.env.CLAUDE_CODE_SESSION_ID || '', pid: Number(process.env.CLAUDE_PID) || null }
-		: { agent: agent || 'unknown', pid: process.ppid };
+		: { agent: agent || 'unknown' }; // Codex: the board finds the session from the calling process itself
 
 const failure = (msg, error, code) => mcp.rpcResult(msg.id, mcp.toolResult({ error, code }, true));
 
@@ -43,7 +44,7 @@ function forward(msg) {
 				port,
 				method: 'POST',
 				path: '/mcp',
-				timeout: 15000,
+				timeout: 30000, // longer than the board's slowest path (a rebuild waits up to 20 s for `claude agents`)
 				headers: {
 					Host: `127.0.0.1:${port}`,
 					Authorization: `Bearer ${token}`,
@@ -62,8 +63,9 @@ function forward(msg) {
 					try {
 						j = JSON.parse(b);
 					} catch {}
-					// A refused identity or token comes back as a JSON-RPC error: the model reads it as a tool error.
-					if (j && j.result) return resolve(j);
+					// A refused token or identity (401, 403) becomes a tool error, so the model reads why. Any other
+					// JSON-RPC answer, an error included, goes through as the board sent it (review R13).
+					if (j && j.jsonrpc === '2.0' && res.statusCode !== 401 && res.statusCode !== 403) return resolve(j);
 					resolve(failure(msg, (j && j.error && j.error.message) || `Kanbash answered ${res.statusCode}`, (j && j.error && j.error.data) || 'refused'));
 				});
 			},

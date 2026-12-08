@@ -552,13 +552,19 @@ function removable(c) {
 }
 async function removeSession(c) {
 	let force;
+	let writerUnknown = false;
 	for (;;) {
 		try {
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/remove`, { method: 'POST', body: force ? { force } : {} });
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/remove`, { method: 'POST', body: { ...(force ? { force } : {}), ...(writerUnknown ? { writerUnknown } : {}) } });
 			toast(r.output || t('drawer.removed'));
 			return true;
 		} catch (err) {
 			const d = err.data || {};
+			if (d.code === 'writer-unknown' && !writerUnknown) {
+				if (!confirm(t('pane.writerUnknown'))) return false;
+				writerUnknown = true;
+				continue;
+			}
 			if (d.code !== 'rm-refused' || force) throw err;
 			// Claude names discard/worktree overrides; a Codex task offers deleting ignored files, or keeping the worktree.
 			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : d.offer.ignored ? 'ignored' : d.offer.keep ? 'keep' : null;
@@ -1585,6 +1591,7 @@ function connectPane(p, restoring, confirmed) {
 	}
 	let mode = p.kind;
 	let force = false;
+	let proposed = false;
 	if (p.kind === 'card') {
 		const c = cardByKey(p.key);
 		const o = terminalOptions(c);
@@ -1596,7 +1603,7 @@ function connectPane(p, restoring, confirmed) {
 		if (mode === 'resume' && c && c.agent === 'codex') {
 			if (p.writerChecked !== c.key) {
 				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then((r) => r.writer && !confirm(t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then((r) => r.writer && !confirm(r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
 					.then((stop) => {
 						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 						p.writerChecked = c.key;
@@ -1607,6 +1614,13 @@ function connectPane(p, restoring, confirmed) {
 			p.writerChecked = null;
 			force = true;
 		}
+		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
+		if (mode === 'start' && c && c.proposedBy) {
+			const sp = c.spec || {};
+			const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+			if (!confirm(t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }))) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+			proposed = true;
+		}
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -1616,6 +1630,7 @@ function connectPane(p, restoring, confirmed) {
 	if (p.key) q.set('key', p.key);
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
 	if (force) q.set('force', '1');
+	if (proposed) q.set('proposed', '1');
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
