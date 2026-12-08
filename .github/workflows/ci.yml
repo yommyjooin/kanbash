@@ -15,6 +15,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node: [20, 22]
+        # macOS runners often wait in GitHub's queue: one macOS job (the newest Node) is enough.
+        exclude:
+          - os: macos-latest
+            node: 20
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
