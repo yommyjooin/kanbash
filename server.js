@@ -1,4 +1,4 @@
-// Kanbash: a local kanban over every Claude Code session on this machine, with attachable terminals.
+// Kanbash: a local kanban over every coding-agent session on this machine, with attachable terminals.
 // Binds 127.0.0.1 only. Every request needs the per-start token (cookie); WebSockets also need a same-origin Origin,
 // because any web page can open a WebSocket to localhost and this server spawns shells.
 'use strict';
@@ -10,20 +10,43 @@ const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
+const { env } = require('./lib/env');
 const codex = require('./lib/providers/codex');
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
 const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
+const agentsInfo = require('./lib/agents');
+const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
-const { specPrompt, specUpdateMessage } = require('./lib/spec');
+const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
+const { cleanLabels } = require('./lib/labels');
+const { applyIdentity, identityOf } = require('./lib/identity');
+const worktrees = require('./lib/worktrees');
+const events = require('./lib/events');
+const hookconfig = require('./lib/hookconfig');
+const hosted = require('./lib/hosted');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
+const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand } = require('./lib/platform');
 
-const PORT = Number(require('./lib/env').env('PORT') || 4777);
+/** A small text file's content, trimmed; null when missing. */
+function readText(f) {
+	try {
+		return fs.readFileSync(f, 'utf8').trim();
+	} catch {
+		return null;
+	}
+}
+// Port (rule 8, one board per OS user): KANBASH_PORT is fixed; otherwise the last port this board used
+// (<data>/port, so bookmarks keep working), else 4777, moving to the next free one when another program holds it.
+const PORT_FIXED = !!env('PORT');
+const PORT_FILE = path.join(store.DIR, 'port');
+let PORT = Number(env('PORT')) || Number(readText(PORT_FILE)) || 4777;
+const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
+const EVENTS_TOKEN = events.loadEventsToken(store.DIR);
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 
@@ -39,6 +62,13 @@ function loadToken() {
 	fs.writeFileSync(file, t, { mode: 0o600 });
 	return t;
 }
+
+// Served without the sign-in cookie: browsers fetch the manifest and its icons without credentials (Phase 6a).
+// Nothing here is private. /favicon.ico stays behind the cookie: ourBoardOn() tells our board apart by its 204.
+const OPEN_FILES = {
+	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
+	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
+};
 
 const STATIC = {
 	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
@@ -56,22 +86,54 @@ let lastBoardAt = 0;
 async function board() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
-	// Other agents are read-only providers; one failing never hides the others.
+	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
 	try {
 		live.cards.push(...codex.listCards());
 	} catch (e) {
 		console.error('codex provider:', e.message);
 	}
+	for (const c of live.cards) applyIdentity(c); // Phase 2a: one repository per git common dir
 	const s = store.load();
 	const known = new Set();
 	for (const c of live.cards) {
 		c.spec = s.specs[c.key] || (c.jobId && s.specs[c.jobId]) || null;
 		c.archived = !!s.archived[c.key];
+		c.labels = s.labels[c.key] || (c.jobId && s.labels[c.jobId]) || [];
 		known.add(c.jobId);
 		known.add(c.sessionId);
 	}
+	// Phase 2b: a hosted Codex task becomes one card with the Codex session it started: the session id once known
+	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
+	const running = await hosted.list().catch(() => ({}));
+	const linked = new Set();
+	const claimed = new Set();
+	const unlinked = new Map(); // board card id -> hosted view, for a task whose session has not shown yet
+	for (const bc of s.cards) {
+		if (!bc.hosted) continue;
+		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
+		const codexCards = live.cards.filter((x) => x.agent === 'codex' && !claimed.has(x.key));
+		const c =
+			(bc.sessionId && codexCards.find((x) => x.sessionId === bc.sessionId)) ||
+			(!bc.sessionId &&
+				codexCards
+					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
+					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
+		if (!c) {
+			unlinked.set(bc.id, h);
+			continue;
+		}
+		if (!bc.sessionId) store.patchCard(bc.id, { sessionId: c.sessionId });
+		claimed.add(c.key);
+		linked.add(bc.id);
+		Object.assign(c, { hosted: h, boardCard: bc.id, name: bc.title, title: bc.title, kind: 'hosted', live: h.alive, worktree: c.worktree || (bc.worktree ? { name: path.basename(bc.worktree.path), path: bc.worktree.path, branch: bc.worktree.branch, originalCwd: bc.cwd } : null) });
+		if (!c.spec) c.spec = bc.spec;
+		if (!c.labels || !c.labels.length) c.labels = bc.labels || [];
+		if (h.alive && c.column === 'done') c.column = 'idle';
+		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
+	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
+		if (linked.has(bc.id)) continue;
 		if (bc.jobId && known.has(bc.jobId)) continue;
 		// Started but no longer listed (removed with `claude rm`): nothing left to show.
 		if (bc.jobId && Date.now() - Date.parse(bc.startedAt || bc.createdAt) > 90000) continue;
@@ -80,10 +142,13 @@ async function board() {
 			boardCard: bc.id,
 			jobId: bc.jobId || null,
 			name: bc.title,
-			cwd: bc.cwd,
+			cwd: bc.runCwd || bc.cwd,
+			labels: bc.labels || [],
 			kind: 'board',
-			column: bc.jobId ? 'working' : 'backlog',
-			state: bc.jobId ? 'starting' : 'backlog',
+			agent: (bc.options && bc.options.agent) || 'claude',
+			hosted: unlinked.get(bc.id) || null,
+			column: bc.jobId || (unlinked.has(bc.id) && unlinked.get(bc.id).alive) ? 'working' : unlinked.has(bc.id) ? 'done' : 'backlog',
+			state: bc.jobId || unlinked.has(bc.id) ? 'starting' : 'backlog',
 			intent: bc.spec.goal,
 			spec: bc.spec,
 			needs: [],
@@ -99,7 +164,7 @@ async function board() {
 	for (const c of live.cards) {
 		c.repos = changes.reposOf(c);
 		// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (rule 5).
-		// Summed over the session's own repository and those it edited; visited ones may hold others' work.
+		// Summed over the session's own repository and those it edited; visited ones may hold others' work (P2b).
 		if (c.column === 'done' || c.column === 'backlog') continue;
 		const parts = c.repos.filter((r) => r.home || r.edited).map((r) => ({ name: r.name, ...(changes.peek(r.top) || {}) }));
 		const known = parts.filter((x) => x.files !== undefined);
@@ -112,11 +177,11 @@ async function board() {
 				repos: known.filter((x) => x.files).map(({ name, add, del, files, base }) => ({ name, add, del, files, base })),
 			};
 	}
-	// Same-file warning: sessions in other worktrees of the same repository changing the same files.
+	// Same-file warning (P5): sessions in other worktrees of the same repository changing the same files.
 	const inPlay = live.cards.filter((c) => c.column !== 'done' && c.column !== 'backlog' && !c.archived);
 	const ov = overlap.overlaps(inPlay.flatMap((c) => c.repos.filter((r) => r.home || r.edited).map((r) => ({ key: c.key, name: c.title || c.name, top: r.top }))));
 	for (const c of live.cards) if (ov.has(c.key)) c.overlap = ov.get(c.key);
-	// Open pull requests (ADR 0001): only for hosts the user turned on; cached, never fetched on this path.
+	// Open pull requests (P8, ADR 0001): only for hosts the user turned on; cached, never fetched on this path.
 	for (const c of inPlay) {
 		const home = c.repos.find((r) => r.home);
 		const pr = home && hosting.prFor(home.top);
@@ -128,12 +193,49 @@ async function board() {
 		}
 		c.overlap.pr = c.overlap.others.some((o) => o.pr);
 	}
+	reviewItems(live.cards, s);
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
+	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN };
+	live.codexModels = codex.models();
+	live.hostedVia = hosted.info().via;
 	lastBoard = live;
 	lastBoardAt = Date.now();
 	return live;
+}
+
+const hash = (t) => crypto.createHash('sha1').update(t).digest('hex').slice(0, 10);
+/** The id of one In Review item; Mark as done stores it in the data folder. */
+const itemId = (c, n) => n.id || c.key + ':' + hash(n.kind + n.text);
+const sessionOf = (c) => c.sessionId || (c.key.startsWith('codex:') ? c.key.slice(6) : null);
+
+/**
+ * The In Review column for every agent (Phase R, Phase 3). Adds an approval item for a session waiting on a hook
+ * PermissionRequest and a result check for a finished turn (a `result:` line, or a Stop event after changing files),
+ * drops items marked done, and sets the column from what is left: questions on top, result checks below.
+ */
+function reviewItems(cards, s) {
+	// Results of turns that ended before Phase R first ran count as seen, so old Done cards do not flood the column.
+	let since = s.settings.reviewSince;
+	if (!since) store.setSettings({ reviewSince: (since = new Date().toISOString()) });
+	for (const c of cards) {
+		if (c.kind === 'board') continue;
+		const working = c.column === 'working';
+		const extra = [];
+		const w = events.waiting(c.agent || 'claude', sessionOf(c));
+		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
+		const fresh = !c.updatedAt || c.updatedAt >= since;
+		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
+		else if (!working && fresh && !c.result && c.changes && c.changes.files && events.stopped(c.agent || 'claude', sessionOf(c)))
+			extra.push({ kind: 'result', text: `${c.changes.files} files changed`, id: `${c.key}:stop:${hash(c.lastText || c.updatedAt || '')}` });
+		const all = [...extra.filter((n) => n.kind === 'approval'), ...(c.needs || []), ...extra.filter((n) => n.kind === 'result')];
+		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
+		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
+		else if (c.needs.length && !working) c.column = 'needs';
+		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
+		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
+	}
 }
 
 function inbox(cards, s) {
@@ -141,12 +243,14 @@ function inbox(cards, s) {
 	for (const c of cards) {
 		if (c.archived) continue;
 		for (const n of c.needs || []) {
-			const id = c.key + ':' + crypto.createHash('sha1').update(n.kind + n.text).digest('hex').slice(0, 10);
+			const id = itemId(c, n);
 			if (s.dismissed[id]) continue;
 			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: c.updatedAt });
 		}
 	}
-	return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+	// Questions and approvals first, result checks after; newest first within each.
+	const rank = (i) => (i.kind === 'result' ? 1 : 0);
+	return items.sort((a, b) => rank(a) - rank(b) || String(b.at).localeCompare(String(a.at)));
 }
 
 /**
@@ -158,8 +262,21 @@ async function cardRepos(c, want) {
 	if (repos.length && (!want || repos.some((r) => r.top === want))) return repos;
 	return changes.reposReady(c);
 }
+/** Main checkouts of the board's repositories (2a identity), for Settings → Worktrees. Pending identities wait. */
+async function boardRepoMains() {
+	const cards = lastBoard.cards.filter((c) => !c.archived);
+	const folders = new Set(cards.map((c) => c.cwd).filter(Boolean));
+	for (const r of (await Promise.all(cards.map((c) => cardRepos(c)))).flat()) folders.add(r.top);
+	const mains = new Map();
+	for (const f of folders) {
+		const id = identityOf(f);
+		if (id) mains.set(pathKey(id.main), id.main);
+	}
+	return [...mains.values()];
+}
 function findCard(key) {
-	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key);
+	// A hosted task keeps answering to its backlog key (card:<id>) after it joins its Codex session (Phase 2b).
+	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key) || lastBoard.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key);
 }
 
 // ---------- spec drafting with a small model ----------
@@ -236,9 +353,13 @@ const server = http.createServer(async (req, res) => {
 	const url = new URL(req.url, `http://${req.headers.host}`);
 	if (req.headers.host !== `${HOST}:${PORT}` && req.headers.host !== `localhost:${PORT}`) return send(res, 421, { error: 'bad host' });
 	if (url.searchParams.get('t') === TOKEN) {
-		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/`, Location: '/' });
+		// 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
+		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`, Location: '/' });
 		return res.end();
 	}
+	if (url.pathname === '/api/events') return eventsRoute(req, res);
+	const open = OPEN_FILES[url.pathname];
+	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
@@ -254,10 +375,38 @@ const server = http.createServer(async (req, res) => {
 	}
 });
 
+/**
+ * POST /api/events from scripts/notify.js (Phase 3). Only the events token opens it (S1, S2); the board cookie and
+ * browsers are refused. 401 without the token, 400 for a malformed event, 204 when recorded.
+ */
+async function eventsRoute(req, res) {
+	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
+	if (req.headers.origin) return send(res, 403, { error: 'not from a browser' });
+	const auth = String(req.headers.authorization || '');
+	const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
+	const want = Buffer.from(EVENTS_TOKEN);
+	if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(res, 401, { error: 'events token required' });
+	const e = events.clean(await readBody(req));
+	if (!e) return send(res, 400, { error: 'agent, event and session are required' });
+	const changed = events.record(e);
+	res.writeHead(204).end();
+	// The column may change (waiting for approval, stopped): rebuild now so open boards hear of it at once.
+	if (changed) board().catch(() => {});
+}
+
 async function api(req, res, url) {
 	const p = url.pathname;
 	const M = req.method;
 	if (M === 'GET' && p === '/api/board') return send(res, 200, await board());
+	if (M === 'GET' && p === '/api/stream') {
+		// Server-sent "changed" after each hook event, so a waiting approval shows within a second, not at the next poll.
+		res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+		res.write(': connected\n\n');
+		const off = events.subscribe(() => setTimeout(() => res.write('data: changed\n\n'), 150));
+		const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+		req.on('close', () => (off(), clearInterval(ping)));
+		return;
+	}
 	let m;
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
@@ -265,7 +414,7 @@ async function api(req, res, url) {
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
 	}
 	if ((M === 'GET' || M === 'PUT') && (m = p.match(/^\/api\/cards\/([^/]+)\/base$/))) {
-		// The base branch of one of the card's repositories. GET: current base and the branches to pick from.
+		// The base branch of one of the card's repositories (plan P7). GET: current base and the branches to pick from.
 		// PUT { repo, branch }: save the pick for the whole repository (all its worktrees); branch null = automatic.
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
@@ -304,7 +453,7 @@ async function api(req, res, url) {
 		if (m[2] === 'diff' && !file) return send(res, 400, { error: 'file is required' });
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		// A view names one of the card's repositories; never a free path.
+		// A view names one of the card's repositories; never a free path (P2b).
 		const repos = await cardRepos(c, url.searchParams.get('repo'));
 		let top = url.searchParams.get('repo') || changes.defaultRepo(repos);
 		if (url.searchParams.get('repo') && !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
@@ -330,7 +479,7 @@ async function api(req, res, url) {
 			const r = await changes.files(top, mode, turnOf(top));
 			r.repo = top;
 			r.repos = tabs;
-			// Mixed turn: another session working in the same repository was active after this turn's prompt.
+			// Mixed turn: another session working in the same repository was active after this turn's prompt (P2).
 			if (mode === 'turn')
 				r.others = lastBoard.cards
 					.filter((o) => o.key !== c.key && o.column !== 'done' && o.updatedAt > r.turnAt && (o.repos || []).some((x) => x.top === top && (x.home || x.edited)))
@@ -351,14 +500,23 @@ async function api(req, res, url) {
 		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
 		const cwd = findRepo ? startDir() : expandHome(b.cwd);
 		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
+		const labels = cleanLabels(b.labels);
+		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
+		const agent = b.agent || 'claude';
+		if (!['claude', 'codex'].includes(agent)) return send(res, 400, { error: 'agent must be claude or codex', code: 'bad-agent' });
+		if (agent === 'codex' && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found', code: 'no-cli' });
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
+			labels,
 			spec: cleanSpec(b),
 			options: {
 				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
 				model: /^[\w.-]{1,40}$/.test(b.model || '') ? b.model : null,
 				findRepo,
+				agent,
+				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".
+				worktree: !findRepo && !!b.worktree && b.worktree !== 'false',
 			},
 		});
 		return send(res, 201, card);
@@ -386,8 +544,62 @@ async function api(req, res, url) {
 		return send(res, 200, { roots: r.roots, repos: r.repos });
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	if (M === 'GET' && p === '/api/agents') {
+		// Settings → Agents (plan multi-agent Phase 1b): read-only inventory and instruction files. No network.
+		const cards = lastBoard.cards.filter((c) => !c.archived);
+		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))].slice(0, 60);
+		const repos = tops.map((top) => {
+			const x = instructions.forRepo(top);
+			return { top, name: path.basename(top), state: x.state, nearLimit: x.nearLimit };
+		});
+		return send(res, 200, { agents: await agentsInfo.inventory(cards, url.searchParams.get('fresh') === '1'), user: instructions.userLevel(), repos });
+	}
+	if (M === 'GET' && p === '/api/hooks') return send(res, 200, { agents: ['claude', 'codex'].map(hookconfig.plan) });
+	if (M === 'POST' && p === '/api/hooks') {
+		// D1: the user's click on Apply / Remove in Settings → Agents → Connect status. Nothing else writes these files.
+		const b = await readBody(req);
+		if (!b || !hookconfig.TARGETS[b.agent] || !['install', 'remove'].includes(b.action)) return send(res, 400, { error: 'agent (claude|codex) and action (install|remove) are required' });
+		try {
+			return send(res, 200, hookconfig.apply(b.agent, b.action));
+		} catch (e) {
+			return send(res, e.code === 'parse' ? 409 : 500, { error: e.message, code: e.code });
+		}
+	}
+	if (M === 'GET' && p === '/api/worktrees') {
+		// Settings → Worktrees (2a): every worktree of the board's repositories, with kind and W6 state.
+		const mains = await boardRepoMains();
+		const out = [];
+		for (const main of mains) {
+			try {
+				const list = await worktrees.list(main);
+				if (list.length > 1) out.push({ repo: main, base: list[0].base, worktrees: list.filter((w) => !w.main) });
+			} catch {} // gone, or not a repository any more: nothing to list
+		}
+		return send(res, 200, { repos: out, removable: out.reduce((n, r) => n + r.worktrees.filter((w) => w.safe && w.kind !== 'claude').length, 0) });
+	}
+	if (M === 'POST' && p === '/api/worktrees/remove') {
+		// { repo, path, confirm?, ignoredOk? }. Only repositories of the board; lib/worktrees.js checks the path and W6/W7.
+		const b = await readBody(req);
+		if (!b || typeof b.repo !== 'string' || typeof b.path !== 'string') return send(res, 400, { error: 'repo and path are required' });
+		const main = (await boardRepoMains()).find((m) => pathKey(m) === pathKey(b.repo));
+		if (!main) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
+		try {
+			return send(res, 200, await worktrees.remove(main, b.path, { confirm: !!b.confirm, ignoredOk: !!b.ignoredOk }));
+		} catch (e) {
+			return send(res, e.code ? 409 : 502, { error: e.message, code: e.code || 'git', state: e.state, ignored: e.ignored });
+		}
+	}
+	if (M === 'GET' && p === '/api/instructions') {
+		// One repository's instruction files per agent. Only repositories of the board's cards (never a free path).
+		const want = url.searchParams.get('repo');
+		const cards = lastBoard.cards.filter((c) => !c.archived);
+		const known = new Map((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => [pathKey(r.top), r.top]));
+		const top = want && known.get(pathKey(want)); // read the board's own spelling of the folder, never the query's
+		if (!top) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
+		return send(res, 200, instructions.forRepo(top));
+	}
 	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
-		// Settings → Hosting (ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
+		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
 		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
 		const cards = lastBoard.cards.filter((c) => !c.archived);
 		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))];
@@ -404,7 +616,7 @@ async function api(req, res, url) {
 		return send(res, 200, { hosts: await hosting.hosts(tops, true) });
 	}
 	if (M === 'POST' && p === '/api/snapshots/clear') {
-		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot.
+		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot (plan P6).
 		turns.clear();
 		return send(res, 200, settingsView());
 	}
@@ -442,10 +654,60 @@ async function api(req, res, url) {
 		store.setSpec(decodeURIComponent(m[1]), cleanSpec(b));
 		return send(res, 200, { ok: true });
 	}
+	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/labels$/))) {
+		// Phase L: { labels: [..] } replaces the card's labels. Kept under the card key, so they outlive the session.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = await readBody(req);
+		const labels = b && cleanLabels(b.labels);
+		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
+		store.setLabels(c.key, labels, c.jobId);
+		c.labels = labels; // the next poll rebuilds the board; answer from now on with the new list
+		return send(res, 200, { labels });
+	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/draft-spec$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c || c.kind === 'board') return send(res, 404, { error: 'unknown session' });
 		return send(res, 200, cleanSpec(await draftSpec(c)));
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/done$/))) {
+		// Phase R: Mark as done in the pane or drawer: every current item of the card is seen; the card leaves In Review
+		// until a new item comes (a new question, approval or result).
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		for (const n of c.needs || []) store.dismiss(itemId(c, n));
+		return send(res, 200, { ok: true, done: (c.needs || []).length });
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/ask$/))) {
+		// Phase 2b: "Ask the other agent". A backlog card for the other agent, read-only, with the diff in its prompt.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = (await readBody(req)) || {};
+		const question = String(b.question || '').trim().slice(0, 4000);
+		if (!question) return send(res, 400, { error: 'question is required', code: 'no-question' });
+		const from = c.agent || 'claude';
+		const to = from === 'codex' ? 'claude' : 'codex';
+		if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) return send(res, 400, { error: `${to} CLI not found`, code: 'no-cli' });
+		const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
+		if (!cwd) return send(res, 400, { error: 'the session folder no longer exists', code: 'no-folder' });
+		const diff = await askDiff(cwd);
+		const title = String(c.title || c.name || 'session').slice(0, 70);
+		const card = store.addCard({
+			title: `Review: ${title}`.slice(0, 80),
+			cwd,
+			labels: cleanLabels([...(c.labels || []), 'review']) || ['review'],
+			spec: cleanSpec({ goal: question }),
+			options: { agent: to, readOnly: true, permissionMode: to === 'claude' ? 'plan' : null, model: null, findRepo: false, worktree: false, askedFrom: c.key },
+		});
+		const file = promptFile(card.id, askPrompt({ agent: from, title, goal: c.spec && c.spec.goal, cwd }, question, diff));
+		store.patchCard(card.id, { promptFile: file });
+		return send(res, 201, { ...card, promptFile: file });
+	}
+	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/writer$/))) {
+		// Phase 2b ownership: the process that writes this Codex thread now, if any; asked before Resume.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		return send(res, 200, { writer: c.agent === 'codex' && c.sessionId ? await codex.writer(c.sessionId) : null });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
 		store.setArchived(decodeURIComponent(m[1]), m[2] === 'archive');
@@ -463,7 +725,7 @@ async function api(req, res, url) {
 		);
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/editor$/))) {
-		// Opens the session's folder, or one of its repositories, in the editor from the settings.
+		// Opens the session's folder, or one of its repositories, in the editor from the settings (plan P4).
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
@@ -628,17 +890,183 @@ server.on('upgrade', (req, socket, head) => {
 	wss.handleUpgrade(req, socket, head, (ws) => openTerminal(ws, url.searchParams));
 });
 
+/**
+ * Phase 2b: the task's own worktree (Phase 2a, W1–W5) when the task asked for one; on failure the task runs in its
+ * folder and the pane says why. Returns { path, branch, base } or null.
+ */
+async function taskWorktree(bc, say) {
+	if (!bc.options.worktree) return null;
+	try {
+		const w = await worktrees.add(bc.cwd, bc.title);
+		say(`\x1b[2mworktree ${tildify(w.path)} on ${w.branch} (from ${w.base})${w.fallback ? ' — in the data folder: ../ paths differ' : ''}\x1b[0m\n`);
+		return { path: w.path, branch: w.branch, base: w.base };
+	} catch (e) {
+		say(`\x1b[2mno worktree (${e.message}); working in ${tildify(bc.cwd)}\x1b[0m\n`);
+		return null;
+	}
+}
+
+/** Writes a first prompt to <data>/prompts/<id>.md (owner-only) and returns its path. */
+function promptFile(id, text) {
+	const dir = path.join(store.DIR, 'prompts');
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = path.join(dir, `${id}.md`);
+	fs.writeFileSync(file, text, { mode: 0o600 });
+	return file;
+}
+/** A first prompt as an argument; through a file when it is long or on Windows (cmd.exe quoting). Never pasted. */
+function promptArg(text, id) {
+	if (!IS_WIN && text.length < 100000) return text;
+	return `Read the task in ${promptFile(id, text)} and do it.`;
+}
+/** The first prompt of a board card: its saved prompt (a review), else the spec. */
+function firstPrompt(bc) {
+	if (bc.promptFile) {
+		try {
+			return fs.readFileSync(bc.promptFile, 'utf8');
+		} catch {}
+	}
+	return specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null);
+}
+const ASK_DIFF_MAX = 60000;
+/** The branch diff of a folder (merge base to the working tree) for a review prompt; null outside a repository. */
+async function askDiff(cwd) {
+	try {
+		const base = await changes.baseOf(cwd, 'branch');
+		const [text, untracked] = await Promise.all([
+			changes.git(cwd, ['diff', '--no-color', '--no-ext-diff', '-M', base.from]),
+			changes.git(cwd, ['ls-files', '--others', '--exclude-standard']),
+		]);
+		const t = text.trimEnd();
+		return { base: base.label, from: base.from, text: t.slice(0, ASK_DIFF_MAX), cut: t.length > ASK_DIFF_MAX ? ASK_DIFF_MAX : 0, untracked: untracked.split('\n').filter(Boolean).slice(0, 50) };
+	} catch {
+		return null;
+	}
+}
+
+/** Wires a pty to a pane socket: output out, input and resize in; closing the pane ends only this pty. */
+function pipePty(ws, term) {
+	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
+	term.onExit(({ exitCode }) => {
+		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code: exitCode }));
+		ws.close();
+	});
+	ws.on('message', (raw) => {
+		let msg;
+		try {
+			msg = JSON.parse(raw);
+		} catch {
+			return;
+		}
+		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
+		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+	});
+	ws.on('close', () => {
+		try {
+			term.kill();
+		} catch {}
+	});
+}
+
+/**
+ * Phase 2b: start (a board-made Codex task, in its own worktree when asked), resume (an ended hosted session, with
+ * `codex resume <id>` in a new hosted terminal), or attach. Closing the pane detaches; the session keeps running.
+ */
+async function openHosted(ws, card, mode, cols, rows, say) {
+	const bc = store.load().cards.find((x) => x.id === (card.boardCard || (card.hosted && card.hosted.boardCard)));
+	if (!bc) {
+		say('This hosted task is no longer on the board.\n');
+		return ws.close();
+	}
+	let name = bc.hosted && bc.hosted.name;
+	let args = null;
+	let cwd = bc.runCwd || bc.cwd;
+	const patch = {};
+	if (mode === 'start' && !bc.hosted) {
+		const w = await taskWorktree(bc, say);
+		if (w) {
+			cwd = w.path;
+			patch.worktree = w;
+		}
+		args = [];
+		if (bc.options.model) args.push('--model', bc.options.model);
+		if (bc.options.readOnly) args.push('--sandbox', 'read-only');
+		args.push(promptArg(firstPrompt(bc), bc.id));
+	} else if (mode === 'resume' && !(name && (await hosted.alive(name)))) {
+		// Still running: attach to it instead of starting a second copy.
+		if (!card.sessionId) {
+			say('Codex wrote no session for this task, so there is nothing to resume.\n');
+			return ws.close();
+		}
+		args = ['resume', card.sessionId];
+	}
+	if (args) {
+		if (!codex.CODEX_BIN) {
+			say('Codex CLI not found. Install it or set KANBASH_CODEX, then restart the board.\n');
+			return ws.close();
+		}
+		const id = mode === 'resume' ? `${bc.id}-r${Date.now().toString(36).slice(-5)}` : bc.id;
+		say(`\x1b[2m$ codex ${mode === 'resume' ? `resume ${card.sessionId}` : '… (spec as first prompt)'} in ${tildify(cwd)}\x1b[0m\n`);
+		try {
+			const r = await hosted.start({ id, cwd, cmd: cliCommand(codex.CODEX_BIN, args), cols, rows });
+			name = r.name;
+			store.patchCard(bc.id, { hosted: { name: r.name, via: r.via, at: new Date().toISOString() }, runCwd: cwd, startedAt: bc.startedAt || new Date().toISOString(), ...patch });
+			if (r.via === 'board') say('\x1b[33mNo tmux: this session ends when the board stops.\x1b[0m\n');
+		} catch (e) {
+			say(`Could not start: ${e.message}\n`);
+			return ws.close();
+		}
+		board().catch(() => {});
+	}
+	const sink = {
+		data: (d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })),
+		exit: (code) => {
+			if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code }));
+			ws.close();
+		},
+	};
+	const a = name && (await hosted.alive(name)) ? hosted.attach(name, sink) : null;
+	if (!a) {
+		say('This hosted session has ended. Use Resume to continue it.\n');
+		return ws.close();
+	}
+	if (!a.held) return pipePty(ws, pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols, rows, cwd: HOME, env: ENV }));
+	ws.on('message', (raw) => {
+		let msg;
+		try {
+			msg = JSON.parse(raw);
+		} catch {
+			return;
+		}
+		if (msg.type === 'in' && typeof msg.data === 'string') a.write(msg.data);
+		else if (msg.type === 'resize') a.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+	});
+	ws.on('close', a.detach);
+}
+
 async function openTerminal(ws, q) {
 	const say = (t) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: t.replace(/\n/g, '\r\n') }));
 	const cols = Math.min(Number(q.get('cols')) || 120, 400);
 	const rows = Math.min(Number(q.get('rows')) || 32, 200);
 	const mode = q.get('mode');
-	const card = q.get('key') ? findCard(q.get('key')) : null;
+	const key = q.get('key');
+	// A card made since the last poll is not in the cached board yet: build it once more.
+	const card = key ? findCard(key) || (await board().then(() => findCard(key), () => null)) : null;
 	let file = null;
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
-	if (card && card.agent === 'codex') {
+	// Phase 2b ownership: never a second writer on a Codex thread without the user's confirm (force=1).
+	if (card && card.agent === 'codex' && mode === 'resume' && card.sessionId && q.get('force') !== '1') {
+		const w = await codex.writer(card.sessionId);
+		if (w && !(card.hosted && card.hosted.alive)) {
+			say(`Another Codex process${w.pid ? ` (${w.command || 'codex'}, pid ${w.pid})` : ''} writes this session now. Close it there first, or confirm in the board to continue anyway.\n`);
+			return ws.close();
+		}
+	}
+	// Phase 2b: hosted sessions (start a Codex task, attach, resume an ended one) go through lib/hosted.js.
+	if (card && (mode === 'hosted' || (card.hosted && mode === 'resume') || (mode === 'start' && card.kind === 'board' && card.agent === 'codex'))) return openHosted(ws, card, mode, cols, rows, say);
+	if (card && card.agent === 'codex' && card.kind !== 'board') {
 		const cmd = mode === 'resume' && codex.resumeCommand(card);
 		if (!cmd) {
 			say('Codex CLI not found, so this session cannot be continued here. Install it (npm i -g @openai/codex) or set KANBASH_CODEX, then restart the board.\n');
@@ -668,11 +1096,14 @@ async function openTerminal(ws, q) {
 		const a = ['--bg', '-n', bc.title];
 		if (bc.options.permissionMode) a.push('--permission-mode', bc.options.permissionMode);
 		if (bc.options.model) a.push('--model', bc.options.model);
-		a.push(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null));
-		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${bc.cwd}\x1b[0m\n`);
-		const r = await bgLaunch(a, bc.cwd);
+		a.push(promptArg(firstPrompt(bc), bc.id));
+		const w = await taskWorktree(bc, say);
+		const runCwd = w ? w.path : bc.cwd;
+		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);
+		const r = await bgLaunch(a, runCwd);
 		say(r.text + '\n');
 		if (!r.id) return ws.close();
+		if (w) store.patchCard(bc.id, { worktree: w, runCwd });
 		store.markStarted(bc.id, r.id);
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
 		args = ['attach', r.id];
@@ -715,23 +1146,48 @@ async function openTerminal(ws, q) {
 	});
 }
 
-const boardUrl = `http://${HOST}:${PORT}/?t=${TOKEN}`;
+const boardUrl = () => `http://${HOST}:${PORT}/?t=${TOKEN}`;
 // The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
-const shownUrl = process.stdout.isTTY ? boardUrl : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`;
-// Port taken = usually the board service is already running: open it instead of crashing.
-server.on('error', (err) => {
+const shownUrl = () => (process.stdout.isTTY ? boardUrl() : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
+
+/** Whether this user's board already answers on port: it accepts our token (the cookie check comes first). */
+function ourBoardOn(port) {
+	return new Promise((resolve) => {
+		const req = http.get({ host: HOST, port, path: '/favicon.ico', headers: { Cookie: `cb_token=${TOKEN}`, Host: `${HOST}:${port}` }, timeout: 3000 }, (res) => {
+			res.resume();
+			resolve(res.statusCode === 204);
+		});
+		req.on('error', () => resolve(false));
+		req.on('timeout', () => req.destroy());
+	});
+}
+
+let tries = 0;
+server.on('error', async (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
-	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
-	console.log(`Kanbash → ${shownUrl}`);
-	if (process.argv.includes('--open')) openUrl(boardUrl);
-	process.exitCode = 1;
+	if (await ourBoardOn(PORT)) {
+		console.log(`Kanbash is already running on port ${PORT} (npm run service:status).`);
+		console.log(`Kanbash → ${shownUrl()}`);
+		if (process.argv.includes('--open')) openUrl(boardUrl());
+		process.exit(0);
+	}
+	if (PORT_FIXED || ++tries >= PORT_TRIES) {
+		console.error(`Port ${PORT} is used by another program${PORT_FIXED ? ' (KANBASH_PORT is set, so the board does not move)' : ` and so are the next ${PORT_TRIES - 1}`}. Set KANBASH_PORT to a free port.`);
+		process.exit(1);
+	}
+	console.log(`Port ${PORT} is used by another program; trying ${PORT + 1}.`);
+	PORT += 1;
+	server.listen(PORT, HOST);
 });
 // Turns are watched even with no board page open; the card list then refreshes here every 10 s.
 turns.start(() => lastBoard.cards);
 setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 
-server.listen(PORT, HOST, () => {
-	console.log(`Kanbash → ${shownUrl}`);
+server.on('listening', () => {
+	// `npm run url` and the service read the port from here.
+	if (!PORT_FIXED) fs.writeFileSync(PORT_FILE, `${PORT}\n`, { mode: 0o600 });
+	console.log(`Kanbash → ${shownUrl()}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set KANBASH_CLAUDE to its path, or add it to PATH.');
-	if (process.argv.includes('--open')) openUrl(boardUrl);
+	if (process.argv.includes('--open')) openUrl(boardUrl());
 });
+server.listen(PORT, HOST);

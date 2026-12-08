@@ -1,0 +1,67 @@
+'use strict';
+// Phase 2b hosted sessions: tmux on the board's own socket, and the board-held terminal when tmux is missing.
+// A temporary data folder gives these tests their own socket, apart from any running board.
+const path = require('path');
+const { tmp } = require('./helpers');
+process.env.KANBASH_DIR = path.join(tmp(), 'data');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('child_process');
+const hosted = require('../lib/hosted');
+
+const fs = require('fs');
+// The tmux server leaves its socket file behind: remove this file's own one.
+test.after(() => {
+	if (!hasTmux) return;
+	try {
+		execFileSync('tmux', ['-L', hosted.SOCKET, 'kill-server'], { stdio: 'ignore' });
+	} catch {}
+	fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, hosted.SOCKET), { force: true });
+});
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const hasTmux = hosted.info().via === 'tmux';
+
+test('tmux: start on the board socket, list, attach command, survives without a client, kill', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async (t) => {
+	const dir = tmp();
+	const s = await hosted.start({ id: 'T1', cwd: dir, cmd: ['/bin/sh', ['-c', 'echo hosted-$(pwd); sleep 30']] });
+	t.after(() => hosted.kill(s.name));
+	assert.deepEqual(s, { name: 'kb-t1', via: 'tmux' });
+	await assert.rejects(hosted.start({ id: 'T1', cwd: dir, cmd: ['/bin/sh', ['-c', 'sleep 1']] }), { code: 'exists' });
+	assert.equal(await hosted.alive(s.name), true);
+	assert.equal((await hosted.list())[s.name], 'tmux');
+	const a = hosted.attach(s.name, {});
+	assert.equal(a.held, false);
+	assert.ok(a.cmd[1].includes(hosted.SOCKET) && a.cmd[1].includes('/dev/null'), 'own socket, no user config');
+	await wait(300);
+	const screen = execFileSync(a.cmd[0], ['-L', hosted.SOCKET, 'capture-pane', '-p', '-t', '=' + s.name + ':'], { encoding: 'utf8' });
+	assert.match(screen, new RegExp('hosted-' + dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+	await hosted.kill(s.name);
+	assert.equal(await hosted.alive(s.name), false);
+});
+
+test('tmux: the session ends with its process', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async () => {
+	const s = await hosted.start({ id: 'T2', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'exit 0']] });
+	for (let i = 0; i < 20 && (await hosted.alive(s.name)); i++) await wait(100);
+	assert.equal(await hosted.alive(s.name), false);
+});
+
+test('no tmux: the board holds the terminal, replays output to a late pane, passes input, reports the exit', async () => {
+	hosted._setTmux(false);
+	try {
+		const s = await hosted.start({ id: 'B1', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'echo early; read x; echo got-$x; exit 3']] });
+		assert.equal(s.via, 'board');
+		await wait(300);
+		let out = '';
+		let code = null;
+		const a = hosted.attach(s.name, { data: (d) => (out += d), exit: (c) => (code = c) });
+		assert.match(out, /early/, 'output from before the pane attached');
+		a.write('yes\r');
+		for (let i = 0; i < 30 && code === null; i++) await wait(100);
+		assert.match(out, /got-yes/);
+		assert.equal(code, 3);
+		assert.equal(await hosted.alive(s.name), false);
+		await hosted.kill(s.name);
+	} finally {
+		hosted._setTmux(true);
+	}
+});

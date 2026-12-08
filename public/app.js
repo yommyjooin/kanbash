@@ -117,20 +117,57 @@ async function refresh() {
 }
 
 function cardByKey(key) {
-	return key ? board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) : null;
+	if (!key) return null;
+	// A hosted task keeps answering to its backlog key (card:<id>) after it joins its Codex session (Phase 2b).
+	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
+
+// Label filter (Phase L): one label at a time; '' shows every card. Kept across reloads.
+let labelFilter = store.get('cb_label', '');
+const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
 
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
 	const showArchived = $('#showArchived').checked;
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
+		if (labelFilter && !hasLabel(c, labelFilter)) return false;
 		if (!q) return true;
-		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent)].some((v) => String(v || '').toLowerCase().includes(q));
+		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
 }
 
+/** The filter's options: every label on the board, case ignored, A–Z. Always shown, so the feature can be found. */
+function renderLabelFilter() {
+	const by = new Map();
+	for (const c of board.cards) for (const l of c.labels || []) if (!by.has(l.toLowerCase())) by.set(l.toLowerCase(), l);
+	if (labelFilter && !by.has(labelFilter.toLowerCase())) by.set(labelFilter.toLowerCase(), labelFilter);
+	const all = [...by.values()].sort((a, b) => a.localeCompare(b));
+	const sel = $('#labelFilter');
+	const html =
+		`<option value="">${esc(t('label.all'))}</option>` +
+		(all.length ? all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('') : `<option disabled>${esc(t('label.none'))}</option>`);
+	if (sel.dataset.html !== html) {
+		sel.innerHTML = html;
+		sel.dataset.html = html;
+	}
+	sel.value = labelFilter;
+}
+function setLabelFilter(l) {
+	labelFilter = l || '';
+	store.set('cb_label', labelFilter);
+	renderBoard();
+}
+$('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+function labelsHtml(c) {
+	if (!c.labels || !c.labels.length) return '';
+	return `<div class="card-labels">${c.labels
+		.map((l) => `<span class="chip label ${labelFilter && l.toLowerCase() === labelFilter.toLowerCase() ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.join('')}</div>`;
+}
+
 function renderBoard() {
+	renderLabelFilter();
 	const cards = visibleCards();
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
@@ -138,7 +175,8 @@ function renderBoard() {
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
-			.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
+			.sort((a, b) => (col.id === 'needs' ? (a.reviewRank || 0) - (b.reviewRank || 0) : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
 		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
 		return `<div class="column ${col.id}">
 			<div class="column-head">${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
@@ -364,8 +402,10 @@ document.addEventListener('mousedown', (e) => {
 	if (!pop.hidden && !e.target.closest('#overlapPop') && !e.target.closest('[data-overlap]')) pop.hidden = true;
 });
 
+/** Codex origin as a word ("Desktop", "CLI", …); the raw originator when the pair is not known. */
+const originLabel = (origin, raw) => (origin && origin !== 'other' ? t('origin.' + origin) : raw || 'Codex');
 function cardHtml(c, inPane) {
-	const kind = c.agent === 'codex' ? c.origin || 'codex' : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
 	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
@@ -381,6 +421,7 @@ function cardHtml(c, inPane) {
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
+		${labelsHtml(c)}
 		${subsHtml(c)}
 		${cardLinksHtml(c)}
 		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
@@ -401,6 +442,8 @@ $('#board').addEventListener('click', (e) => {
 	const ov = e.target.closest('[data-overlap]');
 	if (ov) return openOverlap(ov.dataset.overlap, ov);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
+	const lb = e.target.closest('[data-label]');
+	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -446,12 +489,17 @@ function renderDrawerHead(c) {
 		.filter(Boolean)
 		.join(' · ');
 	const acts = [`<button class="btn primary" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`];
+	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	if (c.kind !== 'board' && c.agent !== 'codex')
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
 	if (c.jobId && c.kind === 'background')
 		acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
+	const other = c.agent === 'codex' ? 'claude' : 'codex';
+	if (c.kind !== 'board' && board.clis && board.clis[other])
+		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
@@ -467,6 +515,15 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'terminal') return openCardPane(c.key);
 		if (act === 'converse') return openConverse(c.key);
 		if (act === 'editor') return openEditor(c);
+		if (act === 'done') return markDone(c.key);
+		if (act === 'ask') {
+			const other = c.agent === 'codex' ? 'claude' : 'codex';
+			const question = prompt(t('ask.prompt', { agent: AGENT_LABEL[other] }), t('ask.default'));
+			if (!question || !question.trim()) return;
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question } });
+			await refresh();
+			return openAndStart('card:' + r.id);
+		}
 		if (act === 'stop') {
 			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
@@ -634,10 +691,15 @@ function renderOverview(c) {
 	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
 	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : 'claude --resume'} ${c.sessionId}`)}</li>`);
 	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
+	// The poll re-renders this tab: unsaved label text and the cursor survive it.
+	const prev = $('#ovLabels');
+	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
+	const savedLabels = (c.labels || []).join(', ');
 	$('#tab-overview').innerHTML = `
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
+		<div class="sec"><h3>${esc(t('label.title'))}</h3><form class="label-edit" id="ovLabels" data-key="${esc(c.key)}" data-saved="${esc(savedLabels)}"><input class="input" name="labels" autocomplete="off" value="${esc(savedLabels)}" placeholder="${esc(t('label.ph'))}" /><button class="btn" type="submit">${esc(t('label.save'))}</button></form><div class="muted small">${esc(t('label.note'))}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.doing'))}</h3><div>${esc(s.doing || c.detail || c.lastPrompt || '—')}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
@@ -655,13 +717,54 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.lastReply'))}</h3><pre>${esc(c.lastText || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.info'))}</h3><div class="kv">
 			<div>${esc(t('drawer.kind'))}</div><div>${
-				c.agent === 'codex' ? esc(`Codex · ${c.origin || ''}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
+				c.agent === 'codex' ? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
+			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
 			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
+			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
+	fillOverviewInstructions(c);
+	if (keep) {
+		const inp = $('#ovLabels').labels;
+		inp.value = keep.value;
+		if (keep.focus) {
+			inp.focus();
+			inp.setSelectionRange(keep.at, keep.at);
+		}
+	}
+	$('#ovLabels').addEventListener('submit', async (e) => {
+		e.preventDefault();
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/labels`, { method: 'PUT', body: { labels: e.target.labels.value } });
+			c.labels = r.labels;
+			e.target.dataset.saved = r.labels.join(', ');
+			e.target.labels.value = e.target.dataset.saved;
+			toast(t('label.saved'));
+			renderBoard();
+		} catch (err) {
+			toast(err.message);
+		}
+	});
+}
+/** The card's own repository: what each agent reads there (Phase 1b). Filled after the overview renders. */
+async function fillOverviewInstructions(c) {
+	const home = (c.repos || []).find((r) => r.home);
+	const el = $('#ovInstr');
+	if (!el) return;
+	if (!home) return (el.textContent = '—');
+	try {
+		const x = await api('/api/instructions?repo=' + encodeURIComponent(home.top));
+		const cur = $('#ovInstr');
+		if (cur && detailKey === c.key) {
+			cur.className = '';
+			cur.innerHTML = `<span class="chip ${INSTR_CHIP[x.state] || ''}">${esc(t('instr.state.' + x.state))}</span>${x.nearLimit ? ` <span class="chip failed">${esc(t('instr.nearLimit'))}</span>` : ''}`;
+		}
+	} catch {
+		el.textContent = '—';
+	}
 }
 
 // ---------- spec ----------
@@ -878,6 +981,12 @@ let remoteKeys = []; // board window: cards open in the terminal window
 
 function terminalOptions(c) {
 	if (!c) return { mode: null, note: t('pane.noCard') };
+	// Phase 2b: a hosted task attaches by itself while it runs; an ended one continues in a new hosted terminal.
+	if (c.hosted && c.hosted.alive) return { mode: 'hosted', label: t('pane.reconnect'), auto: true, note: c.hosted.via === 'board' ? t('pane.hostedHeld') : null };
+	if (c.hosted)
+		return c.sessionId && c.resumable !== false
+			? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.hostedEnded') }
+			: { mode: null, note: t('pane.hostedGone') };
 	if (c.kind === 'board')
 		return c.jobId
 			? { mode: null, note: t('pane.starting') }
@@ -913,6 +1022,7 @@ function createPane(spec) {
 	el.dataset.pane = id;
 	el.innerHTML = `<div class="pane-head">
 			<span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
+			<button class="pane-btn pane-done" data-pa="done" data-i18n-title="review.doneTip" hidden></button>
 			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
 			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
 			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
@@ -938,6 +1048,7 @@ function createPane(spec) {
 		else if (a === 'pin') togglePin(p);
 		else if (a === 'each') changesForEach(p);
 		else if (a === 'converse') openConverse(p.key);
+		else if (a === 'done') markDone(p.key);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
@@ -1129,6 +1240,11 @@ function updatePaneHeads() {
 		$('.pane-title', p.el).textContent = paneTitle(p);
 		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
 		p.el.dataset.kind = p.kind;
+		// Phase R: Mark as done in the pane's top bar while its card is In Review.
+		const c = p.kind === 'card' ? cardByKey(p.key) : null;
+		const done = $('[data-pa="done"]', p.el);
+		done.hidden = !(c && c.column === 'needs' && c.needs.length);
+		done.textContent = '✓ ' + t('review.done');
 		const pin = $('[data-pa="pin"]', p.el);
 		pin.setAttribute('aria-pressed', String(!!p.pin));
 		pin.title = t(p.pin ? 'pane.unpinTip' : 'pane.pinTip');
@@ -1137,13 +1253,24 @@ function updatePaneHeads() {
 // A started backlog card reappears under its session id: follow it by job id.
 function rekeyPanes() {
 	for (const p of panes.values()) {
-		if (p.kind !== 'card' || !p.jobId) continue;
-		const c = cardByKey(p.jobId);
+		if (p.kind !== 'card' || !(p.jobId || String(p.key).startsWith('card:'))) continue;
+		const c = cardByKey(p.jobId || p.key);
 		if (c && c.key !== p.key) {
 			p.key = c.key;
 			saveLayout();
 		}
 	}
+}
+
+/** Phase R: every current item of the card is seen; it leaves In Review until a new one comes. */
+async function markDone(key) {
+	try {
+		await api(`/api/cards/${encodeURIComponent(key)}/done`, { method: 'POST' });
+		toast(t('review.doneToast'));
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
 }
 
 // ---------- opening cards ----------
@@ -1412,6 +1539,8 @@ function fitPane(p) {
 function fitAll() {
 	for (const p of panes.values()) fitPane(p);
 }
+// Cell size is measured with the font in use: re-fit once the fonts are ready (the first fit can use a fallback).
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fitAll());
 
 // text and buttonLabel are functions, so a language switch can redraw the overlay (p.redrawOverlay).
 function overlay(p, text, buttonLabel) {
@@ -1445,12 +1574,29 @@ function connectPane(p, restoring, confirmed) {
 		return loadChangesPane(p, true);
 	}
 	let mode = p.kind;
+	let force = false;
 	if (p.kind === 'card') {
-		const o = terminalOptions(cardByKey(p.key));
+		const c = cardByKey(p.key);
+		const o = terminalOptions(c);
 		const opts = () => terminalOptions(cardByKey(p.key));
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 		mode = o.mode;
+		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
+		if (mode === 'resume' && c && c.agent === 'codex') {
+			if (p.writerChecked !== c.key) {
+				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
+					.then((r) => r.writer && !confirm(t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then((stop) => {
+						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+						p.writerChecked = c.key;
+						connectPane(p, restoring, true);
+					}, () => ((p.writerChecked = c.key), connectPane(p, restoring, true)));
+				return;
+			}
+			p.writerChecked = null;
+			force = true;
+		}
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -1459,9 +1605,14 @@ function connectPane(p, restoring, confirmed) {
 	const q = new URLSearchParams({ mode, cols: p.term.cols, rows: p.term.rows });
 	if (p.key) q.set('key', p.key);
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
+	if (force) q.set('force', '1');
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
+		// The pane may have changed size between the query and now (an app window settling, a late font): a resize
+		// before the socket opened was dropped, and a pty taller than the screen hides the agent's input line.
+		fitPane(p);
+		sock.send(JSON.stringify({ type: 'resize', cols: p.term.cols, rows: p.term.rows }));
 		if (!restoring) p.term.focus();
 	};
 	sock.onmessage = (ev) => {
@@ -2133,7 +2284,8 @@ function renderInbox() {
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {
 		for (const i of items)
 			if (!seenInbox.has(i.id)) {
-				const n = new Notification(t('inbox.notif', { name: i.name }), { body: i.text.slice(0, 180), tag: i.id });
+				// Title and kind only, never the session's text: screens and notification centres get shared (plan 6a).
+				const n = new Notification(t('inbox.notif', { name: i.name }), { body: needsLabel(i.kind), tag: i.id, icon: '/icons/icon-192.png' });
 				n.onclick = () => {
 					window.focus();
 					openCardPane(i.key);
@@ -2141,6 +2293,8 @@ function renderInbox() {
 			}
 	}
 	seenInbox = ids;
+	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
+	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
 	$('#inboxList').innerHTML =
 		items
 			.map(
@@ -2265,6 +2419,208 @@ $('#setHosts').addEventListener('change', (e) => {
 	if (on) putHost({ host: on.dataset.hon, on: on.checked });
 });
 $('#setHostsCheck').addEventListener('click', () => loadHosts(true));
+
+// ---------- Settings → Agents (plan multi-agent Phase 1b) ----------
+// Read-only: versions, models, sign-in, usage and the instruction files each agent reads. Fixes are text to copy.
+let agentsData = null;
+const fmtTokens = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n || 0));
+// Repositories that need a look come first.
+const INSTR_ORDER = ['differ', 'claude-only', 'codex-only', 'same', 'linked', 'none'];
+const INSTR_CHIP = { linked: 'done', same: 'done', differ: 'needs', 'claude-only': 'needs', 'codex-only': 'needs', none: '' };
+// ---------- Settings → Agents → Connect status (plan 3, D1) ----------
+let hookData = null;
+const hookOpen = new Set(); // agents whose diff is shown
+async function loadHooks() {
+	try {
+		hookData = await api('/api/hooks');
+		renderHooks();
+	} catch (e) {
+		$('#setHooks').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function diffHtml(d) {
+	return `<pre class="hook-diff">${d.map((e) => `<span class="d${e.op === '+' ? 'add' : e.op === '-' ? 'del' : ''}">${esc(e.op === '…' ? '…' : e.op + ' ' + e.line)}</span>`).join('\n')}</pre>`;
+}
+function renderHooks() {
+	$('#setHooks').innerHTML = hookData.agents
+		.map((h) => {
+			const name = agentLabel(h.agent);
+			const state = h.error ? `<span class="chip needs">${esc(t('hook.parse'))}</span>` : `<span class="chip ${h.installed ? 'done' : ''}">${esc(t(h.installed ? 'hook.on' : 'hook.off'))}</span>`;
+			const step = h.installed ? h.remove : h.install;
+			const acts = h.error ? '' : `<button class="btn small" data-hook-show="${esc(h.agent)}">${esc(t('hook.show'))}</button><button class="btn small ${h.installed ? '' : 'primary'}" data-hook="${esc(h.agent)}" data-action="${h.installed ? 'remove' : 'install'}">${esc(t(h.installed ? 'hook.remove' : 'hook.apply'))}</button>`;
+			return `<div class="agent-row"><div class="host-head"><b>${esc(name)}</b>${state}<span class="muted small mono">${esc(short(h.file))}</span></div>
+			<div class="muted small">${esc(t('hook.command', { events: (h.events || []).join(', ') }))}</div>${copyable(h.command)}
+			${h.agent === 'codex' && !h.error ? `<div class="muted small">${esc(t('hook.codexTrust'))}</div>` : ''}
+			${hookOpen.has(h.agent) && step ? diffHtml(step.diff) : ''}
+			<div class="row-end">${acts}</div></div>`;
+		})
+		.join('');
+}
+$('#setHooks').addEventListener('click', async (e) => {
+	const show = e.target.closest('[data-hook-show]');
+	if (show) {
+		const a = show.dataset.hookShow;
+		hookOpen.has(a) ? hookOpen.delete(a) : hookOpen.add(a);
+		return renderHooks();
+	}
+	const b = e.target.closest('[data-hook]');
+	if (!b) return;
+	// D1: first click shows the change and arms the button; the second writes.
+	if (!b.dataset.armed) {
+		hookOpen.add(b.dataset.hook);
+		renderHooks();
+		const again = $(`#setHooks [data-hook="${b.dataset.hook}"]`);
+		again.dataset.armed = '1';
+		again.textContent = t('hook.confirm');
+		return;
+	}
+	b.disabled = true;
+	try {
+		await api('/api/hooks', { method: 'POST', body: { agent: b.dataset.hook, action: b.dataset.action } });
+		hookOpen.delete(b.dataset.hook);
+		toast(t('hook.done'));
+	} catch (err) {
+		toast(err.message);
+	}
+	loadHooks();
+});
+
+// ---------- Settings → Worktrees (plan 2a) ----------
+const WT_CHIP = { merged: 'done', pushed: '', unpushed: 'needs', dirty: 'needs', locked: '', missing: '' };
+let wtData = null;
+async function loadWorktrees() {
+	try {
+		wtData = await api('/api/worktrees');
+		renderWorktrees();
+	} catch (e) {
+		$('#setWorktrees').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function renderWorktrees(note = {}) {
+	$('#setWtCount').textContent = wtData.removable ? t('wt.removable', { n: wtData.removable }) : '';
+	if (!wtData.repos.length) return ($('#setWorktrees').innerHTML = `<div class="muted">${esc(t('wt.none'))}</div>`);
+	$('#setWorktrees').innerHTML = wtData.repos
+		.map(
+			(r) => `<div class="agent-row"><div class="host-head"><b>${esc(tail2(short(r.repo)))}</b><span class="muted small mono">${esc(t('wt.base', { base: r.base || '—' }))}</span></div>
+		${r.worktrees
+			.map((w) => {
+				const n = note[w.path] || {};
+				let act = '';
+				if (w.kind === 'claude') act = `<span class="muted small">${esc(t('wt.viaClaude'))}</span>`;
+				else if (n.ignored) act = `<button class="btn small" data-wt="${esc(w.path)}" data-repo="${esc(r.repo)}" data-ignored-ok="1" data-confirm="${w.confirm ? 1 : ''}">${esc(t('wt.removeAnyway'))}</button>`;
+				else if (w.safe || w.confirm) act = `<button class="btn small" data-wt="${esc(w.path)}" data-repo="${esc(r.repo)}" data-confirm="${w.confirm ? 1 : ''}">${esc(t('wt.remove'))}</button>`;
+				return `<div class="wt-row"><span class="chip ${WT_CHIP[w.state] || ''}">${esc(t('wt.state.' + w.state))}</span><span class="chip">${esc(t('wt.kind.' + w.kind))}</span>
+				<span class="mono small wt-path" title="${esc(w.path)}">${esc(short(w.path))}</span>${w.branch ? `<span class="mono small muted">${esc(w.branch)}</span>` : ''}<span class="spacer"></span>${act}
+				${w.reason ? `<div class="muted small wt-reason">${esc(w.reason)}</div>` : ''}${n.ignored ? `<div class="form-error wt-reason">${esc(t('wt.ignored', { list: n.ignored.map((x) => x.path).join(', ') }))}</div>` : ''}</div>`;
+			})
+			.join('')}</div>`,
+		)
+		.join('');
+}
+$('#setWorktrees').addEventListener('click', async (e) => {
+	// Two clicks: the first arms the button, the second removes (W9: never by itself, never by one stray click).
+	const b = e.target.closest('[data-wt]');
+	if (!b) return;
+	if (!b.dataset.armed) {
+		b.dataset.armed = '1';
+		b.classList.add('danger');
+		b.textContent = t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm');
+		return;
+	}
+	b.disabled = true;
+	try {
+		await api('/api/worktrees/remove', { method: 'POST', body: { repo: b.dataset.repo, path: b.dataset.wt, confirm: !!b.dataset.confirm, ignoredOk: !!b.dataset.ignoredOk } });
+		toast(t('wt.removed'));
+		loadWorktrees();
+	} catch (err) {
+		// W7: git would delete ignored files with the worktree: show them and offer the explicit button.
+		if (err.data && err.data.code === 'ignored') return renderWorktrees({ [b.dataset.wt]: { ignored: err.data.ignored } });
+		toast(err.message);
+		loadWorktrees();
+	}
+});
+$('#setWtFresh').addEventListener('click', loadWorktrees);
+
+async function loadAgents(fresh) {
+	try {
+		agentsData = await api('/api/agents' + (fresh ? '?fresh=1' : ''));
+		renderAgents();
+		// Usage is counted in the background on the first open: ask again once it is ready.
+		if (agentsData.agents.some((a) => !a.usage.ready)) setTimeout(() => !$('#settings').hidden && loadAgents(), 2500);
+	} catch (e) {
+		$('#setAgents').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function agentRow(a) {
+	const kv = [];
+	const where = [];
+	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
+	for (const o of a.apps) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
+	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
+	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
+	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
+	kv.push([t('inv.model'), esc([a.model.default || t('inv.modelDefault'), a.model.effort && `effort ${a.model.effort}`].filter(Boolean).join(' · '))]);
+	// Files only: an expired login still looks present (found 2026-12-08), so say how to sign in again.
+	const relogin = a.id === 'codex' ? 'codex logout && codex login' : 'claude auth login';
+	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
+	const u = a.usage;
+	let use = u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
+	if (a.limits) {
+		const w = (x) => x && x.usedPercent !== null && t('inv.limit', { pct: x.usedPercent, h: Math.round((x.windowMinutes || 0) / 60) });
+		use += ` · ${[w(a.limits.primary), w(a.limits.secondary)].filter(Boolean).join(', ')} ${t('inv.asOf', { at: new Date(a.limits.at).toLocaleString(LANG) })}`;
+	}
+	kv.push([t('inv.usage'), esc(use)]);
+	if (a.upgrade) kv.push([t('inv.upgrade'), copyable(a.upgrade)]);
+	return `<div class="agent-row"><div class="host-head"><b>${esc(a.label)}</b><span class="muted small mono">${esc(short(a.configDir))}</span></div>
+		<div class="kv small">${kv.map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${v}</div>`).join('')}</div></div>`;
+}
+function renderAgents() {
+	const d = agentsData;
+	if (!d) return;
+	const user = [];
+	if (d.user.claude) user.push(`Claude: <span class="mono">${esc(short(d.user.claude.file))}</span> (${fmtBytes(d.user.claude.bytes)})`);
+	if (d.user.codex) user.push(`Codex: <span class="mono">${esc(short(d.user.codex.file))}</span> (${fmtBytes(d.user.codex.bytes)})`);
+	const codexOn = d.agents.some((a) => a.id === 'codex');
+	const userWarn = codexOn && d.user.claude && !d.user.codex ? `<div class="small needs-text">${esc(t('instr.userNoCodex'))}</div>` : '';
+	$('#setAgents').innerHTML = `${d.agents.map(agentRow).join('')}
+		<div class="agent-row"><div class="host-head"><b>${esc(t('instr.title'))}</b></div>
+			<div class="small">${esc(t('instr.user'))}: ${user.join(' · ') || esc(t('instr.none'))}</div>${userWarn}
+			<div class="instr-list">${[...d.repos]
+				.sort((a, b) => INSTR_ORDER.indexOf(a.state) - INSTR_ORDER.indexOf(b.state) || a.name.localeCompare(b.name))
+				.map(
+					(r) =>
+						`<div class="instr-repo"><button type="button" class="link-btn" data-instr="${esc(r.top)}" title="${esc(r.top)}">${esc(r.name)}</button><span class="chip ${INSTR_CHIP[r.state] || ''}">${esc(t('instr.state.' + r.state))}</span>${
+							r.nearLimit ? `<span class="chip failed">${esc(t('instr.nearLimit'))}</span>` : ''
+						}<div class="instr-detail" hidden></div></div>`,
+				)
+				.join('')}</div></div>`;
+}
+function instrDetailHtml(x) {
+	const side = (label, files) => `<div class="muted">${esc(label)}</div><div class="mono">${files.length ? files.map(esc).join('<br />') : '—'}</div>`;
+	const rows = [side('Claude', [...x.claude.files, ...x.claude.imports.map((f) => '@' + short(f))]), side('Codex', x.codex.file ? [x.codex.file + (x.codex.viaFallback ? ' (fallback)' : '')] : [])];
+	const out = [`<div class="kv small">${rows.join('')}</div>`];
+	if (x.state === 'differ') out.push(`<div class="small">${esc(t('instr.diffCount', { a: x.onlyClaude, b: x.onlyCodex }))}</div>`);
+	out.push(`<div class="small muted">${esc(t('instr.size', { used: fmtBytes(x.codex.bytes), max: fmtBytes(x.codex.maxBytes) }))}</div>`);
+	if (x.fixes.length)
+		out.push(`<div class="small">${esc(t('instr.fixIntro'))}</div><ol class="host-steps small">${x.fixes.map((f) => `<li>${esc(t('instr.fix.' + f.id))}${copyable(f.text)}</li>`).join('')}</ol>`);
+	const only = (label, list) => (list.length ? `<div class="small muted">${esc(label)}: ${list.map(esc).join(', ')}</div>` : '');
+	out.push(only(t('instr.skillsClaude'), x.skills.claudeOnly), only(t('instr.skillsCodex'), x.skills.codexOnly), only(t('instr.mcpClaude'), x.mcp.claudeOnly), only(t('instr.mcpCodex'), x.mcp.codexOnly));
+	return out.join('');
+}
+$('#setAgents').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-instr]');
+	if (!b) return;
+	const box = b.parentElement.querySelector('.instr-detail');
+	if (!box.hidden) return (box.hidden = true);
+	box.hidden = false;
+	box.innerHTML = `<div class="muted small">…</div>`;
+	try {
+		box.innerHTML = instrDetailHtml(await api('/api/instructions?repo=' + encodeURIComponent(b.dataset.instr)));
+	} catch (err) {
+		box.innerHTML = `<div class="form-error small">${esc(err.message)}</div>`;
+	}
+});
+$('#setAgentsFresh').addEventListener('click', () => loadAgents(true));
 async function loadSettings() {
 	try {
 		settingsData = await api('/api/settings');
@@ -2277,8 +2633,12 @@ $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) {
+		renderAppSettings();
+		loadWorktrees();
+		loadHooks();
 		loadSettings();
 		loadHosts();
+		loadAgents();
 	}
 });
 $('#settings').addEventListener('click', (e) => {
@@ -2357,12 +2717,22 @@ window.addEventListener('langchange', () => {
 		syncConverse();
 	}
 });
-$('#btnNotify').addEventListener('click', async () => {
-	if (!notifyOn && 'Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission();
-	notifyOn = !notifyOn && Notification.permission === 'granted';
+/** Turns notifications on or off; on asks the browser first. One switch in the inbox, one in Settings → App. */
+async function setNotify(on) {
+	if (on && 'Notification' in window && Notification.permission !== 'granted') await Notification.requestPermission();
+	notifyOn = on && 'Notification' in window && Notification.permission === 'granted';
 	store.set('cb_notify', notifyOn);
+	if (on && !notifyOn) toast(t('app.notifyDenied'));
 	renderInbox();
-});
+	renderAppSettings();
+}
+$('#btnNotify').addEventListener('click', () => setNotify(!notifyOn));
+$('#setNotify').addEventListener('change', (e) => setNotify(e.target.checked));
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function renderAppSettings() {
+	$('#setAppState').textContent = t(isInstalled() ? 'app.installed' : 'app.inBrowser');
+	$('#setNotify').checked = notifyOn;
+}
 
 // Messages between sessions, grouped into one thread per pair of sessions.
 function renderComms() {
@@ -2580,15 +2950,48 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
+const AGENT_LABEL = { claude: 'Claude', codex: 'Codex' };
+/** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
+function openAndStart(key) {
+	if (popped) return toTerminals({ type: 'open', key, start: true });
+	openCardPane(key);
+	const p = termPanes().find((x) => x.key === key);
+	if (p) connectPane(p, false, true);
+}
 function syncFindRepo() {
 	const on = $('#findRepo').checked;
 	$('#newForm').cwd.disabled = on;
 	$('#findRepoNote').hidden = !on;
+	// "Find the repository" starts outside any repository, so there is nothing to branch a worktree from.
+	$('#ownWorktree').disabled = on;
 }
+// Phase 2b: the agent picks the model list; permission modes are Claude's only.
+// Codex's list comes from its own model cache (board.codexModels); the field also takes any other name.
+const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [] };
+function syncAgent() {
+	const f = $('#newForm');
+	const agent = f.agent.value;
+	MODELS.codex = board.codexModels || [];
+	$('#modelList').innerHTML = MODELS[agent].map((m) => `<option value="${m}"></option>`).join('');
+	if (f.model.value && !MODELS[agent].includes(f.model.value)) f.model.value = '';
+	$('#permWrap').hidden = agent !== 'claude';
+	$('#findRepo').closest('label').hidden = agent !== 'claude';
+	if (agent !== 'claude' && $('#findRepo').checked) {
+		$('#findRepo').checked = false;
+		syncFindRepo();
+	}
+	const held = agent === 'codex' && board.hostedVia === 'board';
+	$('#hostedNote').hidden = !held;
+}
+$('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	$('#newModal').hidden = false;
 	$('#newError').textContent = '';
+	const codexOpt = $('#newForm').agent.querySelector('option[value="codex"]');
+	codexOpt.disabled = !(board.clis && board.clis.codex);
+	codexOpt.textContent = codexOpt.disabled ? t('newTask.codexMissing') : 'Codex';
+	syncAgent();
 	loadRepos();
 	$('#newForm').title.focus();
 });
@@ -2597,21 +3000,18 @@ $('#newForm').addEventListener('submit', async (e) => {
 	const startNow = e.submitter && e.submitter.value === 'start';
 	const body = Object.fromEntries(new FormData(e.target));
 	body.findRepo = $('#findRepo').checked;
+	body.worktree = $('#ownWorktree').checked && !body.findRepo;
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
 		syncFindRepo();
+		syncAgent();
 		$('#newModal').hidden = true;
 		await refresh();
 		const key = 'card:' + card.id;
-		if (popped) toTerminals({ type: 'open', key, start: startNow });
-		else {
-			openCardPane(key);
-			if (startNow) {
-				const p = termPanes().find((x) => x.key === key);
-				if (p) connectPane(p, false, true);
-			}
-		}
+		if (startNow) openAndStart(key);
+		else if (popped) toTerminals({ type: 'open', key, start: false });
+		else openCardPane(key);
 	} catch (err) {
 		$('#newError').textContent = err.message;
 	}
@@ -2624,3 +3024,56 @@ applyPanel();
 loadVersion();
 refresh();
 setInterval(refresh, POLL_MS);
+// Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
+if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
+
+// ---------- Resizable right panels ----------
+// Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.
+// Keyboard: focus the edge, ←/→ in 24 px steps.
+const PANEL_MIN = 320;
+function makeResizable(el) {
+	const key = `panelW:${el.id}`;
+	const handle = document.createElement('div');
+	handle.className = 'resize-handle';
+	handle.tabIndex = 0;
+	handle.setAttribute('role', 'separator');
+	handle.setAttribute('aria-orientation', 'vertical');
+	handle.setAttribute('aria-label', t('panel.resize'));
+	handle.title = t('panel.resize');
+	el.prepend(handle);
+	// The panel never covers its whole container: 80 px of the board stay visible.
+	const maxW = () => Math.max(PANEL_MIN, (el.offsetParent || document.body).clientWidth - 80);
+	const apply = (w) => {
+		if (!w) return el.style.removeProperty('width');
+		el.style.width = `${Math.round(Math.min(Math.max(w, PANEL_MIN), maxW()))}px`;
+	};
+	apply(store.get(key, null));
+	const save = () => store.set(key, el.style.width ? parseInt(el.style.width, 10) : null);
+	handle.addEventListener('pointerdown', (e) => {
+		e.preventDefault();
+		handle.setPointerCapture(e.pointerId);
+		const startX = e.clientX;
+		const startW = el.getBoundingClientRect().width;
+		document.body.classList.add('resizing');
+		const move = (ev) => apply(startW + (startX - ev.clientX));
+		const up = () => {
+			handle.removeEventListener('pointermove', move);
+			document.body.classList.remove('resizing');
+			save();
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', up, { once: true });
+		handle.addEventListener('pointercancel', up, { once: true });
+	});
+	handle.addEventListener('dblclick', () => {
+		apply(null);
+		save();
+	});
+	handle.addEventListener('keydown', (e) => {
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+		e.preventDefault();
+		apply(el.getBoundingClientRect().width + (e.key === 'ArrowLeft' ? 24 : -24));
+		save();
+	});
+}
+['drawer', 'inbox', 'comms', 'help', 'settings'].forEach((id) => document.getElementById(id) && makeResizable(document.getElementById(id)));

@@ -26,10 +26,15 @@ function sleep(ms) {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 function boardUrl() {
+	// The board saves the port it ended up on (it moves when another program holds the default).
+	let port = PORT;
 	try {
-		return `http://127.0.0.1:${PORT}/?t=${fs.readFileSync(path.join(DATA_DIR, 'token'), 'utf8').trim()}`;
+		port = env('PORT') || fs.readFileSync(path.join(DATA_DIR, 'port'), 'utf8').trim() || PORT;
+	} catch {}
+	try {
+		return `http://127.0.0.1:${port}/?t=${fs.readFileSync(path.join(DATA_DIR, 'token'), 'utf8').trim()}`;
 	} catch {
-		return `http://127.0.0.1:${PORT}/ (run \`npm run url\` once the service has started)`;
+		return `http://127.0.0.1:${port}/ (run \`npm run url\` once the service has started)`;
 	}
 }
 
@@ -42,20 +47,26 @@ function stableNode() {
 	return cur;
 }
 
-// The service starts with a bare PATH: give it the folders of node and claude, plus the usual install folders.
+// The service starts with a bare PATH: give it the folders of node and of each agent CLI the login shell finds
+// (claude, codex), plus the usual install folders.
 function servicePath(nodeBin) {
 	const dirs = [path.dirname(nodeBin), path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-	try {
-		const sh = process.env.SHELL || '/bin/sh';
-		const claude = execFileSync(sh, ['-lc', 'command -v claude'], { encoding: 'utf8', timeout: 10000 }).trim();
-		if (claude) dirs.unshift(path.dirname(claude));
-	} catch {}
+	const sh = process.env.SHELL || '/bin/sh';
+	for (const cli of ['codex', 'claude']) {
+		try {
+			const found = execFileSync(sh, ['-lc', `command -v ${cli}`], { encoding: 'utf8', timeout: 10000 }).trim().split('\n').pop();
+			if (found && path.isAbsolute(found)) dirs.unshift(path.dirname(found));
+		} catch {}
+	}
 	return [...new Set(dirs)].join(':');
 }
+// Values the board needs from the user's shell, copied at install: run `npm run service:install` again after
+// changing one of them (restart keeps the installed copy).
 function envFor(nodeBin) {
 	const out = { PATH: servicePath(nodeBin), KANBASH_DIR: DATA_DIR };
-	for (const k of NAMES) if (env(k)) out['KANBASH_' + k] = env(k);
-	if (process.env.CLAUDE_CONFIG_DIR) out.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+	// KANBASH_TMUX='' means "tmux off": an empty value is kept too.
+	for (const k of NAMES) if (env(k) || (k === 'TMUX' && env(k) === '')) out['KANBASH_' + k] = env(k);
+	for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) if (process.env[k]) out[k] = process.env[k];
 	return out;
 }
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -154,7 +165,7 @@ const linux = {
 		fs.writeFileSync(
 			UNIT,
 			`[Unit]
-Description=Kanbash (local kanban for Claude Code sessions)
+Description=Kanbash (local kanban for coding-agent sessions)
 
 [Service]
 ExecStart=${sq(node)} ${sq(path.join(APP_DIR, 'server.js'))}

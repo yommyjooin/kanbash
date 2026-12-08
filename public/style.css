@@ -125,6 +125,10 @@ textarea {
 	align-items: center;
 	color: var(--fg-2);
 }
+.toggle.self-end {
+	align-self: end;
+	height: 40px;
+}
 .btn {
 	height: 32px;
 	padding: 0 12px;
@@ -1238,6 +1242,10 @@ body.popout .term-panel {
 	flex: 0 1 220px;
 	min-width: 110px;
 }
+.topbar #labelFilter {
+	flex: 0 1 140px;
+	min-width: 90px;
+}
 .topbar #updated {
 	flex-shrink: 1;
 	min-width: 0;
@@ -1747,4 +1755,147 @@ body.no-changes #dTabs [data-tab='changes'] {
 	background: var(--surface-2);
 	border-radius: 4px;
 	color: var(--fg);
+}
+
+/* Settings → Agents (plan multi-agent Phase 1b) */
+.agent-row {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 0;
+	border-top: 1px solid var(--border);
+}
+.agent-row:first-child {
+	border-top: 0;
+}
+.agent-row .kv {
+	grid-template-columns: 88px 1fr;
+}
+.instr-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.instr-repo {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.instr-detail {
+	flex-basis: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 0 8px 12px;
+	border-left: 2px solid var(--border);
+}
+.link-btn {
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: var(--fg);
+	cursor: pointer;
+	text-decoration: underline;
+	text-decoration-color: var(--border);
+}
+
+/* Resizable right panels: a grab strip on the left edge */
+.drawer,
+.panel {
+	min-width: 320px;
+	max-width: calc(100% - 80px);
+}
+.resize-handle {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: -3px;
+	width: 7px;
+	cursor: ew-resize;
+	z-index: 5;
+	touch-action: none;
+}
+.resize-handle:hover,
+.resize-handle:focus-visible {
+	background: var(--border);
+	outline: none;
+}
+body.resizing {
+	cursor: ew-resize;
+	user-select: none;
+}
+
+/* Labels (Phase L): outlined so they never read as a status chip */
+.card-labels {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 6px;
+}
+.chip.label {
+	background: transparent;
+	border: 1px solid var(--fg-3);
+	color: var(--fg-2);
+	font-weight: 500;
+	max-width: 160px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.chip.label.on {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.label-edit {
+	display: flex;
+	gap: 6px;
+}
+.label-edit .input {
+	flex: 1;
+}
+
+/* Settings → Worktrees (2a) */
+.wt-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 0;
+	border-top: 1px solid var(--border);
+}
+.wt-path {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.wt-reason {
+	flex-basis: 100%;
+}
+
+/* Settings → Connect status (3): the change before Apply */
+.hook-diff {
+	max-height: 260px;
+	overflow: auto;
+	font-size: 11px;
+	background: var(--surface-2);
+	padding: 8px;
+	border-radius: 6px;
+	white-space: pre;
+}
+.hook-diff .dadd {
+	color: var(--done);
+}
+.hook-diff .ddel {
+	color: var(--failed);
+}
+
+/* Phase R: Mark as done in the pane top bar */
+.pane-btn.pane-done {
+	width: auto;
+	padding: 0 8px;
+	font-size: 12px;
+	border: 1px solid #55555c;
+	color: #ececee;
 }

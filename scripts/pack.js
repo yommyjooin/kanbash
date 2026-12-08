@@ -12,7 +12,7 @@ const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).tr
 try {
 	git('rev-parse', '--git-dir');
 } catch {
-	console.error('pack needs a git checkout of kanbash.');
+	console.error('pack needs a git checkout of Kanbash.');
 	process.exit(1);
 }
 if (git('status', '--porcelain')) console.warn('Warning: uncommitted changes are not in the zip. Commit them first to include them.');
