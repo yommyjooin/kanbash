@@ -657,11 +657,31 @@ function renderOverview(c) {
 			<div>${esc(t('drawer.kind'))}</div><div>${
 				c.agent === 'codex' ? esc(`Codex · ${c.origin || ''}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
+			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? 'Codex' : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
 			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
+			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
+	fillOverviewInstructions(c);
+}
+/** The card's own repository: what each agent reads there (Phase 1b). Filled after the overview renders. */
+async function fillOverviewInstructions(c) {
+	const home = (c.repos || []).find((r) => r.home);
+	const el = $('#ovInstr');
+	if (!el) return;
+	if (!home) return (el.textContent = '—');
+	try {
+		const x = await api('/api/instructions?repo=' + encodeURIComponent(home.top));
+		const cur = $('#ovInstr');
+		if (cur && detailKey === c.key) {
+			cur.className = '';
+			cur.innerHTML = `<span class="chip ${INSTR_CHIP[x.state] || ''}">${esc(t('instr.state.' + x.state))}</span>${x.nearLimit ? ` <span class="chip failed">${esc(t('instr.nearLimit'))}</span>` : ''}`;
+		}
+	} catch {
+		el.textContent = '—';
+	}
 }
 
 // ---------- spec ----------
@@ -2265,6 +2285,92 @@ $('#setHosts').addEventListener('change', (e) => {
 	if (on) putHost({ host: on.dataset.hon, on: on.checked });
 });
 $('#setHostsCheck').addEventListener('click', () => loadHosts(true));
+
+// ---------- Settings → Agents (plan multi-agent Phase 1b) ----------
+// Read-only: versions, models, sign-in, usage and the instruction files each agent reads. Fixes are text to copy.
+let agentsData = null;
+const fmtTokens = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n || 0));
+// Repositories that need a look come first.
+const INSTR_ORDER = ['differ', 'claude-only', 'codex-only', 'same', 'linked', 'none'];
+const INSTR_CHIP = { linked: 'done', same: 'done', differ: 'needs', 'claude-only': 'needs', 'codex-only': 'needs', none: '' };
+async function loadAgents(fresh) {
+	try {
+		agentsData = await api('/api/agents' + (fresh ? '?fresh=1' : ''));
+		renderAgents();
+		// Usage is counted in the background on the first open: ask again once it is ready.
+		if (agentsData.agents.some((a) => !a.usage.ready)) setTimeout(() => !$('#settings').hidden && loadAgents(), 2500);
+	} catch (e) {
+		$('#setAgents').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function agentRow(a) {
+	const kv = [];
+	const where = [];
+	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
+	for (const o of a.apps) where.push(`${esc(o.originator)}${o.source ? ` <span class="muted">(${esc(o.source)})</span>` : ''} ×${o.count}`);
+	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
+	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
+	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
+	kv.push([t('inv.model'), esc([a.model.default || t('inv.modelDefault'), a.model.effort && `effort ${a.model.effort}`].filter(Boolean).join(' · '))]);
+	kv.push([t('inv.auth'), esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))]);
+	const u = a.usage;
+	let use = u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
+	if (a.limits) {
+		const w = (x) => x && x.usedPercent !== null && t('inv.limit', { pct: x.usedPercent, h: Math.round((x.windowMinutes || 0) / 60) });
+		use += ` · ${[w(a.limits.primary), w(a.limits.secondary)].filter(Boolean).join(', ')} ${t('inv.asOf', { at: new Date(a.limits.at).toLocaleString(LANG) })}`;
+	}
+	kv.push([t('inv.usage'), esc(use)]);
+	if (a.upgrade) kv.push([t('inv.upgrade'), copyable(a.upgrade)]);
+	return `<div class="agent-row"><div class="host-head"><b>${esc(a.label)}</b><span class="muted small mono">${esc(short(a.configDir))}</span></div>
+		<div class="kv small">${kv.map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${v}</div>`).join('')}</div></div>`;
+}
+function renderAgents() {
+	const d = agentsData;
+	if (!d) return;
+	const user = [];
+	if (d.user.claude) user.push(`Claude: <span class="mono">${esc(short(d.user.claude.file))}</span> (${fmtBytes(d.user.claude.bytes)})`);
+	if (d.user.codex) user.push(`Codex: <span class="mono">${esc(short(d.user.codex.file))}</span> (${fmtBytes(d.user.codex.bytes)})`);
+	const codexOn = d.agents.some((a) => a.id === 'codex');
+	const userWarn = codexOn && d.user.claude && !d.user.codex ? `<div class="small needs-text">${esc(t('instr.userNoCodex'))}</div>` : '';
+	$('#setAgents').innerHTML = `${d.agents.map(agentRow).join('')}
+		<div class="agent-row"><div class="host-head"><b>${esc(t('instr.title'))}</b></div>
+			<div class="small">${esc(t('instr.user'))}: ${user.join(' · ') || esc(t('instr.none'))}</div>${userWarn}
+			<div class="instr-list">${[...d.repos]
+				.sort((a, b) => INSTR_ORDER.indexOf(a.state) - INSTR_ORDER.indexOf(b.state) || a.name.localeCompare(b.name))
+				.map(
+					(r) =>
+						`<div class="instr-repo"><button type="button" class="link-btn" data-instr="${esc(r.top)}" title="${esc(r.top)}">${esc(r.name)}</button><span class="chip ${INSTR_CHIP[r.state] || ''}">${esc(t('instr.state.' + r.state))}</span>${
+							r.nearLimit ? `<span class="chip failed">${esc(t('instr.nearLimit'))}</span>` : ''
+						}<div class="instr-detail" hidden></div></div>`,
+				)
+				.join('')}</div></div>`;
+}
+function instrDetailHtml(x) {
+	const side = (label, files) => `<div class="muted">${esc(label)}</div><div class="mono">${files.length ? files.map(esc).join('<br />') : '—'}</div>`;
+	const rows = [side('Claude', [...x.claude.files, ...x.claude.imports.map((f) => '@' + short(f))]), side('Codex', x.codex.file ? [x.codex.file + (x.codex.viaFallback ? ' (fallback)' : '')] : [])];
+	const out = [`<div class="kv small">${rows.join('')}</div>`];
+	if (x.state === 'differ') out.push(`<div class="small">${esc(t('instr.diffCount', { a: x.onlyClaude, b: x.onlyCodex }))}</div>`);
+	out.push(`<div class="small muted">${esc(t('instr.size', { used: fmtBytes(x.codex.bytes), max: fmtBytes(x.codex.maxBytes) }))}</div>`);
+	if (x.fixes.length)
+		out.push(`<div class="small">${esc(t('instr.fixIntro'))}</div><ol class="host-steps small">${x.fixes.map((f) => `<li>${esc(t('instr.fix.' + f.id))}${copyable(f.text)}</li>`).join('')}</ol>`);
+	const only = (label, list) => (list.length ? `<div class="small muted">${esc(label)}: ${list.map(esc).join(', ')}</div>` : '');
+	out.push(only(t('instr.skillsClaude'), x.skills.claudeOnly), only(t('instr.skillsCodex'), x.skills.codexOnly), only(t('instr.mcpClaude'), x.mcp.claudeOnly), only(t('instr.mcpCodex'), x.mcp.codexOnly));
+	return out.join('');
+}
+$('#setAgents').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-instr]');
+	if (!b) return;
+	const box = b.parentElement.querySelector('.instr-detail');
+	if (!box.hidden) return (box.hidden = true);
+	box.hidden = false;
+	box.innerHTML = `<div class="muted small">…</div>`;
+	try {
+		box.innerHTML = instrDetailHtml(await api('/api/instructions?repo=' + encodeURIComponent(b.dataset.instr)));
+	} catch (err) {
+		box.innerHTML = `<div class="form-error small">${esc(err.message)}</div>`;
+	}
+});
+$('#setAgentsFresh').addEventListener('click', () => loadAgents(true));
 async function loadSettings() {
 	try {
 		settingsData = await api('/api/settings');
@@ -2279,6 +2385,7 @@ $('#btnSettings').addEventListener('click', () => {
 	if (!$('#settings').hidden) {
 		loadSettings();
 		loadHosts();
+		loadAgents();
 	}
 });
 $('#settings').addEventListener('click', (e) => {

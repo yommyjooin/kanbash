@@ -73,6 +73,8 @@ UI labels below are the English ones; switch with KO / EN in the top bar.
 | Claude Code | Everything in this README | `claude` CLI |
 | Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>` | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue a session |
 
+**Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
+
 A badge shows each card's agent when the board has more than one. Codex sessions cannot send or receive session messages and cannot be stopped from the board. Plan for more agents: `docs/plans/multi-agent.md` (in the repository, not in the zip).
 
 ## Terms

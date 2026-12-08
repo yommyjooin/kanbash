@@ -1748,3 +1748,47 @@ body.no-changes #dTabs [data-tab='changes'] {
 	border-radius: 4px;
 	color: var(--fg);
 }
+
+/* Settings → Agents (plan multi-agent Phase 1b) */
+.agent-row {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 0;
+	border-top: 1px solid var(--border);
+}
+.agent-row:first-child {
+	border-top: 0;
+}
+.agent-row .kv {
+	grid-template-columns: 88px 1fr;
+}
+.instr-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.instr-repo {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.instr-detail {
+	flex-basis: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 0 8px 12px;
+	border-left: 2px solid var(--border);
+}
+.link-btn {
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: var(--fg);
+	cursor: pointer;
+	text-decoration: underline;
+	text-decoration-color: var(--border);
+}

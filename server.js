@@ -16,6 +16,8 @@ const turns = require('./lib/turns');
 const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
+const agentsInfo = require('./lib/agents');
+const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
@@ -386,6 +388,24 @@ async function api(req, res, url) {
 		return send(res, 200, { roots: r.roots, repos: r.repos });
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	if (M === 'GET' && p === '/api/agents') {
+		// Settings → Agents (plan multi-agent Phase 1b): read-only inventory and instruction files. No network.
+		const cards = lastBoard.cards.filter((c) => !c.archived);
+		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))].slice(0, 60);
+		const repos = tops.map((top) => {
+			const x = instructions.forRepo(top);
+			return { top, name: path.basename(top), state: x.state, nearLimit: x.nearLimit };
+		});
+		return send(res, 200, { agents: await agentsInfo.inventory(cards, url.searchParams.get('fresh') === '1'), user: instructions.userLevel(), repos });
+	}
+	if (M === 'GET' && p === '/api/instructions') {
+		// One repository's instruction files per agent. Only repositories of the board's cards (never a free path).
+		const top = url.searchParams.get('repo') || '';
+		const cards = lastBoard.cards.filter((c) => !c.archived);
+		const known = new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top));
+		if (!known.has(top)) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
+		return send(res, 200, instructions.forRepo(top));
+	}
 	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
 		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
 		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
