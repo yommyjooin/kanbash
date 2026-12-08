@@ -1,6 +1,8 @@
-# Claude Board
+# Kanbash
 
-A local kanban for every Claude Code session on your machine. Click a card to open its terminal and keep working. Decisions the sessions wait on collect in one inbox. The UI is in Korean or English (KO / EN switch in the top bar).
+A local kanban for every coding-agent session on your machine (Claude Code; Codex read-only). Click a card to open its terminal and keep working. Decisions the sessions wait on collect in one inbox. The UI is in Korean or English (KO / EN switch in the top bar).
+
+Formerly "Claude Board". These names stay, so existing installs keep working: the data folder `~/.claude-board`, the `CLAUDE_BOARD_*` environment variables, the service names `local.claude-board` / `claude-board.service`, and the keychain service `claude-board`.
 
 ## Requirements
 
@@ -15,7 +17,7 @@ A local kanban for every Claude Code session on your machine. Click a card to op
 ## Install and run
 
 ```bash
-unzip claude-board-<version>.zip && cd claude-board
+unzip kanbash-<version>.zip && cd kanbash
 npm install              # once; builds or unpacks node-pty for this OS
 npm start                # prints the board URL (with a token) and opens it
 ```
@@ -347,7 +349,7 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 ## Share it (make the zip)
 
 ```bash
-npm run pack   # → dist/claude-board-<version>.zip
+npm run pack   # → dist/kanbash-<version>.zip
 ```
 
 The zip holds the committed files only (`git archive HEAD`): no `node_modules`, no token, no board data. Commit first; `pack` warns about uncommitted changes. The receiver follows "Install and run".

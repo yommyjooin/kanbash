@@ -1,4 +1,4 @@
-// Claude Board: a local kanban over every Claude Code session on this machine, with attachable terminals.
+// Kanbash: a local kanban over every coding-agent session on this machine, with attachable terminals.
 // Binds 127.0.0.1 only. Every request needs the per-start token (cookie); WebSockets also need a same-origin Origin,
 // because any web page can open a WebSocket to localhost and this server spawns shells.
 'use strict';
@@ -742,7 +742,7 @@ const shownUrl = process.stdout.isTTY ? boardUrl : `http://${HOST}:${PORT}/ (sig
 server.on('error', (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
 	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
-	console.log(`Claude Board → ${shownUrl}`);
+	console.log(`Kanbash → ${shownUrl}`);
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 	process.exitCode = 1;
 });
@@ -751,7 +751,7 @@ turns.start(() => lastBoard.cards);
 setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 
 server.listen(PORT, HOST, () => {
-	console.log(`Claude Board → ${shownUrl}`);
+	console.log(`Kanbash → ${shownUrl}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 });

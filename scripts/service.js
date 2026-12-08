@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs Claude Board as a background service that starts at login and restarts on exit.
+// Runs Kanbash as a background service that starts at login and restarts on exit.
 // macOS: launchd LaunchAgent. Linux: systemd user unit. Windows: not supported; use `npm start`.
 // Usage: node scripts/service.js install | uninstall | restart | status
 'use strict';
@@ -132,7 +132,7 @@ const linux = {
 		fs.writeFileSync(
 			UNIT,
 			`[Unit]
-Description=Claude Board (local kanban for Claude Code sessions)
+Description=Kanbash (local kanban for coding-agent sessions)
 
 [Service]
 ExecStart=${sq(node)} ${sq(path.join(APP_DIR, 'server.js'))}

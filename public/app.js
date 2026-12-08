@@ -1,4 +1,4 @@
-// Claude Board client: polls /api/board, renders the kanban, and runs a VS Code-style split terminal panel.
+// Kanbash client: polls /api/board, renders the kanban, and runs a VS Code-style split terminal panel.
 'use strict';
 
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
@@ -2148,7 +2148,7 @@ function renderInbox() {
 	const badge = $('#inboxCount');
 	badge.textContent = items.length;
 	badge.classList.toggle('hot', items.length > 0);
-	document.title = POPOUT ? `${t('pane.termWindow')} · Claude Board` : items.length ? `(${items.length}) Claude Board` : 'Claude Board';
+	document.title = POPOUT ? `${t('pane.termWindow')} · Kanbash` : items.length ? `(${items.length}) Kanbash` : 'Kanbash';
 	const ids = new Set(items.map((i) => i.id));
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {
 		for (const i of items)
