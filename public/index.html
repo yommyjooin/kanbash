@@ -259,6 +259,23 @@
 					<div class="title" data-i18n="newTask.title">새 태스크</div>
 					<button type="button" class="btn icon" data-close="newModal" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 				</div>
+				<div class="describe">
+					<label><span data-i18n="newTask.describe">무엇을 할지 설명</span> <textarea id="describe" rows="2" data-i18n-placeholder="newTask.describePh" placeholder="한 문장이면 충분합니다."></textarea></label>
+					<div class="row">
+						<button type="button" class="btn" id="btnDraft" data-i18n="newTask.draft">카드 초안 만들기</button>
+						<span class="muted small" id="draftMsg" role="status"></span>
+					</div>
+				</div>
+				<div class="tpl-row">
+					<span class="muted small" data-i18n="newTask.templates" data-i18n-title="newTask.templatesTip" title="비어 있는 칸만 채웁니다">템플릿</span>
+					<div class="chips" id="tplChips">
+						<button type="button" class="chip click" data-tpl="bug" data-i18n="tpl.bug">버그 수정</button>
+						<button type="button" class="chip click" data-tpl="feature" data-i18n="tpl.feature">기능 추가</button>
+						<button type="button" class="chip click" data-tpl="refactor" data-i18n="tpl.refactor">리팩터링</button>
+						<button type="button" class="chip click" data-tpl="investigate" data-i18n="tpl.investigate">조사·검토</button>
+						<button type="button" class="chip click" data-tpl="docs" data-i18n="tpl.docs">문서</button>
+					</div>
+				</div>
 				<div class="grid2">
 					<label
 						><span data-i18n="newTask.agent">에이전트</span>
@@ -269,11 +286,6 @@
 							<option value="antigravity">Antigravity</option>
 						</select>
 					</label>
-					<label class="toggle self-end"><input type="checkbox" name="ownWorktree" id="ownWorktree" checked /> <span data-i18n="newTask.worktree">자기 worktree에서 작업 (파일을 고칠 때)</span></label>
-				</div>
-				<div class="muted small" id="hostedNote" data-i18n="newTask.hostedNote" hidden>tmux가 없어 이 작업은 보드가 꺼지면 함께 끝납니다.</div>
-				<div class="grid2">
-					<label><span data-i18n="newTask.titleLabel">제목</span> <input class="input h10" name="title" required maxlength="80" data-i18n-placeholder="newTask.titlePh" placeholder="예: 로그인 리다이렉트 고치기" /></label>
 					<label
 						><span data-i18n="newTask.repo">저장소 · 폴더</span>
 						<input class="input h10" name="cwd" list="cwdList" data-i18n-placeholder="newTask.repoPh" placeholder="이름을 치면 저장소 후보가 나옵니다" autocomplete="off" />
@@ -285,31 +297,53 @@
 					<label class="toggle"><input type="checkbox" name="findRepo" id="findRepo" /> <span data-i18n="newTask.findRepo">저장소를 모름 — Claude가 찾게 하기</span></label>
 				</div>
 				<div class="muted small" id="findRepoNote" hidden></div>
-				<label><span data-i18n="label.title">라벨</span> <input class="input h10" name="labels" autocomplete="off" data-i18n-placeholder="label.ph" placeholder="쉼표로 구분 · 예: 버그, 고객A" /></label>
+				<div class="muted small" id="hostedNote" data-i18n="newTask.hostedNote" hidden>tmux가 없어 이 작업은 보드가 꺼지면 함께 끝납니다.</div>
+				<label><span data-i18n="newTask.titleLabel">제목</span> <input class="input h10" name="title" required maxlength="80" data-i18n-placeholder="newTask.titlePh" placeholder="예: 로그인 리다이렉트 고치기" /></label>
 				<label><span data-i18n="spec.goal">목표</span> <textarea name="goal" rows="3" data-i18n-placeholder="newTask.goalPh" placeholder="이 세션이 끝내야 하는 일"></textarea></label>
+				<label><span data-i18n="spec.done">완료 조건</span> <textarea name="done" id="newDone" rows="3"></textarea></label>
+				<div class="form-warn" id="doneWarn" role="alert" hidden data-i18n="newTask.doneWarn"></div>
 				<div class="grid2">
-					<label><span data-i18n="spec.dos">해야 할 일 (한 줄에 하나)</span> <textarea name="dos" rows="4"></textarea></label>
-					<label><span data-i18n="spec.donts">하지 말아야 할 일</span> <textarea name="donts" rows="4"></textarea></label>
-					<label><span data-i18n="spec.done">완료 조건</span> <textarea name="done" rows="4"></textarea></label>
-					<label><span data-i18n="spec.verify">확인 방법</span> <textarea name="verify" rows="4"></textarea></label>
+					<label><span data-i18n="spec.dos">해야 할 일 (한 줄에 하나)</span> <textarea name="dos" rows="3"></textarea></label>
+					<label><span data-i18n="spec.donts">하지 말아야 할 일</span> <textarea name="donts" rows="3"></textarea></label>
 				</div>
+				<label><span data-i18n="spec.verify">확인 방법</span> <textarea name="verify" rows="3"></textarea></label>
 				<div class="grid2">
-					<label id="permWrap"
-						><span data-i18n="newTask.perm">권한 모드</span>
-						<select class="input h10" name="permissionMode">
-							<option value="" data-i18n="newTask.default">기본 설정</option>
-							<option value="auto">auto</option>
-							<option value="acceptEdits">acceptEdits</option>
-							<option value="plan">plan</option>
-							<option value="default">default</option>
-						</select>
-					</label>
-					<label id="modelWrap"
-						><span data-i18n="newTask.model">모델</span>
-						<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
-						<datalist id="modelList"></datalist>
-					</label>
+					<div class="field">
+						<span class="field-label" id="modeLabel" data-i18n="newTask.mode">모드</span>
+						<div class="seg h10" role="group" aria-labelledby="modeLabel" id="modeSeg">
+							<button type="button" class="seg-btn" data-mode="edit" aria-pressed="true" data-i18n="newTask.modeEdit" data-i18n-title="newTask.modeEditTip" title="">편집</button>
+							<button type="button" class="seg-btn" data-mode="readonly" aria-pressed="false" data-i18n="newTask.modeRead" data-i18n-title="newTask.modeReadTip" title="">읽기 전용</button>
+						</div>
+					</div>
+					<label class="toggle self-end"><input type="checkbox" name="ownWorktree" id="ownWorktree" checked /> <span data-i18n="newTask.worktree">자기 worktree에서 작업 (파일을 고칠 때)</span></label>
 				</div>
+				<details class="adv" id="newAdv">
+					<summary data-i18n="newTask.advanced">고급</summary>
+					<div class="grid2">
+						<label id="permWrap"
+							><span data-i18n="newTask.perm">권한 모드</span>
+							<select class="input h10" name="permissionMode">
+								<option value="" data-i18n="newTask.default">기본 설정</option>
+								<option value="auto">auto</option>
+								<option value="acceptEdits">acceptEdits</option>
+								<option value="plan">plan</option>
+								<option value="manual">manual</option>
+							</select>
+						</label>
+						<label id="modelWrap"
+							><span data-i18n="newTask.model">모델</span>
+							<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
+							<datalist id="modelList"></datalist>
+						</label>
+						<label id="baseWrap"
+							><span data-i18n="newTask.base">기준 브랜치</span>
+							<input class="input h10" name="base" list="baseList" autocomplete="off" maxlength="100" data-i18n-placeholder="newTask.basePh" placeholder="" />
+							<datalist id="baseList"></datalist>
+						</label>
+						<label class="toggle self-end" id="subWrap"><input type="checkbox" name="submodules" id="newSub" checked /> <span data-i18n="newTask.submodules">서브모듈 업데이트</span></label>
+					</div>
+					<label><span data-i18n="label.title">라벨</span> <input class="input h10" name="labels" autocomplete="off" data-i18n-placeholder="label.ph" placeholder="쉼표로 구분 · 예: 버그, 고객A" /></label>
+				</details>
 				<div class="form-error" id="newError"></div>
 				<div class="modal-foot">
 					<button type="button" class="btn h10" data-close="newModal" data-i18n="misc.cancel">취소</button>

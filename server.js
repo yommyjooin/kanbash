@@ -255,6 +255,8 @@ async function buildBoard() {
 		const n = messages.noteOf(c.key);
 		if (n && Date.now() - Date.parse(n.at) < 86400000) c.agentNote = n;
 		c.unread = messages.unread(c.key);
+		const done = c.spec && c.spec.done ? c.spec.done : [];
+		if (done.length) c.checks = { done: done.filter((x) => (s.checks[c.key] || {})[x]).length, total: done.length, items: s.checks[c.key] || {} };
 	}
 	reviewItems(live.cards, s);
 	live.inbox = inbox(live.cards, s);
@@ -262,6 +264,7 @@ async function buildBoard() {
 	live.agentMessages = messages.recent(100).map(({ id, kind, from, fromName, fromAgent, to, toName, text, at, state }) => ({ id, kind, from, fromName, fromAgent, to, toName, text: text.length > 300 ? text.slice(0, 300) + '…' : text, at, state }));
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
+	live.drafter = drafter();
 	live.clis = { claude: !!CLAUDE_FOUND, codex: !!codex.CODEX_BIN, ...Object.fromEntries(Object.values(OBSERVED).map((p) => [p.id, !!p.BIN])) };
 	live.codexModels = codex.models();
 	live.hostedVia = hosted.info().via;
@@ -353,27 +356,62 @@ function findCard(key) {
 const SPEC_SCHEMA_HINT = `Return ONLY a JSON object, no prose, with these string-array fields:
 {"goal": "one sentence", "doing": "one sentence: what the session is doing now", "dos": ["..."], "donts": ["..."], "done": ["checkable completion conditions"], "verify": ["concrete ways the user can check the work: commands, URLs, files, PRs"]}
 Use the language the user wrote in. Derive only from the text; never invent tickets or files.`;
-function draftSpec(card) {
-	return new Promise((resolve, reject) => {
-		const digest = card.agent === 'codex' ? codex.digest(card) : observedOf(card) ? observedOf(card).digest(card) : transcriptDigest(card);
-		const prompt = `You summarise a coding-agent session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${digest}`;
-		// The prompt goes on stdin: `--tools` is variadic and would swallow a positional prompt.
-		const child = runClaude(
-			['-p', '--model', 'haiku', '--no-session-persistence', '--tools', ''],
-			{ cwd: HOME, timeout: 120000, maxBuffer: 4 << 20 },
-			(err, out, errOut) => {
-				if (err) return reject(new Error(String(errOut || err.message).trim().slice(0, 300)));
-				const m = out.match(/\{[\s\S]*\}/);
-				if (!m) return reject(new Error('Model returned no JSON'));
+/** Which CLI drafts text for the board (Decision U5): Claude (haiku) when found, else Codex, else none. */
+const drafter = () => (CLAUDE_FOUND ? 'claude' : codex.CODEX_BIN ? 'codex' : null);
+function parseDraft(out) {
+	const m = String(out).match(/\{[\s\S]*\}/);
+	if (!m) throw new Error('Model returned no JSON');
+	try {
+		return JSON.parse(m[0]);
+	} catch {
+		throw new Error('Model returned invalid JSON');
+	}
+}
+function runDrafter(prompt) {
+	const who = drafter();
+	if (!who) return Promise.reject(Object.assign(new Error('No drafter: install the Claude or Codex CLI.'), { code: 'no-drafter' }));
+	const fail = (err, errOut) => new Error(String(errOut || err.message).trim().slice(0, 300));
+	if (who === 'claude')
+		return new Promise((resolve, reject) => {
+			// The prompt goes on stdin: `--tools` is variadic and would swallow a positional prompt.
+			const child = runClaude(['-p', '--model', 'haiku', '--no-session-persistence', '--tools', ''], { cwd: HOME, timeout: 120000, maxBuffer: 4 << 20 }, (err, out, errOut) => {
+				if (err) return reject(fail(err, errOut));
 				try {
-					resolve(JSON.parse(m[0]));
-				} catch {
-					reject(new Error('Model returned invalid JSON'));
+					resolve(parseDraft(out));
+				} catch (e) {
+					reject(e);
 				}
-			},
-		);
+			});
+			child.stdin.end(prompt);
+		});
+	// Codex prints progress on stdout: only the last-message file holds the answer. It lives in the data folder and goes at once.
+	const file = path.join(store.DIR, `draft-${crypto.randomBytes(4).toString('hex')}.txt`);
+	return new Promise((resolve, reject) => {
+		const child = runCli(codex.CODEX_BIN, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-last-message', file, '-'], { cwd: HOME, timeout: 180000, maxBuffer: 4 << 20 }, (err, _out, errOut) => {
+			let text = '';
+			try {
+				text = fs.readFileSync(file, 'utf8');
+			} catch {}
+			fs.rmSync(file, { force: true });
+			if (err) return reject(fail(err, errOut));
+			try {
+				resolve(parseDraft(text));
+			} catch (e) {
+				reject(e);
+			}
+		});
 		child.stdin.end(prompt);
 	});
+}
+function draftSpec(card) {
+	const digest = card.agent === 'codex' ? codex.digest(card) : observedOf(card) ? observedOf(card).digest(card) : transcriptDigest(card);
+	return runDrafter(`You summarise a coding-agent session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${digest}`);
+}
+/** A new task from the user's own words. The text goes to the drafter as it is: a URL in it is never fetched (Decision U6). */
+function draftTask(text) {
+	return runDrafter(
+		`You turn a short description into a task card for a coding agent.\n${SPEC_SCHEMA_HINT}\nAlso add "title": a short task title, at most 80 characters. "doing" may be an empty string.\nUse the language the user wrote in. Never invent files or tickets. Keep URLs as text; do not open them.\n\n---\n${text}`,
+	);
 }
 
 // ---------- HTTP ----------
@@ -738,6 +776,24 @@ async function api(req, res, url) {
 			return send(res, 502, { error: 'git failed: ' + String(e.message).split('\n')[0] });
 		}
 	}
+	if (M === 'POST' && p === '/api/draft-task') {
+		const b = await readBody(req);
+		const text = b ? String(b.text || '').trim().slice(0, 8000) : '';
+		if (!text) return send(res, 400, { error: 'text is required' });
+		try {
+			const d = await draftTask(text);
+			return send(res, 200, { title: String(d.title || '').trim().slice(0, 80), ...cleanSpec(d) });
+		} catch (e) {
+			return send(res, e.code === 'no-drafter' ? 400 : 502, { error: e.message, code: e.code });
+		}
+	}
+	if (M === 'GET' && p === '/api/repos/branches') {
+		// Local branches of a folder's repository, for the New task form's base branch. Not a repository = an empty list.
+		const cwd = expandHome(url.searchParams.get('cwd') || '');
+		if (!cwd || !isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder' });
+		const out = await changes.tryGit(cwd, ['for-each-ref', '--sort=-committerdate', 'refs/heads', '--format=%(refname:short)']);
+		return send(res, 200, { branches: (out || '').split('\n').filter(Boolean).slice(0, 200) });
+	}
 	if (M === 'POST' && p === '/api/cards') {
 		const b = await readBody(req);
 		const findRepo = !!(b && b.findRepo);
@@ -755,14 +811,25 @@ async function api(req, res, url) {
 		// A model name the board cannot pass on is an error, not a silent "default model".
 		const model = b.model === undefined || b.model === null || b.model === '' ? null : String(b.model);
 		if (model !== null && !/^[\w.\-/\[\]:]{1,60}$/.test(model)) return send(res, 400, { error: 'Model name: 1 to 60 characters, letters, digits and . _ - / [ ] :', code: 'bad-model' });
+		if (b.readOnly !== undefined && typeof b.readOnly !== 'boolean') return send(res, 400, { error: 'readOnly must be true or false', code: 'bad-request' });
+		if (b.submodules !== undefined && typeof b.submodules !== 'boolean') return send(res, 400, { error: 'submodules must be true or false', code: 'bad-request' });
+		const readOnly = !!b.readOnly;
+		if (readOnly && agent === 'opencode') return send(res, 400, { error: 'opencode has no read-only mode', code: 'no-read-only' });
+		const base = b.base === undefined || b.base === null || b.base === '' ? null : String(b.base);
+		if (base !== null && (!/^[A-Za-z0-9._/-]{1,100}$/.test(base) || base.startsWith('-') || base.includes('..')))
+			return send(res, 400, { error: 'Base branch: 1 to 100 characters, letters, digits and . _ / -, not starting with -', code: 'bad-base' });
+		const permissionMode = ['manual', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : readOnly && agent === 'claude' ? 'plan' : null;
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
 			labels,
 			spec: cleanSpec(b),
 			options: {
-				permissionMode: ['default', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : null,
+				permissionMode,
 				model,
+				readOnly,
+				base,
+				submodules: b.submodules !== false,
 				findRepo,
 				agent,
 				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".
@@ -918,7 +985,22 @@ async function api(req, res, url) {
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/draft-spec$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c || c.kind === 'board') return send(res, 404, { error: 'unknown session' });
-		return send(res, 200, cleanSpec(await draftSpec(c)));
+		try {
+			return send(res, 200, cleanSpec(await draftSpec(c)));
+		} catch (e) {
+			return send(res, e.code === 'no-drafter' ? 400 : 502, { error: e.message, code: e.code });
+		}
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/check$/))) {
+		// PM-F13: tick one "Done when" line. Keyed by the line's text, so editing the list keeps the other ticks.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = await readBody(req);
+		if (!b || typeof b.checked !== 'boolean' || !c.spec || !(c.spec.done || []).includes(b.item)) return send(res, 400, { error: 'item must be one of the card\'s "Done when" lines', code: 'bad-item' });
+		store.setCheck(c.key, b.item, b.checked);
+		const items = store.load().checks[c.key] || {};
+		c.checks = { done: c.spec.done.filter((x) => items[x]).length, total: c.spec.done.length, items };
+		return send(res, 200, c.checks);
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/done$/))) {
 		// Phase R: Mark as done in the pane or drawer: every current item of the card is seen; the card leaves In Review
@@ -1271,7 +1353,7 @@ server.on('upgrade', (req, socket, head) => {
 async function taskWorktree(bc, say) {
 	if (!bc.options.worktree) return null;
 	try {
-		const w = await worktrees.add(bc.cwd, bc.title);
+		const w = await worktrees.add(bc.cwd, bc.title, { base: bc.options.base || undefined, submodules: bc.options.submodules !== false });
 		say(`\x1b[2mworktree ${tildify(w.path)} on ${w.branch} (from ${w.base})${w.fallback ? ' — in the data folder: ../ paths differ' : ''}\x1b[0m\n`);
 		return { path: w.path, branch: w.branch, base: w.base };
 	} catch (e) {
@@ -1519,7 +1601,8 @@ async function openTerminal(ws, q) {
 		const bc = store.load().cards.find((x) => x.id === card.boardCard);
 		if (!bc) return ws.close();
 		const a = ['--bg', '-n', bc.title];
-		if (bc.options.permissionMode) a.push('--permission-mode', bc.options.permissionMode);
+		// `default` left Claude's --permission-mode choices; an old card that saved it uses the user's own setting.
+		if (bc.options.permissionMode && bc.options.permissionMode !== 'default') a.push('--permission-mode', bc.options.permissionMode);
 		if (bc.options.model) a.push('--model', bc.options.model);
 		a.push(promptArg(firstPrompt(bc), bc.id));
 		const w = await taskWorktree(bc, say);

@@ -2239,3 +2239,83 @@ body.resizing {
 .menu-pane .menu-item[aria-checked='true']::before {
 	content: '✓ ';
 }
+
+/* New task form (Phase U batch C) */
+.describe {
+	margin-bottom: 8px;
+}
+.describe label {
+	margin-bottom: 6px;
+}
+.tpl-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 12px;
+	flex-wrap: wrap;
+}
+.tpl-row .chips {
+	flex: 0 1 auto;
+}
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-bottom: 10px;
+}
+.field-label {
+	color: var(--fg-2);
+	font-size: 12px;
+}
+.seg.h10 {
+	height: 40px;
+	align-self: flex-start;
+}
+.seg.h10 .seg-btn {
+	padding: 0 16px;
+	font-size: 13px;
+}
+.seg-btn:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.form-warn {
+	background: var(--needs-bg);
+	color: var(--needs);
+	border-radius: 6px;
+	padding: 6px 8px;
+	font-size: 12px;
+	line-height: 1.4;
+	margin: -4px 0 10px;
+}
+details.adv {
+	margin-bottom: 10px;
+}
+details.adv > summary {
+	cursor: pointer;
+	color: var(--fg-2);
+	font-size: 12px;
+	margin-bottom: 8px;
+}
+details.adv > summary:focus-visible {
+	outline: 2px solid var(--working);
+	outline-offset: 2px;
+}
+.checklist {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.checklist .toggle {
+	white-space: normal;
+	align-items: flex-start;
+	margin-bottom: 4px;
+	color: var(--fg);
+}
+.checklist input:checked + span {
+	color: var(--fg-2);
+	text-decoration: line-through;
+}
+.chip.checks {
+	font-variant-numeric: tabular-nums;
+}

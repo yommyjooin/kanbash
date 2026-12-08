@@ -482,6 +482,7 @@ function cardHtml(c, inPane) {
 		<div class="card-meta">${stateChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
+		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
@@ -903,6 +904,25 @@ document.addEventListener('click', (e) => {
 	if (el) navigator.clipboard.writeText(el.dataset.copy).then(() => toast(t('misc.copied')));
 });
 
+/** PM-F13: the card's "Done when" lines as checkboxes. A tick saves at once, keyed by the line's text. */
+function checklist(c) {
+	const items = (c.spec && c.spec.done) || [];
+	if (!items.length) return '<span class="muted">—</span>';
+	const on = (c.checks && c.checks.items) || {};
+	return `<ul class="checklist" data-ckey="${esc(c.key)}">${items.map((x) => `<li><label class="toggle"><input type="checkbox" data-check="${esc(x)}" ${on[x] ? 'checked' : ''} /> <span>${esc(x)}</span></label></li>`).join('')}</ul>`;
+}
+document.addEventListener('change', async (e) => {
+	const box = e.target.closest && e.target.closest('input[data-check]');
+	if (!box) return;
+	const key = box.closest('[data-ckey]').dataset.ckey;
+	try {
+		await api(`/api/cards/${encodeURIComponent(key)}/check`, { method: 'POST', body: { item: box.dataset.check, checked: box.checked } });
+		refresh();
+	} catch (err) {
+		box.checked = !box.checked;
+		toast(err.message);
+	}
+});
 function renderOverview(c) {
 	const s = c.spec || {};
 	const how = [];
@@ -930,7 +950,7 @@ function renderOverview(c) {
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.tab'))}</h3>${
 			c.spec
-				? `<div class="kv"><div>${esc(t('spec.dosShort'))}</div><div>${list(s.dos)}</div><div>${esc(t('spec.donts'))}</div><div>${list(s.donts)}</div><div>${esc(t('spec.done'))}</div><div>${list(s.done)}</div></div>`
+				? `<div class="kv"><div>${esc(t('spec.dosShort'))}</div><div>${list(s.dos)}</div><div>${esc(t('spec.donts'))}</div><div>${list(s.donts)}</div><div>${esc(t('spec.done'))}</div><div>${checklist(c)}</div></div>`
 				: `<div class="muted">${esc(t('drawer.noSpec'))}</div>`
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.verify'))}</h3><ul class="clean">${how.join('') || '<li class="muted">—</li>'}</ul></div>
@@ -1053,13 +1073,14 @@ function renderSpec(c, draft, quiet) {
 	$('#tab-spec').innerHTML = `
 		<div class="notice" style="margin-bottom:10px">${esc(d.note)}</div>
 		<div class="row" style="margin-bottom:12px">
-			${c.kind !== 'board' && board.clis && board.clis.claude ? `<button class="btn" id="specDraft" title="${esc(t('spec.draftTip'))}">${esc(t('spec.draftBtn'))}</button>` : ''}
+			${c.kind !== 'board' && board.drafter ? `<button class="btn" id="specDraft" title="${esc(t('spec.draftTip', { name: board.drafter === 'codex' ? 'Codex' : 'Claude (haiku)' }))}">${esc(t('spec.draftBtn'))}</button>` : ''}
 			<span class="muted small" id="specMsg">${esc(quiet ? '' : draft ? t('spec.draftNote') : c.spec ? '' : t('spec.none'))}</span>
 			<span class="spacer"></span>
 			<button class="btn" id="specSave">${esc(t('spec.save'))}</button>
 			${d.kind === 'type' ? `<button class="btn primary" id="specSend">${esc(t('spec.send'))}</button>` : ''}
 			${d.kind === 'copy' ? `<button class="btn" id="specCopy">${esc(t('spec.copy'))}</button>` : ''}
 		</div>
+		${c.spec && c.spec.done && c.spec.done.length && !draft ? `<div class="sec"><h3>${esc(t('spec.done'))}</h3>${checklist(c)}<div class="muted small">${esc(t('spec.checksHint'))}</div></div>` : ''}
 		<form id="specForm">${SPEC_FIELDS.map(([k, labelKey, rows]) => `<label>${esc(t(labelKey))}<textarea name="${k}" rows="${rows}">${esc(val(k))}</textarea></label>`).join('')}</form>`;
 	const save = async () => {
 		await api(`/api/cards/${encodeURIComponent(c.jobId || c.key)}/spec`, { method: 'PUT', body: formSpec() });
@@ -3196,6 +3217,7 @@ window.addEventListener('langchange', () => {
 	applyPanel();
 	renderPaneCount();
 	renderFindRepoNote();
+	syncMode();
 	if (board) {
 		renderBoard();
 		renderInbox();
@@ -3525,7 +3547,95 @@ function syncFindRepo() {
 	$('#findRepoNote').hidden = !on;
 	// "Find the repository" starts outside any repository, so there is nothing to branch a worktree from.
 	$('#ownWorktree').disabled = on;
+	syncAdv();
 }
+// Mode (PM-F7): Edit or Read-only for every agent; the server maps it to each agent's own read-only switch.
+let newMode = 'edit';
+let doneWarned = false;
+function setMode(mode) {
+	newMode = mode;
+	for (const b of $('#modeSeg').querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+	// Nothing to isolate when the agent will not change files; Edit leaves the box as the user set it.
+	if (mode === 'readonly') $('#ownWorktree').checked = false;
+	syncAdv();
+}
+function syncMode() {
+	const ro = $('#modeSeg [data-mode="readonly"]');
+	const none = $('#newForm').agent.value === 'opencode';
+	ro.disabled = none;
+	ro.title = none ? t('newTask.noReadOnly') : t('newTask.modeReadTip');
+	if (none && newMode === 'readonly') setMode('edit');
+}
+$('#modeSeg').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-mode]');
+	if (b && !b.disabled) setMode(b.dataset.mode);
+});
+// Base branch and submodules only mean something when the task gets its own worktree.
+function syncAdv() {
+	const wt = $('#ownWorktree').checked && !$('#findRepo').checked;
+	$('#baseWrap').hidden = !wt;
+	$('#subWrap').hidden = !wt;
+	if (wt) loadBranches();
+}
+let branchesFor = null;
+async function loadBranches() {
+	const cwd = $('#newForm').cwd.value.trim();
+	if (!cwd || cwd === branchesFor) return;
+	branchesFor = cwd;
+	try {
+		const r = await api('/api/repos/branches?cwd=' + encodeURIComponent(cwd));
+		if (branchesFor === cwd) $('#baseList').innerHTML = r.branches.map((b) => `<option value="${esc(b)}"></option>`).join('');
+	} catch {
+		$('#baseList').innerHTML = '';
+	}
+}
+$('#newForm').cwd.addEventListener('change', syncAdv);
+$('#ownWorktree').addEventListener('change', syncAdv);
+// Templates fill empty fields only; the lines come from i18n in the current language.
+function applyTemplate(id) {
+	const f = $('#newForm');
+	for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && I18N.en[`tpl.${id}.${k}`] !== undefined) f[k].value = t(`tpl.${id}.${k}`);
+	if (id === 'investigate' && !$('#modeSeg [data-mode="readonly"]').disabled) setMode('readonly');
+}
+$('#tplChips').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-tpl]');
+	if (b) applyTemplate(b.dataset.tpl);
+});
+function syncDrafter() {
+	const has = !!(board && board.drafter);
+	$('#btnDraft').hidden = !has;
+	$('#draftMsg').textContent = has ? '' : t('newTask.draftNone');
+}
+// The text goes to the drafter as it is: a ticket URL in it is never fetched (Decision U6).
+$('#btnDraft').addEventListener('click', async () => {
+	const text = $('#describe').value.trim();
+	const msg = $('#draftMsg');
+	$('#newError').textContent = '';
+	if (!text) {
+		msg.textContent = t('newTask.draftNeedText');
+		return $('#describe').focus();
+	}
+	const btn = $('#btnDraft');
+	btn.disabled = true;
+	msg.textContent = t('newTask.drafting');
+	try {
+		const d = await api('/api/draft-task', { method: 'POST', body: { text } });
+		const f = $('#newForm');
+		if (!f.title.value.trim()) f.title.value = d.title || '';
+		if (!f.goal.value.trim()) f.goal.value = d.goal || text;
+		for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && d[k] && d[k].length) f[k].value = d[k].join('\n');
+		if (f.done.value.trim()) $('#doneWarn').hidden = true;
+		msg.textContent = t('newTask.drafted');
+	} catch (err) {
+		msg.textContent = '';
+		$('#newError').textContent = t('spec.draftFail', { msg: err.message });
+	} finally {
+		btn.disabled = false;
+	}
+});
+$('#newDone').addEventListener('input', () => {
+	if ($('#newDone').value.trim()) $('#doneWarn').hidden = true;
+});
 // Phase 2b: the agent picks the model list; permission modes are Claude's only.
 // Codex's list comes from its own model cache (board.codexModels); the field also takes any other name.
 // Phase 5: opencode and Antigravity have no model list; opencode's interactive start takes no model at all.
@@ -3546,20 +3656,25 @@ function syncAgent() {
 	}
 	const held = agent !== 'claude' && board.hostedVia === 'board';
 	$('#hostedNote').hidden = !held;
+	syncMode();
 }
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	$('#newModal').hidden = false;
 	$('#newError').textContent = '';
+	doneWarned = false;
+	$('#doneWarn').hidden = true;
+	syncDrafter();
 	for (const id of ['codex', ...Object.keys(OBSERVED_UI)]) {
 		const opt = $('#newForm').agent.querySelector(`option[value="${id}"]`);
 		opt.disabled = !(board.clis && board.clis[id]);
 		opt.textContent = opt.disabled ? t('newTask.cliMissing', { agent: agentLabel(id) }) : agentLabel(id);
 	}
 	syncAgent();
+	syncAdv();
 	loadRepos();
-	$('#newForm').title.focus();
+	$('#describe').focus();
 });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
@@ -3567,9 +3682,24 @@ $('#newForm').addEventListener('submit', async (e) => {
 	const body = Object.fromEntries(new FormData(e.target));
 	body.findRepo = $('#findRepo').checked;
 	body.worktree = $('#ownWorktree').checked && !body.findRepo;
+	// U3: an empty "Done when" is a warning, never a block: the second submit goes through.
+	if (!String(body.done || '').trim() && !doneWarned) {
+		doneWarned = true;
+		$('#doneWarn').hidden = false;
+		$('#doneWarn').scrollIntoView({ block: 'nearest' });
+		return $('#newDone').focus();
+	}
+	body.readOnly = newMode === 'readonly';
+	body.submodules = $('#newSub').checked;
+	if (!body.worktree || !body.base) delete body.base;
+	if (!body.worktree) delete body.submodules;
+	if (body.agent !== 'claude') body.permissionMode = '';
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
+		setMode('edit');
+		branchesFor = null;
+		$('#newAdv').open = false;
 		syncFindRepo();
 		syncAgent();
 		$('#newModal').hidden = true;

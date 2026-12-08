@@ -459,7 +459,34 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 
 ## Spec drafting
 
-"Draft from transcript" sends a digest (first request, latest prompt, task list, last reply) to `claude -p --model haiku` with tools off. It always uses Claude, so the button is hidden when the Claude CLI is missing. Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and for an up-to-date plan or todo list in the agent's own tool, so the card can track it.
+One drafter serves two buttons. It uses `claude -p --model haiku` with tools off when the Claude CLI is found. Otherwise it uses `codex exec --sandbox read-only` and reads only the last message. With neither CLI, both Draft buttons are hidden and the API answers 400 `no-drafter`. `GET /api/board` reports `drafter` as `claude`, `codex` or `null`.
+
+| Button | Where | Input | API |
+| --- | --- | --- | --- |
+| Draft from transcript | Spec tab of a card | A digest: first request, latest prompt, task list, last reply | `POST /api/cards/:key/draft-spec` |
+| Draft the card | New task form | The text you typed, as it is. A URL in it goes to the drafter and is never fetched | `POST /api/draft-task` `{ text }` returns `title, goal, dos, donts, done, verify` |
+
+Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and for an up-to-date plan or todo list in the agent's own tool, so the card can track it.
+
+## New task form
+
+Top to bottom:
+
+1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
+2. **Templates**: Bug fix, Feature, Refactor, Investigate, Docs. A template fills empty fields only, in the interface language. Investigate also sets Mode to Read-only.
+3. Agent, repository, title, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
+4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
+5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree), labels.
+
+| Mode | Claude | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Read-only | `--permission-mode plan`, unless Advanced sets a mode | `--sandbox read-only` | `--mode plan` |
+
+`POST /api/cards` accepts `readOnly` (boolean), `base` (a branch name, else 400 `bad-base`) and `submodules` (boolean). `GET /api/repos/branches?cwd=` lists the local branches of a folder's repository.
+
+## Review checklist
+
+Each "Done when" line has a checkbox in the card drawer (Overview and the To do tab). A tick saves at once, keyed by the line's text, so editing the list keeps the other ticks. The card shows "n/m" (with a check mark when all are done). `POST /api/cards/:key/check` `{ item, checked }`: 400 `bad-item` when the item is not a current "Done when" line, 404 for an unknown card.
 
 ## How to check
 
