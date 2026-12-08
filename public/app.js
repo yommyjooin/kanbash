@@ -1080,7 +1080,7 @@ function createPane(spec) {
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
 		const a = e.target.dataset.pa;
 		if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
-		else if (a === 'close') closePane(id);
+		else if (a === 'close') closePaneByUser(id);
 		else if (a === 'max') toggleMax(id);
 		else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
 		else if (a === 'changes') openChangesPane(p.key);
@@ -1129,6 +1129,11 @@ function closePane(id) {
 	renderLayout();
 	if (focusedId) focusPane(focusedId);
 	renderBoard();
+}
+/** The user's X on a pane: closing the last one folds the whole panel away (Gini, 2026-12-09). */
+function closePaneByUser(id) {
+	closePane(id);
+	if (!panes.size) showPanel(false);
 }
 function toggleMax(id) {
 	maxedId = maxedId === id ? null : id;
@@ -1382,7 +1387,7 @@ function showPicker(p) {
 		const it = e.target.closest('[data-key]');
 		if (it) assignPane(p, { kind: 'card', key: it.dataset.key });
 		else if (e.target.closest('[data-shell]')) assignPane(p, { kind: 'shell', cwd: promptCwd() });
-		else if (e.target.closest('[data-close]')) closePane(p.id);
+		else if (e.target.closest('[data-close]')) closePaneByUser(p.id);
 	};
 	draw();
 	p.redrawOverlay = draw;
