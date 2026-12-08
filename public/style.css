@@ -1702,8 +1702,16 @@ body.no-changes #dTabs [data-tab='changes'] {
 	align-items: center;
 	gap: 8px;
 }
-.host-head select.input {
+.host-ctrl {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.host-ctrl select.input {
 	width: auto;
+	min-width: 0;
+	flex: 0 1 200px;
 }
 .host-row .copy {
 	word-break: break-all;

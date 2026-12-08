@@ -2218,7 +2218,8 @@ function renderHosts() {
 	el.innerHTML = hostsData
 		.map(
 			(h) => `<div class="host-row">
-			<div class="host-head"><span class="mono">${esc(h.host)}</span><span class="muted small">${esc(t('host.repos', { n: h.repos }))}</span><span class="spacer"></span>
+			<div class="host-head"><span class="mono">${esc(h.host)}</span><span class="muted small">${esc(t('host.repos', { n: h.repos }))}</span></div>
+			<div class="host-ctrl">
 				<select class="input" data-hsvc="${esc(h.host)}" aria-label="${esc(t('host.service'))}">${['github', 'gitlab', 'bitbucket', 'none']
 					.map((s) => `<option value="${s}" ${s === h.service ? 'selected' : ''}>${esc(t('host.svc.' + s))}${s === h.detected && s !== 'none' ? ' ✓' : ''}</option>`)
 					.join('')}</select>

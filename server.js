@@ -149,6 +149,15 @@ function inbox(cards, s) {
 	return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }
 
+/**
+ * A card's repositories. Right after a start the poll has not resolved them yet: then (none known, or the wanted one
+ * missing) wait for git instead of answering "not listed".
+ */
+async function cardRepos(c, want) {
+	const repos = c.repos || changes.reposOf(c);
+	if (repos.length && (!want || repos.some((r) => r.top === want))) return repos;
+	return changes.reposReady(c);
+}
 function findCard(key) {
 	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key);
 }
@@ -262,7 +271,7 @@ async function api(req, res, url) {
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = M === 'PUT' ? await readBody(req) : null;
 		if (M === 'PUT' && !b) return send(res, 400, { error: 'body must be JSON' });
-		const repos = c.repos || changes.reposOf(c);
+		const repos = await cardRepos(c, b ? b.repo : url.searchParams.get('repo'));
 		const top = (b ? b.repo : url.searchParams.get('repo')) || changes.defaultRepo(repos);
 		if (!top || !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
 		const cd = await changes.commonDir(top);
@@ -296,7 +305,7 @@ async function api(req, res, url) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		// A view names one of the card's repositories; never a free path (P2b).
-		const repos = c.repos || changes.reposOf(c);
+		const repos = await cardRepos(c, url.searchParams.get('repo'));
 		let top = url.searchParams.get('repo') || changes.defaultRepo(repos);
 		if (url.searchParams.get('repo') && !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
 		if (!top) {
@@ -380,7 +389,8 @@ async function api(req, res, url) {
 	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
 		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
 		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
-		const tops = [...new Set(lastBoard.cards.filter((c) => !c.archived).flatMap((c) => (c.repos || []).map((r) => r.top)))];
+		const cards = lastBoard.cards.filter((c) => !c.archived);
+		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))];
 		if (M === 'GET') return send(res, 200, { hosts: await hosting.hosts(tops, url.searchParams.get('check') === '1') });
 		const b = await readBody(req);
 		if (!b || typeof b.host !== 'string') return send(res, 400, { error: 'host is required', code: 'bad-host' });
@@ -457,7 +467,7 @@ async function api(req, res, url) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
-		const repos = changes.reposOf(c);
+		const repos = await cardRepos(c, b.repo);
 		let folder = c.cwd;
 		if (b.repo) {
 			if (!repos.some((r) => r.top === b.repo)) return send(res, 404, { error: 'not one of this session\'s repositories', code: 'not-listed' });
