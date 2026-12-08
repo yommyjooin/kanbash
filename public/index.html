@@ -21,7 +21,6 @@
 			</div>
 			<div class="counts" id="counts"></div>
 			<input id="filter" class="input" data-i18n-placeholder="top.search" placeholder="이름·폴더·브랜치 검색" />
-			<select id="labelFilter" class="input" data-i18n-title="label.filterTip" title="이 라벨이 붙은 카드만 보여 줍니다"></select>
 			<div class="spacer"></div>
 			<div class="menu-wrap">
 				<button class="btn" id="btnAgents" aria-haspopup="true" aria-expanded="false" data-i18n="top.agents" data-i18n-title="top.agentsTip" title="에이전트 버전 · 업데이트">에이전트</button>
@@ -50,6 +49,15 @@
 
 		<div class="main" id="main">
 			<div class="board-area" id="boardArea">
+				<!-- PM-F2: filter row. The search box stays in the top bar. -->
+				<div class="filter-row" id="filterRow">
+					<div class="agent-toggles" id="agentToggles" role="group" data-i18n-aria-label="filter.agents" aria-label="에이전트"></div>
+					<select id="repoFilter" class="input" data-i18n-title="filter.repoTip" data-i18n-aria-label="filter.repoTip" title="이 저장소의 카드만 보여 줍니다"></select>
+					<select id="labelFilter" class="input" data-i18n-title="label.filterTip" data-i18n-aria-label="label.filterTip" title="이 라벨이 붙은 카드만 보여 줍니다"></select>
+					<div class="spacer"></div>
+					<button type="button" class="btn small" id="clearFilters" data-i18n="filter.clear" hidden>필터 지우기</button>
+					<span class="muted small" id="filterCount" role="status"></span>
+				</div>
 				<main class="board" id="board"></main>
 				<!-- Phase G: the same cards as a small office (public/office.js) -->
 				<section class="office" id="office" hidden>
@@ -371,6 +379,8 @@
 
 		<!-- Menu of one pane's secondary actions (opened by the pane head's ⋯) -->
 		<div class="menu menu-pane" id="paneMenu" role="menu" hidden></div>
+		<div class="menu menu-pane" id="colMenu" role="menu" hidden></div>
+		<div class="sr-only" id="moveLive" role="status" aria-live="assertive"></div>
 
 		<script src="/vendor/xterm.js"></script>
 		<script src="/vendor/addon-fit.js"></script>

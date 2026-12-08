@@ -115,6 +115,39 @@ A badge shows each card's agent when the board has more than one. Claude Code an
 | Idle | Claude: the session process is alive, nothing pending. Codex, opencode, Antigravity: the session wrote in the last 2 hours (they report no process state) |
 | Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
+### Filter row
+
+The row sits under the top bar, in the Board view. The search box stays in the top bar.
+
+| Control | What it does |
+| --- | --- |
+| Agent circles | One per agent on the board. Click one to hide or show that agent's cards. A dim circle is hidden |
+| Repository | "All repositories" or one repository |
+| Labels | "All labels" or one label |
+| Clear filters | Shown only while a filter is on. Resets agents, repository and label |
+| Showing n of m | Cards shown out of all cards on the board |
+
+The filters apply to the Office view too and are saved in the browser.
+
+### Stale signals and long Done lists
+
+| Where | Signal |
+| --- | --- |
+| In Progress card, nothing written for 30 minutes | Chip "Quiet 45m" |
+| Idle card, nothing written for 3 days | Chip "Idle 3d" |
+| Done column | The 20 newest cards. "Show n more" opens the rest until the page reloads |
+
+### Bulk actions
+
+Both are manual. Nothing archives or marks by itself.
+
+| Where | Action | API |
+| --- | --- | --- |
+| Done column ⋯ | "Archive Done older than…": pick 1, 7 or 30 days, then confirm. The toast has "Undo" | `POST /api/cards/archive-bulk` `{ olderThanDays }` (1 to 365; else 400 `bad-days`) → `{ archived, keys }` |
+| In Review column ⋯ | "Mark all results reviewed". Questions and approvals stay | `POST /api/review/done-results` → `{ marked }` |
+
+The archive skips cards that are working, in review or in the backlog. Undo calls `unarchive` on each returned key.
+
 ## Subagents
 
 Each card lists up to 6 running or failed subagents and counts the rest. Click a row for the full list (the "Agents · messages" tab, filterable).
@@ -224,6 +257,8 @@ Click a card to open its session in the panel. Each session gets its own pane.
 | --- | --- |
 | Open a session | Click its card. An open session gets focus instead of a second pane |
 | Split where you want | Drag a card onto a pane: left/right/top/bottom edge splits that side; centre replaces |
+| Move a pane | Drag its title bar onto another pane. The blue box shows the side it lands on. Dropping on its own place does nothing |
+| Move a pane with the keyboard | Pane ⋯ → "Move pane…". Arrow keys pick the spot: the same arrow again goes to the next pane. Enter drops, Esc cancels. A screen reader announces each spot |
 | Split the focused pane | ⌘\\ / Ctrl+\\ (right), ⌘⇧\\ / Ctrl+Shift+\\ (down), or the pane header buttons |
 | Resize | Drag any divider, and the bar between board and panel |
 | Maximize one pane | ⌘⇧Enter / Ctrl+Shift+Enter, or ⤢ |
@@ -238,6 +273,8 @@ The layout, panel size and dock side are saved in the browser and restored on re
 | Finished interactive session | `claude --bg --resume <sessionId>`, then attach |
 | Interactive session still running elsewhere | Asks first: resuming makes a **copy** session (the CLI says so) |
 | Backlog card | "Start session" runs `claude --bg -n <title>` with the spec as the first prompt, then attaches |
+
+A moved pane keeps its session: the terminal is not reconnected. Only its place in the layout changes.
 
 Closing a pane detaches only. A background session keeps running.
 
@@ -330,7 +367,7 @@ Free-text labels group cards without an issue tracker (for example a client, a t
 | New task | "Labels" field, comma-separated |
 | Overview tab (card ⓘ) | Edit the list, then Save; an empty list clears it |
 | Card | Outlined chips; click one to filter by it, click again to clear |
-| Top bar | "All labels" list filters the board; with no labels yet it says where to add them |
+| Filter row | "All labels" list filters the board; with no labels yet it says where to add them |
 
 Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicates with other letter case are dropped. Labels live in `board.json` only, never in a repository or an agent's files. A backlog card's labels move to its session when it starts.
 

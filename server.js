@@ -1050,6 +1050,35 @@ async function api(req, res, url) {
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, { writer: c.agent === 'codex' && c.sessionId ? await codex.writer(c.sessionId) : null });
 	}
+	if (M === 'POST' && p === '/api/cards/archive-bulk') {
+		// PM-F18: a manual button only (decision U8); nothing archives by itself. Same per-card path as "Archive".
+		const b = await readBody(req);
+		const days = b && b.olderThanDays;
+		if (!Number.isInteger(days) || days < 1 || days > 365) return send(res, 400, { error: 'olderThanDays must be a whole number from 1 to 365', code: 'bad-days' });
+		await board();
+		const cutoff = Date.now() - days * 86400000;
+		const keys = lastBoard.cards.filter((c) => c.column === 'done' && !c.archived && c.updatedAt && Date.parse(c.updatedAt) < cutoff).map((c) => c.key);
+		for (const k of keys) store.setArchived(k, true);
+		await board();
+		events.ping();
+		return send(res, 200, { archived: keys.length, keys });
+	}
+	if (M === 'POST' && p === '/api/review/done-results') {
+		// PM-F18: "Mark all results reviewed". Only result checks; a question or an approval keeps its card in In Review.
+		await board();
+		let marked = 0;
+		for (const c of lastBoard.cards) {
+			if (c.archived || c.column !== 'needs') continue;
+			for (const n of c.needs || []) {
+				if (n.kind !== 'result' || n.msg) continue;
+				store.dismiss(itemId(c, n));
+				marked++;
+			}
+		}
+		await board();
+		events.ping();
+		return send(res, 200, { marked });
+	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
 		store.setArchived(decodeURIComponent(m[1]), m[2] === 'archive');
 		return send(res, 200, { ok: true });

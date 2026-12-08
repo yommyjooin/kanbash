@@ -125,9 +125,16 @@ function cardByKey(key) {
 	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
 
-// Label filter (Phase L): one label at a time; '' shows every card. Kept across reloads.
+// Filter row (PM-F2): agents, repository, label. All kept across reloads; the search box stays in the top bar.
+// Label: one at a time; '' shows every card.
 let labelFilter = store.get('cb_label', '');
 const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
+// Agents switched off. Storing the off ones keeps a newly seen agent visible.
+let agentOff = new Set(store.get('cb_agents_off', []));
+let repoFilter = store.get('cb_repo', '');
+const repoNameOf = (c) => c.repoName || short(c.cwd);
+const presentAgents = () => [...new Set([...Object.keys(AGENT_LABELS), ...(board.agents || [])])].filter((a) => (board.agents || []).includes(a));
+const filtersActive = () => !!(labelFilter || repoFilter || presentAgents().some((a) => agentOff.has(a)));
 
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
@@ -135,6 +142,8 @@ function visibleCards() {
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
 		if (labelFilter && !hasLabel(c, labelFilter)) return false;
+		if (agentOff.has(c.agent)) return false;
+		if (repoFilter && repoNameOf(c) !== repoFilter) return false;
 		if (!q) return true;
 		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
@@ -162,6 +171,64 @@ function setLabelFilter(l) {
 	renderBoard();
 }
 $('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+
+function renderRepoFilter() {
+	const names = new Set(board.cards.map(repoNameOf).filter(Boolean));
+	if (repoFilter) names.add(repoFilter);
+	const html = `<option value="">${esc(t('filter.allRepos'))}</option>` + [...names].sort((a, b) => a.localeCompare(b)).map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+	const sel = $('#repoFilter');
+	if (sel.dataset.html !== html) {
+		sel.innerHTML = html;
+		sel.dataset.html = html;
+	}
+	sel.value = repoFilter;
+}
+/** One toggle per agent on the board. Ring solid: these are choices, not a watch-only mark. */
+function renderAgentToggles() {
+	const html = presentAgents()
+		.map((a) => {
+			const on = !agentOff.has(a);
+			const name = agentLabel(a);
+			const initials = AGENT_INITIALS[a] || name.slice(0, 2).toUpperCase();
+			return `<button type="button" class="agent-toggle" data-agent="${esc(a)}" aria-pressed="${on}" aria-label="${esc(name)}" title="${esc(t(on ? 'filter.agentOn' : 'filter.agentOff', { agent: name }))}"><span class="avatar agent-${esc(a)}" style="--size:24px" aria-hidden="true">${esc(initials)}</span></button>`;
+		})
+		.join('');
+	const box = $('#agentToggles');
+	if (box.dataset.html !== html) {
+		box.innerHTML = html;
+		box.dataset.html = html;
+	}
+	box.hidden = !html;
+}
+function renderFilterRow(shown) {
+	renderRepoFilter();
+	renderAgentToggles();
+	const total = board.cards.filter((c) => !c.archived || $('#showArchived').checked).length;
+	$('#clearFilters').hidden = !filtersActive();
+	$('#filterCount').textContent = t('filter.count', { n: shown, m: total });
+}
+$('#agentToggles').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-agent]');
+	if (!b) return;
+	agentOff.has(b.dataset.agent) ? agentOff.delete(b.dataset.agent) : agentOff.add(b.dataset.agent);
+	store.set('cb_agents_off', [...agentOff]);
+	renderBoard();
+	$(`#agentToggles [data-agent="${b.dataset.agent}"]`).focus(); // the row redraws; keep the keyboard on the toggle
+});
+$('#repoFilter').addEventListener('change', (e) => {
+	repoFilter = e.target.value;
+	store.set('cb_repo', repoFilter);
+	renderBoard();
+});
+$('#clearFilters').addEventListener('click', () => {
+	agentOff = new Set();
+	repoFilter = '';
+	labelFilter = '';
+	store.set('cb_agents_off', []);
+	store.set('cb_repo', '');
+	store.set('cb_label', '');
+	renderBoard();
+});
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
@@ -169,9 +236,117 @@ function labelsHtml(c) {
 		.join('')}</div>`;
 }
 
+// PM-F3: Done keeps its 20 newest; "Show more" opens the rest until the page reloads.
+const DONE_SHOWN = 20;
+let doneExpanded = false;
+const QUIET_MS = 30 * 60000; // In Progress with nothing written this long
+const IDLE_OLD_MS = 3 * 86400000;
+/** "45m", "2h", "3d": the largest whole unit. */
+function spanText(ms) {
+	const m = Math.floor(ms / 60000);
+	return m < 60 ? t('dur.m', { n: m }) : m < 2880 ? t('dur.h', { n: Math.floor(m / 60) }) : t('dur.d', { n: Math.floor(m / 1440) });
+}
+/** PM-F3: a quiet In Progress card (may be stuck) or one idle for days. Nothing for other cards. */
+function staleChip(c) {
+	const age = c.updatedAt ? Date.now() - Date.parse(c.updatedAt) : 0;
+	if (c.column === 'working' && age >= QUIET_MS) return `<span class="chip needs" title="${esc(t('card.quietTip', { m: Math.floor(age / 60000) }))}">${esc(t('card.quiet', { span: spanText(age) }))}</span>`;
+	if (c.column === 'idle' && age >= IDLE_OLD_MS) return `<span class="chip" title="${esc(t('card.idleOldTip', { d: Math.floor(age / 86400000) }))}">${esc(t('card.idleOld', { span: spanText(age) }))}</span>`;
+	return '';
+}
+
+// ---------- column menus (PM-F18): bulk actions, manual only (decision U8) ----------
+const COLUMN_MENUS = { done: [['archiveOlder', 'bulk.archiveItem']], needs: [['markResults', 'bulk.resultsItem']] };
+let colMenuFor = null;
+function closeColMenu(refocus) {
+	const btn = colMenuFor && $(`.col-more[data-col="${colMenuFor}"]`);
+	$('#colMenu').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	colMenuFor = null;
+}
+function openColMenu(btn) {
+	const col = btn.dataset.col;
+	if (colMenuFor === col && !$('#colMenu').hidden) return closeColMenu(true);
+	closeColMenu(false);
+	const menu = $('#colMenu');
+	menu.innerHTML = COLUMN_MENUS[col].map(([a, key]) => `<button type="button" class="menu-item" role="menuitem" data-ca="${a}">${esc(t(key))}</button>`).join('');
+	colMenuFor = col;
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#colMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-ca]');
+	if (!a) return;
+	closeColMenu(true);
+	if (a.dataset.ca === 'archiveOlder') archiveDoneOlder();
+	else markAllResults();
+});
+$('#colMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#colMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closeColMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#colMenu').hidden && !e.target.closest('#colMenu') && !e.target.closest('.col-more')) closeColMenu(false);
+});
+
+async function archiveDoneOlder() {
+	const got = await askDialog({
+		title: t('bulk.archiveTitle'),
+		choicesLabel: t('bulk.olderThan'),
+		choices: [1, 7, 30].map((n) => ({ value: String(n), label: tn('bulk.days', n) })),
+		choice: '7',
+		confirm: t('dlg.continue'),
+	});
+	if (got === null) return;
+	const days = Number(got);
+	const cutoff = Date.now() - days * 86400000;
+	const n = board.cards.filter((c) => c.column === 'done' && !c.archived && c.updatedAt && Date.parse(c.updatedAt) < cutoff).length;
+	if (!n) return toast(t('bulk.archiveNone', { days }));
+	if (!(await askDialog({ title: t('bulk.archiveTitle'), body: tn('bulk.archiveConfirm', n), confirm: t('bulk.archiveGo') }))) return;
+	try {
+		const r = await api('/api/cards/archive-bulk', { method: 'POST', body: { olderThanDays: days } });
+		toast(tn('bulk.archived', r.archived), {
+			label: t('bulk.undo'),
+			run: async () => {
+				await Promise.all(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' }).catch(() => {})));
+				refresh();
+			},
+		});
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
+}
+async function markAllResults() {
+	const n = board.cards.reduce((sum, c) => sum + (!c.archived && c.column === 'needs' ? (c.needs || []).filter((x) => x.kind === 'result' && !x.msg).length : 0), 0);
+	if (!n) return toast(t('bulk.resultsNone'));
+	if (!(await askDialog({ title: t('bulk.resultsItem'), body: tn('bulk.resultsConfirm', n), confirm: t('bulk.resultsGo') }))) return;
+	try {
+		const r = await api('/api/review/done-results', { method: 'POST' });
+		toast(tn('bulk.resultsDone', r.marked));
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
+}
+
 function renderBoard() {
 	renderLabelFilter();
 	const cards = visibleCards();
+	renderFilterRow(cards.length);
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
@@ -182,10 +357,16 @@ function renderBoard() {
 			.filter((c) => c.column === col.id)
 			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
 			.sort((a, b) => (col.id === 'needs' ? (a.reviewRank || 0) - (b.reviewRank || 0) : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
-		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
+		const hidden = col.id === 'done' && !doneExpanded ? Math.max(0, list.length - DONE_SHOWN) : 0;
+		const shownList = hidden ? list.slice(0, DONE_SHOWN) : list;
+		const body = $('#groupRepo').checked ? groupedHtml(shownList, openKeys) : shownList.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
+		const more = hidden ? `<button type="button" class="btn small show-more" data-showmore>${esc(tn('col.showMore', hidden))}</button>` : '';
+		const menu = COLUMN_MENUS[col.id]
+			? `<button type="button" class="col-more" data-col="${col.id}" aria-haspopup="menu" aria-expanded="${colMenuFor === col.id}" title="${esc(t('col.more'))}" aria-label="${esc(t('col.moreFor', { col: t(col.labelKey) }))}">⋯</button>`
+			: '';
 		return `<div class="column ${col.id}">
-			<div class="column-head"${col.id === 'idle' ? ` title="${esc(t('col.idleTip'))}"` : ''}>${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
-			<div class="column-body">${body || `<div class="empty">${esc(t('col.empty'))}</div>`}</div>
+			<div class="column-head"${col.id === 'idle' ? ` title="${esc(t('col.idleTip'))}"` : ''}>${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span>${menu}</div>
+			<div class="column-body">${body || `<div class="empty">${esc(t('col.empty'))}</div>`}${more}</div>
 		</div>`;
 	}).join('');
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
@@ -479,7 +660,7 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${stateChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
@@ -496,6 +677,12 @@ function cardHtml(c, inPane) {
 }
 
 $('#board').addEventListener('click', (e) => {
+	const cm = e.target.closest('.col-more');
+	if (cm) return openColMenu(cm);
+	if (e.target.closest('[data-showmore]')) {
+		doneExpanded = true;
+		return renderBoard();
+	}
 	const sub = e.target.closest('[data-sub]');
 	if (sub) {
 		highlightTool = sub.dataset.tool || null;
@@ -1310,6 +1497,7 @@ function createPane(spec) {
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
+	wirePaneDrag(el, id);
 	return p;
 }
 
@@ -1324,6 +1512,7 @@ function paneAction(p, a) {
 	else if (a === 'each') changesForEach(p);
 	else if (a === 'converse') openConverse(p.key);
 	else if (a === 'done') markDone(p.key);
+	else if (a === 'move') startMove(p);
 }
 
 // ---------- pane menu (UX-25): the pane head's small actions in one ⋯ menu ----------
@@ -1340,6 +1529,7 @@ function paneMenuItems(p) {
 		['each', t('pane.eachTip')],
 		p.kind === 'card' && canConverse(c) && ['converse', t('pane.converseTip')],
 		live && ['reconnect', t('pane.reconnect')],
+		panes.size > 1 && ['move', t('pane.move')],
 	].filter(Boolean);
 }
 function closePaneMenu(refocus) {
@@ -1562,8 +1752,13 @@ function focusPane(id, focusTerm = true) {
 	if (p.kind === 'card' && p.key) followFocus(p.key);
 }
 function focusNeighbor(dir) {
-	const cur = panes.get(focusedId);
-	if (!cur) return;
+	const id = neighborOf(focusedId, dir);
+	if (id) focusPane(id);
+}
+/** The pane nearest to `fromId` in an arrow direction; null when none lies that way. */
+function neighborOf(fromId, dir) {
+	const cur = panes.get(fromId);
+	if (!cur) return null;
 	const r0 = cur.el.getBoundingClientRect();
 	const cx = r0.left + r0.width / 2;
 	const cy = r0.top + r0.height / 2;
@@ -1580,7 +1775,7 @@ function focusNeighbor(dir) {
 		const d = horizontal ? Math.abs(x) + Math.abs(y) * 2 : Math.abs(y) + Math.abs(x) * 2;
 		if (!best || d < best.d) best = { d, id: p.id };
 	}
-	if (best) focusPane(best.id);
+	return best ? best.id : null;
 }
 
 function updatePaneHeads() {
@@ -1738,8 +1933,112 @@ function showDropBox(el, box) {
 function hideDropBox() {
 	if (dropBox) dropBox.remove();
 }
+// A pane lands on one of four halves, split along the diagonals; there is no "replace" slot for a pane.
+const SIDE_BOX = { left: [0, 0, 0.5, 1], right: [0.5, 0, 0.5, 1], top: [0, 0, 1, 0.5], bottom: [0, 0.5, 1, 0.5] };
+function paneSide(e, el) {
+	const r = el.getBoundingClientRect();
+	const x = (e.clientX - r.left) / r.width - 0.5;
+	const y = (e.clientY - r.top) / r.height - 0.5;
+	return Math.abs(x) > Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'top' : 'bottom';
+}
+let dragPaneId = null;
+function wirePaneDrag(el, id) {
+	const head = $('.pane-head', el);
+	// Only the title area drags: a press on a button leaves the head undraggable.
+	head.addEventListener('mousedown', (e) => (head.draggable = !e.target.closest('button') && panes.size > 1));
+	head.addEventListener('dragstart', (e) => {
+		dragPaneId = id;
+		e.dataTransfer.setData('text/x-pane-id', id);
+		e.dataTransfer.effectAllowed = 'move';
+		el.classList.add('dragging');
+	});
+	head.addEventListener('dragend', () => {
+		dragPaneId = null;
+		head.draggable = false;
+		el.classList.remove('dragging');
+		hideDropBox();
+	});
+}
+const layoutShape = (n) => (n.t === 'pane' ? n.id : `${n.dir}(${layoutShape(n.a)},${layoutShape(n.b)})`);
+/** Moves a pane's node in the layout tree. The pane's element, terminal and socket stay: only the layout is rebuilt. */
+function movePane(srcId, targetId, side) {
+	if (!layout || srcId === targetId || !panes.has(srcId) || !panes.has(targetId)) return false;
+	const dir = side === 'left' || side === 'right' ? 'row' : 'col';
+	const after = side === 'right' || side === 'bottom';
+	const leaf = { t: 'pane', id: srcId };
+	const next = replaceNode(replaceNode(layout, srcId, () => null), targetId, (n) => ({ t: 'split', dir, r: 0.5, a: after ? n : leaf, b: after ? leaf : n }));
+	if (layoutShape(next) === layoutShape(layout)) return false; // already there
+	layout = next;
+	maxedId = null;
+	renderLayout(); // fits every terminal on the next frame
+	focusPane(srcId, false);
+	return true;
+}
+
+// Keyboard way (UX-K3): ⋯ → Move pane…, arrows walk the drop spot, Enter drops, Esc cancels.
+let moveMode = null;
+function announceMove() {
+	const tp = panes.get(moveMode.target);
+	$('#moveLive').textContent = t('pane.moveAt', { side: t('pane.side.' + moveMode.side), title: paneTitle(tp) });
+}
+function showMoveBox() {
+	const tp = panes.get(moveMode.target);
+	showDropBox(tp.el, SIDE_BOX[moveMode.side]);
+	announceMove();
+}
+function startMove(p) {
+	const others = [...panes.values()].filter((x) => x.id !== p.id && x.el.offsetWidth);
+	if (!others.length) return;
+	moveMode = { src: p.id, target: others[0].id, side: 'right' };
+	p.el.classList.add('move-source');
+	showMoveBox();
+	$('#moveLive').textContent = t('pane.moveStart', { title: paneTitle(p) }) + ' ' + $('#moveLive').textContent;
+}
+function endMove(drop) {
+	if (!moveMode) return;
+	const m = moveMode;
+	moveMode = null;
+	hideDropBox();
+	const src = panes.get(m.src);
+	if (src) src.el.classList.remove('move-source');
+	if (drop && movePane(m.src, m.target, m.side)) $('#moveLive').textContent = t('pane.moved', { title: paneTitle(panes.get(m.src)) });
+	else $('#moveLive').textContent = t(drop ? 'pane.moveSame' : 'pane.moveCancel');
+	if (src && src.term) src.term.focus();
+}
+document.addEventListener(
+	'keydown',
+	(e) => {
+		if (!moveMode) return;
+		if (!panes.has(moveMode.src) || !panes.has(moveMode.target)) return endMove(false);
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		if (e.key === 'Escape') return endMove(false);
+		if (e.key === 'Enter') return endMove(true);
+		const side = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[e.key];
+		if (!side) return;
+		if (side !== moveMode.side) moveMode.side = side;
+		else {
+			// Same arrow again: walk to the pane beyond this one, landing on its near edge.
+			let next = neighborOf(moveMode.target, e.key);
+			if (next === moveMode.src) next = neighborOf(next, e.key);
+			if (next) {
+				moveMode.target = next;
+				moveMode.side = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }[side];
+			}
+		}
+		showMoveBox();
+	},
+	true,
+);
+
 function wireDrop(el, id) {
 	el.addEventListener('dragover', (e) => {
+		if (e.dataTransfer.types.includes('text/x-pane-id')) {
+			if (dragPaneId === id) return; // on its own place: not a target
+			e.preventDefault();
+			e.stopPropagation();
+			return showDropBox(el, SIDE_BOX[paneSide(e, el)]);
+		}
 		if (!e.dataTransfer.types.includes('text/x-card-key')) return;
 		e.preventDefault();
 		e.stopPropagation();
@@ -1749,6 +2048,14 @@ function wireDrop(el, id) {
 		if (!el.contains(e.relatedTarget)) hideDropBox();
 	});
 	el.addEventListener('drop', (e) => {
+		const pid = e.dataTransfer.getData('text/x-pane-id');
+		if (pid) {
+			hideDropBox();
+			e.preventDefault();
+			e.stopPropagation();
+			if (pid !== id) movePane(pid, id, paneSide(e, el));
+			return;
+		}
 		const key = e.dataTransfer.getData('text/x-card-key');
 		hideDropBox();
 		if (!key) return;
@@ -2629,8 +2936,9 @@ $('#btnDock').addEventListener('click', () => {
 	applyPanel();
 	saveLayout();
 });
-$('#btnShell').addEventListener('click', () => {
-	const cwd = promptCwd();
+$('#btnShell').addEventListener('click', async () => {
+	const cwd = await promptCwd();
+	if (!cwd) return; // cancelled
 	const f = panes.get(focusedId);
 	if (f && f.kind === 'empty') return assignPane(f, { kind: 'shell', cwd });
 	splitPane(focusedId, 'row', true, { kind: 'shell', cwd });
@@ -2687,6 +2995,7 @@ document.addEventListener(
 			return toggleChangesPane();
 		}
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
+		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
 			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
