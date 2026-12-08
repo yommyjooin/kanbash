@@ -218,7 +218,7 @@ function repoTabsHtml(repos, current, attr) {
 /** "+add −del · N files" on a card: branch totals from the server (plan changes-view P1). Click opens the Changes tab. */
 function diffstatHtml(c) {
 	const ch = c.changes;
-	if (!ch || !ch.files) return '';
+	if (!view.numbers || !ch || !ch.files) return '';
 	const multi = ch.repos && ch.repos.length > 1;
 	const tip = multi
 		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${t('changes.files', { n: r.files })}`).join('\n')
@@ -310,6 +310,7 @@ function renderDrawerHead(c) {
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
 	if (c.jobId && c.kind === 'background')
 		acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
 	);
@@ -323,6 +324,7 @@ $('#dActions').addEventListener('click', async (e) => {
 	try {
 		if (act === 'terminal') return openCardPane(c.key);
 		if (act === 'converse') return openConverse(c.key);
+		if (act === 'editor') return openEditor(c);
 		if (act === 'stop') {
 			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
@@ -720,6 +722,8 @@ let focusedId = null;
 let maxedId = null;
 let paneSeq = 0;
 const panel = Object.assign({ size: 45, dock: 'bottom', max: false, shown: false }, store.get('cb_panel', {}));
+// Per browser: Changes view and card numbers on/off (plan changes-view P4).
+const view = Object.assign({ changes: true, numbers: true }, store.get('cb_view', {}));
 // Terminal window: the same page with ?view=terminals shows only the terminal panel (see "terminal window" below).
 const POPOUT = new URLSearchParams(location.search).get('view') === 'terminals';
 if (POPOUT) {
@@ -911,17 +915,18 @@ function dragDivider(e, node, el, a, b, div) {
 	window.addEventListener('mouseup', up);
 }
 
+/** The split tree as saved: pane kinds and what they show, no live objects. */
+function serialize(n) {
+	if (!n) return null;
+	if (n.t === 'split') return { t: 'split', dir: n.dir, r: n.r, a: serialize(n.a), b: serialize(n.b) };
+	const p = panes.get(n.id);
+	const keep = p.kind === 'card' || p.kind === 'shell' || p.kind === 'changes';
+	const cv = p.kind === 'changes' ? p.cv || {} : null;
+	return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: cv ? cv.mode || p.mode : undefined, repo: cv ? cv.repo || p.repo : undefined, pin: p.pin || undefined };
+}
 function saveLayout() {
 	if (popped) return; // the terminal window owns the layout
-	const ser = (n) => {
-		if (!n) return null;
-		if (n.t === 'split') return { t: 'split', dir: n.dir, r: n.r, a: ser(n.a), b: ser(n.b) };
-		const p = panes.get(n.id);
-		const keep = p.kind === 'card' || p.kind === 'shell' || p.kind === 'changes';
-		const cv = p.kind === 'changes' ? p.cv || {} : null;
-		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: cv ? cv.mode || p.mode : undefined, repo: cv ? cv.repo || p.repo : undefined, pin: p.pin || undefined };
-	};
-	store.set('cb_layout', ser(layout));
+	store.set('cb_layout', serialize(layout));
 	if (POPOUT) termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
 	else store.set('cb_panel', panel);
 }
@@ -1172,6 +1177,7 @@ function isPanelKey(e) {
 	if (e.code === 'Backslash' && !e.altKey) return e.shiftKey ? 'splitDown' : 'splitRight';
 	if (e.altKey && !e.shiftKey && e.key.startsWith('Arrow')) return 'focus';
 	if (e.shiftKey && !e.altKey && e.key === 'Enter') return 'max';
+	if (e.shiftKey && !e.altKey && e.code === 'KeyE') return 'changes';
 	return null;
 }
 
@@ -1226,8 +1232,8 @@ function termKeys(e, p, send) {
 /** Shortcut table for the help panel, with the keys of this OS. */
 function renderHelp() {
 	const k = IS_MAC
-		? { line: '⌘ ← / ⌘ →', word: '⌥ ← / ⌥ →', del: '⌘ ⌫ / ⌥ ⌫', clear: '⌘ K', scroll: '⌘ ↑ / ⌘ ↓', copy: '⌘ C / ⌘ V', right: '⌘ \\', down: '⌘ ⇧ \\', focus: '⌘ ⌥ ← ↑ → ↓', max: '⌘ ⇧ Enter' }
-		: { line: 'Home / End', word: 'Ctrl ← / Ctrl →', del: 'Ctrl ⌫', clear: null, scroll: 'Ctrl Home / Ctrl End', copy: 'Ctrl Shift C / Ctrl Shift V', right: 'Ctrl \\', down: 'Ctrl Shift \\', focus: 'Ctrl Alt ← ↑ → ↓', max: 'Ctrl Shift Enter' };
+		? { line: '⌘ ← / ⌘ →', word: '⌥ ← / ⌥ →', del: '⌘ ⌫ / ⌥ ⌫', clear: '⌘ K', scroll: '⌘ ↑ / ⌘ ↓', copy: '⌘ C / ⌘ V', right: '⌘ \\', down: '⌘ ⇧ \\', focus: '⌘ ⌥ ← ↑ → ↓', max: '⌘ ⇧ Enter', changes: '⌘ ⇧ E' }
+		: { line: 'Home / End', word: 'Ctrl ← / Ctrl →', del: 'Ctrl ⌫', clear: null, scroll: 'Ctrl Home / Ctrl End', copy: 'Ctrl Shift C / Ctrl Shift V', right: 'Ctrl \\', down: 'Ctrl Shift \\', focus: 'Ctrl Alt ← ↑ → ↓', max: 'Ctrl Shift Enter', changes: 'Ctrl Shift E' };
 	const head = (key) => `<tr><th colspan="2">${esc(t(key))}</th></tr>`;
 	const row = (keys, key) => (keys ? `<tr><td class="mono">${esc(keys)}</td><td>${esc(t(key))}</td></tr>` : '');
 	$('#helpTable').innerHTML = [
@@ -1245,6 +1251,7 @@ function renderHelp() {
 		row(k.down, 'help.splitDown'),
 		row(k.focus, 'help.focus'),
 		row(k.max, 'help.max'),
+		row(k.changes, 'help.changes'),
 		row('Ctrl `', 'help.togglePanel'),
 		row('Esc', 'help.esc'),
 		head('help.session'),
@@ -1351,7 +1358,7 @@ const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this
 
 function openChangesPane(key, repo) {
 	const c = cardByKey(key);
-	if (!c) return;
+	if (!c || !view.changes) return;
 	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes', repo });
 	showPanel(true);
 	const existing = [...panes.values()].find((p) => p.kind === 'changes' && p.key === c.key);
@@ -1529,7 +1536,7 @@ function drawChangesPane(p) {
 	const verify = (spec.verify || []).filter(Boolean);
 	const foot = `<div class="cp-verify"><span class="cp-label">${esc(t('changes.verify'))}</span>${verify
 		.map((v) => `<button type="button" class="btn small" data-pverify="${esc(v)}" title="${esc(t('changes.verifyTip'))}">${esc(v.length > 48 ? v.slice(0, 47) + '…' : v)}</button>`)
-		.join('')}<button type="button" class="btn small" data-pshell>${esc(t('changes.openShell'))}</button></div>`;
+		.join('')}<button type="button" class="btn small" data-pshell>${esc(t('changes.openShell'))}</button><button type="button" class="btn small" data-peditor title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button></div>`;
 	const tabs = repoTabsHtml(cv.repos, cv.repo, 'data-prepo');
 	box.innerHTML = `${criteria}${tabs ? `<div class="cp-repos">${tabs}</div>` : ''}<div class="cp-bar">${seg}${sum}</div>${notes.map(([k, x]) => `<div class="cp-note cp-${k}">${esc(x)}</div>`).join('')}<div class="cp-main">${body}</div>${foot}`;
 	box.onclick = (e) => changesPaneClick(p, e);
@@ -1573,6 +1580,7 @@ function changesPaneClick(p, e) {
 		return openVerifyShell(p, c, text);
 	}
 	if (e.target.closest('[data-pshell]') && c) openVerifyShell(p, c, null);
+	if (e.target.closest('[data-peditor]') && c) openEditor(c, cv.repo);
 }
 
 /** A shell in the session's folder under the Changes pane; a verify item is typed in, not run. */
@@ -1585,6 +1593,153 @@ function openVerifyShell(p, c, text) {
 	} else if (text && sh.ws && sh.ws.readyState === 1) sh.ws.send(JSON.stringify({ type: 'in', data: text }));
 	focusPane(sh.id);
 }
+
+// ---------- view settings, layout presets, editor (plan changes-view P4, design D) ----------
+// Per browser: the Changes view and card numbers can be turned off. Presets only rearrange open panes: closing a
+// terminal pane ends its process (server.js), so a preset never closes or starts a terminal.
+const PRESETS = ['one', 'two', 'editor', 'custom'];
+
+function applyView() {
+	document.body.classList.toggle('no-changes', !view.changes);
+	if (!view.changes) {
+		for (const p of [...panes.values()]) if (p.kind === 'changes') closePane(p.id);
+		if (activeTab === 'changes' && detailKey) showTab('overview');
+	}
+}
+function setView(patch) {
+	Object.assign(view, patch);
+	store.set('cb_view', view);
+	applyView();
+	renderBoard();
+	renderViewSettings();
+}
+
+/** ⌘⇧E: closes the Changes panes, or opens one for the focused (else first) terminal. */
+function toggleChangesPane() {
+	const open = [...panes.values()].filter((p) => p.kind === 'changes');
+	if (open.length) return open.forEach((p) => closePane(p.id));
+	const f = panes.get(focusedId);
+	const term = f && f.kind === 'card' ? f : termPanes().find((p) => p.kind === 'card');
+	if (term) openChangesPane(term.key);
+	else toast(t('layout.noTerminal'));
+}
+
+/** n panes in one direction, equal sizes. */
+function stack(ids, dir) {
+	if (!ids.length) return null;
+	if (ids.length === 1) return { t: 'pane', id: ids[0] };
+	return { t: 'split', dir, r: 1 / ids.length, a: { t: 'pane', id: ids[0] }, b: stack(ids.slice(1), dir) };
+}
+/** Open terminals in a stack, with one following Changes pane beside them (D1, D2) or none (D3). */
+function arrange(withChanges) {
+	for (const p of [...panes.values()]) if (p.kind === 'empty' && panes.size > 1) closePane(p.id);
+	const terms = termPanes().filter((p) => p.kind !== 'empty');
+	let ch = [...panes.values()].filter((p) => p.kind === 'changes').sort((a, b) => a.pin - b.pin);
+	for (const p of ch.slice(withChanges ? 1 : 0)) closePane(p.id);
+	ch = withChanges && view.changes ? ch[0] || null : null;
+	const f = panes.get(focusedId);
+	const card = f && f.kind === 'card' ? f : terms.find((p) => p.kind === 'card');
+	if (withChanges && view.changes && !ch && card) {
+		ch = createPane({ kind: 'changes', key: card.key });
+		connectPane(ch);
+	}
+	if (ch) ch.pin = false;
+	const left = stack(terms.map((p) => p.id), withChanges ? 'col' : 'row');
+	layout = ch && left ? { t: 'split', dir: 'row', r: 0.55, a: left, b: { t: 'pane', id: ch.id } } : left || (ch ? { t: 'pane', id: ch.id } : layout);
+	maxedId = null;
+	renderLayout();
+	if (card) focusPane(card.id, false);
+}
+/** The saved custom layout, built from the panes open now (matched by kind and session); missing terminals are left out. */
+function arrangeCustom(saved) {
+	const pool = [...panes.values()];
+	const take = (n) => {
+		const i = pool.findIndex((p) => p.kind === n.kind && (p.key || null) === (n.key || null) && (n.kind !== 'shell' || p.cwd === n.cwd));
+		return i < 0 ? null : pool.splice(i, 1)[0];
+	};
+	const build = (n) => {
+		if (!n) return null;
+		if (n.t === 'split') {
+			const a = build(n.a);
+			const b = build(n.b);
+			return a && b ? { t: 'split', dir: n.dir, r: n.r, a, b } : a || b;
+		}
+		let p = take(n);
+		if (!p && n.kind === 'changes' && view.changes && cardByKey(n.key)) {
+			p = createPane(n);
+			connectPane(p);
+		}
+		return p ? { t: 'pane', id: p.id } : null;
+	};
+	let tree = build(saved);
+	// Panes open now but not in the custom layout stay, in a column on the right.
+	const rest = pool.filter((p) => p.kind !== 'empty' && !(p.kind === 'changes' && !view.changes));
+	for (const p of pool) if (!rest.includes(p)) closePane(p.id);
+	const extra = stack(rest.map((p) => p.id), 'col');
+	layout = tree && extra ? { t: 'split', dir: 'row', r: 0.7, a: tree, b: extra } : tree || extra;
+	maxedId = null;
+	renderLayout();
+}
+
+/** Applies a preset in this window. The board forwards it to the terminal window while that window owns the panes. */
+function applyPreset(name) {
+	if (!PRESETS.includes(name)) return;
+	const custom = store.get('cb_custom_layout', null);
+	if (name === 'custom' && !custom) return toast(t('layout.noCustom'));
+	const inWindow = name === 'two' || (name === 'custom' && custom.window);
+	if (!POPOUT) {
+		if (name === 'custom') Object.assign(panel, { dock: custom.dock || panel.dock, size: custom.size || panel.size });
+		else panel.dock = 'bottom';
+		panel.max = false;
+		store.set('cb_panel', panel);
+		applyPanel();
+	}
+	if (popped) {
+		termChan.postMessage({ type: 'preset', name });
+		if (inWindow) focusTerminals();
+		return;
+	}
+	if (name === 'custom') arrangeCustom(custom.tree);
+	else arrange(name !== 'editor');
+	if (POPOUT) {
+		saveLayout();
+		if (!inWindow) window.close(); // the board takes the panes back from the saved layout
+		return;
+	}
+	showPanel(true);
+	if (inWindow && panes.size) popOut();
+	toast(t('layout.applied', { name: t('layout.' + name) }));
+}
+function saveCustom() {
+	// While the terminal window owns the panes, its last saved tree is the current layout.
+	const tree = popped ? store.get('cb_layout', null) : serialize(layout);
+	if (!tree) return toast(t('layout.nothing'));
+	store.set('cb_custom_layout', { tree, window: popped, dock: panel.dock, size: panel.size, at: new Date().toISOString() });
+	renderViewSettings();
+	toast(t('layout.saved'));
+}
+function renderViewSettings() {
+	const box = $('#setLayout');
+	if (!box) return;
+	const custom = store.get('cb_custom_layout', null);
+	box.innerHTML = PRESETS.map(
+		(n) => `<button type="button" class="btn small" data-preset="${n}" ${n === 'custom' && !custom ? 'disabled' : ''} title="${esc(t('layout.' + n + 'Tip'))}">${esc(t('layout.' + n))}</button>`,
+	).join('');
+	$('#setCustomInfo').textContent = custom ? t('layout.customAt', { time: new Date(custom.at).toLocaleString(LANG) }) : t('layout.customNone');
+	$('#setViewChanges').checked = view.changes;
+	$('#setViewNumbers').checked = view.numbers;
+}
+
+async function openEditor(c, repo) {
+	try {
+		const r = await api(`/api/cards/${encodeURIComponent(c.key)}/editor`, { method: 'POST', body: repo ? { repo } : {} });
+		toast(t('editor.opened', { folder: r.folder }));
+	} catch (e) {
+		toast(e.data && e.data.code === 'editor-missing' ? t('editor.missing', { error: e.message }) : e.message);
+	}
+}
+
+applyView();
 
 // ---------- terminal window ----------
 // One window owns the terminals at a time. The board window and the terminal window talk over a BroadcastChannel:
@@ -1651,6 +1806,7 @@ termChan.onmessage = ({ data: m }) => {
 	if (!m || typeof m !== 'object') return;
 	if (POPOUT) {
 		if (m.type === 'ping') termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
+		else if (m.type === 'preset') applyPreset(m.name);
 		else if (m.type === 'open' && m.kind === 'changes' && cardByKey(m.key)) openChangesPane(m.key, m.repo);
 		else if (m.type === 'open' && cardByKey(m.key)) {
 			openCardPane(m.key);
@@ -1784,6 +1940,10 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleMax(focusedId);
 		}
+		if (k === 'changes') {
+			e.preventDefault();
+			return toggleChangesPane();
+		}
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
 			for (const id of ['converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
@@ -1857,6 +2017,10 @@ function renderSettings() {
 	$('#setClaude').textContent = d.claude.found ? d.claude.bin : t('settings.claudeMissing');
 	$('#setClaude').classList.toggle('danger-text', !d.claude.found);
 	$('#setData').textContent = d.dataDir;
+	const ed = $('#setEditor');
+	if (document.activeElement !== ed) ed.value = d.editor;
+	ed.placeholder = d.editorDefault;
+	renderViewSettings();
 }
 async function loadSettings() {
 	try {
@@ -1870,6 +2034,23 @@ $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) loadSettings();
+});
+$('#settings').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-preset]');
+	if (b) applyPreset(b.dataset.preset);
+	if (e.target.closest('#setCustomSave')) saveCustom();
+});
+$('#setViewChanges').addEventListener('change', (e) => setView({ changes: e.target.checked }));
+$('#setViewNumbers').addEventListener('change', (e) => setView({ numbers: e.target.checked }));
+$('#setEditorSave').addEventListener('click', async () => {
+	$('#setEditorError').textContent = '';
+	try {
+		settingsData = await api('/api/settings', { method: 'PUT', body: { editor: $('#setEditor').value } });
+		renderSettings();
+		toast(t('settings.saved'));
+	} catch (e) {
+		$('#setEditorError').textContent = e.message;
+	}
 });
 $('#setSave').addEventListener('click', async () => {
 	$('#setError').textContent = '';
@@ -1892,6 +2073,7 @@ window.addEventListener('langchange', () => {
 	for (const p of panes.values()) if (p.kind === 'changes') drawChangesPane(p);
 	renderHelp();
 	renderSettings();
+	renderViewSettings();
 	renderErrorBar();
 	renderUpdated();
 	applyPanel();

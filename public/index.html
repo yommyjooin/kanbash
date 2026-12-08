@@ -131,6 +131,27 @@
 					</div>
 				</section>
 				<section>
+					<h3 data-i18n="layout.title">화면 배치</h3>
+					<p class="muted small" data-i18n="layout.help"></p>
+					<div class="preset-row" id="setLayout"></div>
+					<div class="row-between">
+						<span class="muted small" id="setCustomInfo"></span>
+						<button type="button" class="btn small" id="setCustomSave" data-i18n="layout.saveCustom">지금 배치를 내 배치로 저장</button>
+					</div>
+				</section>
+				<section>
+					<h3 data-i18n="viewset.title">변경 사항 보기</h3>
+					<label class="toggle"><input type="checkbox" id="setViewChanges" /> <span data-i18n="viewset.changes">변경 사항 창과 드로어 탭</span></label>
+					<label class="toggle"><input type="checkbox" id="setViewNumbers" /> <span data-i18n="viewset.numbers">카드의 +/− 숫자</span></label>
+				</section>
+				<section>
+					<h3 data-i18n="editor.title">에디터</h3>
+					<p class="muted small" data-i18n="editor.help"></p>
+					<input class="input mono h10" id="setEditor" spellcheck="false" autocomplete="off" />
+					<div class="form-error" id="setEditorError"></div>
+					<div class="row-end"><button class="btn primary small" id="setEditorSave" data-i18n="settings.save">저장</button></div>
+				</section>
+				<section>
 					<h3 data-i18n="settings.roots">저장소 폴더</h3>
 					<p class="muted small" data-i18n="settings.rootsHelp"></p>
 					<textarea class="input mono" id="setRoots" rows="4" spellcheck="false"></textarea>

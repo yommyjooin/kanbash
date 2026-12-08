@@ -1544,3 +1544,22 @@ body.popout .term-panel {
 	opacity: 0.4;
 	filter: grayscale(1);
 }
+
+/* Settings: layout presets (plan changes-view P4). */
+.preset-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.settings .row-between {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: 8px;
+}
+/* Changes view off: no pane button, no drawer tab. */
+body.no-changes [data-pa='changes'],
+body.no-changes #dTabs [data-tab='changes'] {
+	display: none;
+}

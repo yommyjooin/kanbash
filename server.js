@@ -13,6 +13,7 @@ const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
+const editor = require('./lib/editor');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -326,12 +327,20 @@ async function api(req, res, url) {
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
 	if (M === 'PUT' && p === '/api/settings') {
 		const b = await readBody(req);
-		if (!b || !Array.isArray(b.roots)) return send(res, 400, { error: 'roots must be a list of folders', code: 'bad-roots' });
-		const roots = [...new Set(b.roots.map((x) => String(x).trim()).filter(Boolean).map(expandHome))].slice(0, 20);
-		const missing = roots.find((r) => !isDir(r));
-		if (missing) return send(res, 400, { error: `Folder does not exist: ${missing}`, code: 'no-folder', path: missing });
-		store.setSettings({ roots });
-		invalidateRepos();
+		if (!b || (b.roots === undefined && b.editor === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
+		if (b.editor !== undefined) {
+			// The editor command runs without a shell (lib/editor.js); one line, bounded length.
+			if (typeof b.editor !== 'string' || b.editor.length > 300 || /[\r\n\0]/.test(b.editor)) return send(res, 400, { error: 'editor must be one line of text', code: 'bad-editor' });
+		}
+		if (b.roots !== undefined) {
+			if (!Array.isArray(b.roots)) return send(res, 400, { error: 'roots must be a list of folders', code: 'bad-roots' });
+			const roots = [...new Set(b.roots.map((x) => String(x).trim()).filter(Boolean).map(expandHome))].slice(0, 20);
+			const missing = roots.find((r) => !isDir(r));
+			if (missing) return send(res, 400, { error: `Folder does not exist: ${missing}`, code: 'no-folder', path: missing });
+			store.setSettings({ roots });
+			invalidateRepos();
+		}
+		if (b.editor !== undefined) store.setSettings({ editor: b.editor.trim() });
 		return send(res, 200, settingsView());
 	}
 	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
@@ -369,6 +378,25 @@ async function api(req, res, url) {
 		return runClaude(['stop', c.jobId], { timeout: 30000 }, (err, out, errOut) =>
 			send(res, err ? 502 : 200, { output: String(out || errOut || (err && err.message)).trim() }),
 		);
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/editor$/))) {
+		// Opens the session's folder, or one of its repositories, in the editor from the settings (plan P4).
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = (await readBody(req)) || {};
+		const repos = changes.reposOf(c);
+		let folder = c.cwd;
+		if (b.repo) {
+			if (!repos.some((r) => r.top === b.repo)) return send(res, 404, { error: 'not one of this session\'s repositories', code: 'not-listed' });
+			folder = b.repo;
+		}
+		if (!folder || !isDir(folder)) return send(res, 409, { error: 'the session folder does not exist', code: 'no-folder' });
+		try {
+			await editor.open(store.load().settings.editor, folder);
+			return send(res, 200, { ok: true, folder: tildify(folder) });
+		} catch (e) {
+			return send(res, 409, { error: e.message, code: 'editor-missing' });
+		}
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/remove$/))) {
 		const key = decodeURIComponent(m[1]);
@@ -421,6 +449,8 @@ function settingsView() {
 		source: r.source,
 		repoCount: r.repos.length,
 		claude: { bin: CLAUDE_BIN, found: !!CLAUDE_FOUND },
+		editor: store.load().settings.editor || '',
+		editorDefault: editor.DEFAULT,
 		platform: process.platform,
 		dataDir: tildify(store.DIR),
 	};
