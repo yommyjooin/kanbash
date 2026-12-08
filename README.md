@@ -129,6 +129,8 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
 
+**Many terminals**: one Changes pane follows the terminal you focus. 📌 pins it to its session. ⊞ opens a pinned Changes pane beside every terminal. Maximising a terminal (⤢) keeps the Changes pane of its session beside it.
+
 **Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile.
 
 **Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.

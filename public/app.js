@@ -755,7 +755,7 @@ function paneTitle(p) {
 	if (p.kind === 'respawn') return 'claude respawn --all';
 	if (p.kind === 'empty') return t('pane.empty');
 	const c = cardByKey(p.key);
-	if (p.kind === 'changes') return t('pane.changesTitle', { name: c ? c.title || c.name : p.key });
+	if (p.kind === 'changes') return t(p.pin ? 'pane.changesPinned' : 'pane.changesTitle', { name: c ? c.title || c.name : p.key });
 	return c ? c.title || c.name : p.key;
 }
 
@@ -769,6 +769,8 @@ function createPane(spec) {
 			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
 			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
 			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
+			<button class="pane-btn" data-pa="pin">📌</button>
+			<button class="pane-btn" data-pa="each" data-i18n-title="pane.eachTip">⊞</button>
 			<button class="pane-btn" data-pa="converse" data-i18n-title="pane.converseTip">💬</button>
 			<button class="pane-btn" data-pa="reconnect" data-i18n-title="pane.reconnect">↻</button>
 			<button class="pane-btn" data-pa="max" data-i18n-title="pane.maxTip">⤢</button>
@@ -776,7 +778,7 @@ function createPane(spec) {
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
-	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, jobId: null, el, term: null, fit: null, ws: null };
+	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, pin: !!spec.pin, jobId: null, el, term: null, fit: null, ws: null };
 	panes.set(id, p);
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
@@ -786,6 +788,8 @@ function createPane(spec) {
 		else if (a === 'max') toggleMax(id);
 		else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
 		else if (a === 'changes') openChangesPane(p.key);
+		else if (a === 'pin') togglePin(p);
+		else if (a === 'each') changesForEach(p);
 		else if (a === 'converse') openConverse(p.key);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
@@ -842,15 +846,25 @@ function renderLayout() {
 	root.textContent = '';
 	root.classList.toggle('empty', !layout);
 	root.classList.toggle('has-max', !!maxedId);
-	if (layout) root.appendChild(buildNode(layout));
-	for (const p of panes.values()) p.el.classList.toggle('maxed', p.id === maxedId);
+	const shown = maxedSet();
+	if (layout) root.appendChild(buildNode(layout, shown));
+	for (const p of panes.values()) p.el.classList.toggle('maxed', shown.has(p.id));
 	renderPaneCount();
 	if (panes.size) showPanel(true);
 	saveLayout();
 	updatePaneHeads();
 	requestAnimationFrame(fitAll);
 }
-function buildNode(node) {
+/** Panes a maximized pane keeps on screen: itself, and for a terminal the Changes panes showing its session (P3 focus mode). */
+function maxedSet() {
+	const m = panes.get(maxedId);
+	if (!m) return new Set();
+	const out = new Set([m.id]);
+	if (m.kind === 'card') for (const p of panes.values()) if (p.kind === 'changes' && p.key === m.key) out.add(p.id);
+	return out;
+}
+const holds = (node, ids) => (node.t === 'pane' ? ids.has(node.id) : holds(node.a, ids) || holds(node.b, ids));
+function buildNode(node, shown) {
 	if (node.t === 'pane') return panes.get(node.id).el;
 	const el = document.createElement('div');
 	el.className = 'split split-' + node.dir;
@@ -859,8 +873,16 @@ function buildNode(node) {
 	a.className = b.className = 'slot';
 	a.style.flex = `${node.r} 1 0`;
 	b.style.flex = `${1 - node.r} 1 0`;
-	a.appendChild(buildNode(node.a));
-	b.appendChild(buildNode(node.b));
+	// Maximized: a side without a shown pane hides; a split showing both sides keeps its ratio and divider.
+	if (shown.size) {
+		const inA = holds(node.a, shown);
+		const inB = holds(node.b, shown);
+		a.classList.toggle('max-hide', !inA);
+		b.classList.toggle('max-hide', !inB);
+		el.classList.toggle('max-one', inA !== inB);
+	}
+	a.appendChild(buildNode(node.a, shown));
+	b.appendChild(buildNode(node.b, shown));
 	const div = document.createElement('div');
 	div.className = 'divider';
 	div.addEventListener('mousedown', (e) => dragDivider(e, node, el, a, b, div));
@@ -897,7 +919,7 @@ function saveLayout() {
 		const p = panes.get(n.id);
 		const keep = p.kind === 'card' || p.kind === 'shell' || p.kind === 'changes';
 		const cv = p.kind === 'changes' ? p.cv || {} : null;
-		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: cv ? cv.mode || p.mode : undefined, repo: cv ? cv.repo || p.repo : undefined };
+		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: cv ? cv.mode || p.mode : undefined, repo: cv ? cv.repo || p.repo : undefined, pin: p.pin || undefined };
 	};
 	store.set('cb_layout', ser(layout));
 	if (POPOUT) termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
@@ -930,6 +952,7 @@ function focusPane(id, focusTerm = true) {
 	for (const p of panes.values()) p.el.classList.toggle('focused', p.id === id);
 	const p = panes.get(id);
 	if (focusTerm && p.term) p.term.focus();
+	if (p.kind === 'card' && p.key) followFocus(p.key);
 }
 function focusNeighbor(dir) {
 	const cur = panes.get(focusedId);
@@ -958,6 +981,9 @@ function updatePaneHeads() {
 		$('.pane-title', p.el).textContent = paneTitle(p);
 		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
 		p.el.dataset.kind = p.kind;
+		const pin = $('[data-pa="pin"]', p.el);
+		pin.setAttribute('aria-pressed', String(!!p.pin));
+		pin.title = t(p.pin ? 'pane.unpinTip' : 'pane.pinTip');
 	}
 }
 // A started backlog card reappears under its session id: follow it by job id.
@@ -1336,9 +1362,57 @@ function openChangesPane(key, repo) {
 		}
 		return focusPane(existing.id);
 	}
+	// One Changes pane per window by default (rule 6): an unpinned one moves to this session.
+	const follower = [...panes.values()].find((p) => p.kind === 'changes' && !p.pin);
+	if (follower) {
+		retarget(follower, c.key, repo);
+		return focusPane(follower.id);
+	}
 	const term = termPanes().find((p) => p.key === c.key);
 	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo });
 	renderBoard();
+}
+
+/** Shows another session in a Changes pane; the diff mode stays, the repository goes back to the default. */
+function retarget(p, key, repo) {
+	if (p.key === key && !repo) return;
+	p.key = key;
+	p.repo = repo || null;
+	if (p.cv) Object.assign(p.cv, { repo: repo || null, repos: null, data: null, error: null, diff: null, sel: null, all: false, seen: null });
+	if (maxedId) renderLayout(); // focus mode shows the Changes pane of the maximized terminal
+	else {
+		updatePaneHeads();
+		saveLayout();
+	}
+	drawChangesPane(p);
+	loadChangesPane(p, true);
+}
+/** Unpinned Changes panes follow the focused terminal, unless a pane already shows that session (plan P3). */
+function followFocus(key) {
+	const all = [...panes.values()].filter((p) => p.kind === 'changes');
+	if (!cardByKey(key) || all.some((p) => p.key === key)) return;
+	for (const p of all) if (!p.pin) retarget(p, key);
+}
+function togglePin(p) {
+	p.pin = !p.pin;
+	updatePaneHeads();
+	saveLayout();
+	// Unpinned again: catch up with the focused terminal.
+	const f = panes.get(focusedId);
+	if (!p.pin && f && f.kind === 'card' && f.key) followFocus(f.key);
+}
+/** A pinned Changes pane beside every terminal that has none; the pane clicked is pinned to its session too. */
+function changesForEach(p) {
+	const back = focusedId;
+	p.pin = true;
+	for (const term of termPanes()) {
+		if (term.kind !== 'card' || !term.key || !cardByKey(term.key)) continue;
+		if ([...panes.values()].some((x) => x.kind === 'changes' && x.key === term.key)) continue;
+		splitPane(term.id, 'row', true, { kind: 'changes', key: term.key, pin: true, mode: p.cv && p.cv.mode, r: 0.6 });
+	}
+	updatePaneHeads();
+	saveLayout();
+	if (panes.has(back)) focusPane(back, false);
 }
 
 async function loadChangesPane(p, force) {
@@ -1391,7 +1465,7 @@ function diffRows(lines) {
 		}
 		if (l.startsWith('+')) return { cls: 'add', num: n++, text: l.slice(1), sign: '+' };
 		if (l.startsWith('-')) return { cls: 'del', num: o++, text: l.slice(1), sign: '−' };
-		if (l.startsWith('\\')) return { cls: 'meta', num: '', text: l };
+		if (l.startsWith('\\') || l.startsWith('Binary files ')) return { cls: 'meta', num: '', text: l };
 		if (l === '' ) return null;
 		o++;
 		return { cls: 'ctx', num: n++, text: l.slice(1), sign: '' };

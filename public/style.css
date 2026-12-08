@@ -705,10 +705,8 @@ textarea {
 .layout-root.has-max .pane:not(.maxed) {
 	display: none;
 }
-.layout-root.has-max .divider {
-	display: none;
-}
-.layout-root.has-max .slot:not(:has(.maxed)) {
+.layout-root.has-max .slot.max-hide,
+.layout-root.has-max .split.max-one > .divider {
 	display: none;
 }
 .pane-head {
@@ -913,8 +911,9 @@ textarea {
 .chip.click:hover {
 	background: var(--border);
 }
-/* A maximized pane's ancestors must take all space: flex-grow below 1 would leave a gap. */
-.layout-root.has-max .slot {
+/* A split with one shown side gives it all space (flex-grow below 1 would leave a gap); a split showing both sides
+   (a maximized terminal and its Changes pane) keeps its ratio. */
+.layout-root.has-max .split.max-one > .slot {
 	flex: 1 1 0 !important;
 }
 .toast {
@@ -1358,6 +1357,8 @@ body.popout .term-panel {
 	font-size: 12px;
 	overflow: hidden;
 }
+.pane:not([data-kind='changes']) [data-pa='pin'],
+.pane:not([data-kind='changes']) [data-pa='each'],
 .pane:not([data-kind='card']) [data-pa='changes'],
 .pane[data-kind='changes'] [data-pa='converse'] {
 	display: none;
@@ -1536,4 +1537,10 @@ body.popout .term-panel {
 .repo-n {
 	opacity: 0.7;
 	font-variant-numeric: tabular-nums;
+}
+
+/* Pin of a Changes pane: dimmed while the pane follows focus, full while pinned. */
+.pane-btn[data-pa='pin'][aria-pressed='false'] {
+	opacity: 0.4;
+	filter: grayscale(1);
 }
