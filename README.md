@@ -96,8 +96,8 @@ A badge shows each card's agent when the board has more than one. Codex sessions
 | Column | Rule |
 | --- | --- |
 | Backlog | Board card not started |
-| Working | Job state `working` or process status `busy` |
-| In review | Anything in the card's needs list (see Inbox). Formerly "Needs you" |
+| In Progress | Job state `working` or process status `busy` |
+| In Review | Anything in the card's needs list (see Inbox). Formerly "Needs you" |
 | Idle | Process alive, nothing pending |
 | Done · stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
@@ -338,7 +338,7 @@ Before version 0.1.1 (2026-12-08), the service log stored the sign-in link reada
 
 1. `npm start`, open the URL. The columns fill within ~2 s.
 2. Click a background card. The terminal shows the live session view.
-3. "+ New task" with model `haiku` → "Add and start now". A session starts and attaches; the card moves to Working, then Done.
+3. "+ New task" with model `haiku` → "Add and start now". A session starts and attaches; the card moves to In Progress, then Done.
 4. Drag a second card onto the right edge of the first pane. Two panes show side by side.
 5. In a pane type `abc def`, press ⌘← (Home on Windows/Linux), type `X`. The input line reads `Xabc def`.
 6. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4777/api/board` → `401`.
