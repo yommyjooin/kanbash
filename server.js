@@ -15,6 +15,7 @@ const changes = require('./lib/changes');
 const turns = require('./lib/turns');
 const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
+const hosting = require('./lib/hosting');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
@@ -115,6 +116,18 @@ async function board() {
 	const inPlay = live.cards.filter((c) => c.column !== 'done' && c.column !== 'backlog' && !c.archived);
 	const ov = overlap.overlaps(inPlay.flatMap((c) => c.repos.filter((r) => r.home || r.edited).map((r) => ({ key: c.key, name: c.title || c.name, top: r.top }))));
 	for (const c of live.cards) if (ov.has(c.key)) c.overlap = ov.get(c.key);
+	// Open pull requests (P8, ADR 0001): only for hosts the user turned on; cached, never fetched on this path.
+	for (const c of inPlay) {
+		const home = c.repos.find((r) => r.home);
+		const pr = home && hosting.prFor(home.top);
+		if (pr) c.pr = pr;
+		if (!c.overlap) continue;
+		for (const o of c.overlap.others) {
+			const opr = hosting.prFor(o.otherRepo);
+			if (opr) o.pr = opr;
+		}
+		c.overlap.pr = c.overlap.others.some((o) => o.pr);
+	}
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
@@ -364,6 +377,22 @@ async function api(req, res, url) {
 		return send(res, 200, { roots: r.roots, repos: r.repos });
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
+		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
+		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
+		const tops = [...new Set(lastBoard.cards.filter((c) => !c.archived).flatMap((c) => (c.repos || []).map((r) => r.top)))];
+		if (M === 'GET') return send(res, 200, { hosts: await hosting.hosts(tops, url.searchParams.get('check') === '1') });
+		const b = await readBody(req);
+		if (!b || typeof b.host !== 'string') return send(res, 400, { error: 'host is required', code: 'bad-host' });
+		if (b.service !== undefined && !hosting.SERVICES.includes(b.service)) return send(res, 400, { error: `service must be one of ${hosting.SERVICES.join(', ')}`, code: 'bad-service' });
+		if (b.on !== undefined && typeof b.on !== 'boolean') return send(res, 400, { error: 'on must be true or false', code: 'bad-on' });
+		if (!(await hosting.hosts(tops)).some((h) => h.host === b.host)) return send(res, 404, { error: 'not a host of the board\'s repositories', code: 'not-listed' });
+		const patch = {};
+		if (b.service !== undefined) patch.service = b.service;
+		if (b.on !== undefined) patch.on = b.on;
+		hosting.setHost(b.host, patch);
+		return send(res, 200, { hosts: await hosting.hosts(tops, true) });
+	}
 	if (M === 'POST' && p === '/api/snapshots/clear') {
 		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot (plan P6).
 		turns.clear();

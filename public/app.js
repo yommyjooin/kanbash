@@ -281,7 +281,7 @@ document.addEventListener('mousedown', (e) => {
 
 // ---------- same-file warning (plan changes-view P5, design C) ----------
 // The server compares worktrees of one repository; "hide" lasts until the overlap changes (other session or files).
-const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.files.map((f) => f.path).join(',')}`).join('|');
+const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.pr ? x.pr.number : ''}:${x.files.map((f) => f.path).join(',')}`).join('|');
 function overlapShown(c) {
 	return c.overlap && view.changes && store.get('cb_overlap_hidden', {})[c.key] !== overlapSig(c.overlap);
 }
@@ -290,8 +290,20 @@ function overlapChipHtml(c) {
 	const o = c.overlap;
 	const first = o.others[0];
 	const name = o.others.length > 1 ? t('overlap.andMore', { name: first.name, n: o.others.length - 1 }) : first.name;
-	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : t('overlap.chipFile', { n: o.files, name });
-	return `<div class="card-overlap"><button type="button" class="chip click ${o.level === 'lines' ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
+	// Red: the same lines, or the other branch is already in an open pull request (P8).
+	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? t('overlap.chipPr', { n: o.files, name }) : t('overlap.chipFile', { n: o.files, name });
+	const red = o.level === 'lines' || o.pr;
+	return `<div class="card-overlap">${prChipHtml(c)}<button type="button" class="chip click ${red ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
+}
+/** The card's own open pull request (P8): a link to the hosting service. */
+function prChipHtml(c) {
+	if (!c.pr || !/^https:\/\//.test(c.pr.url || '')) return '';
+	return `<a class="chip click pr-chip" data-pr href="${esc(c.pr.url)}" target="_blank" rel="noopener" title="${esc(c.pr.title || '')}">PR #${esc(String(c.pr.number))}</a>`;
+}
+function cardLinksHtml(c) {
+	if (overlapShown(c)) return overlapChipHtml(c);
+	const pr = prChipHtml(c);
+	return pr ? `<div class="card-overlap">${pr}</div>` : '';
 }
 function openOverlap(key, anchor) {
 	const c = cardByKey(key);
@@ -309,7 +321,9 @@ function openOverlap(key, anchor) {
 						)}</span></div>`,
 				)
 				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(t('overlap.more', { n: o.count - o.files.length }))}</div>` : ''}</div>
-			<div class="ov-who muted">${esc(t('overlap.other', { name: o.name, repo: short(o.otherRepo) }))}</div>
+			<div class="ov-who muted">${esc(t('overlap.other', { name: o.name, repo: short(o.otherRepo) }))}${
+				o.pr && /^https:\/\//.test(o.pr.url || '') ? ` · <a class="ov-pr" href="${esc(o.pr.url)}" target="_blank" rel="noopener" title="${esc(o.pr.title || '')}">${esc(t('overlap.inPr', { n: o.pr.number }))}</a>` : ''
+			}</div>
 			<div class="ov-acts"><button type="button" class="btn small primary" data-ovboth="${i}">${esc(t('overlap.both'))}</button><button type="button" class="btn small" data-ovmsg="${i}">${esc(t('overlap.message'))}</button></div>
 		</div>`,
 		)
@@ -368,7 +382,7 @@ function cardHtml(c, inPane) {
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
 		${subsHtml(c)}
-		${overlapChipHtml(c)}
+		${cardLinksHtml(c)}
 		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
 	</div>`;
 }
@@ -386,6 +400,7 @@ $('#board').addEventListener('click', (e) => {
 	if (ch) return openDetails(ch.dataset.changes, 'changes');
 	const ov = e.target.closest('[data-overlap]');
 	if (ov) return openOverlap(ov.dataset.overlap, ov);
+	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -2176,6 +2191,59 @@ function renderSettings() {
 	ed.placeholder = d.editorDefault;
 	renderViewSettings();
 }
+
+// ---------- Settings → Hosting (plan changes-view P8, ADR 0001) ----------
+// Off per host until the user turns it on; the board never sees a token (the user writes the keychain item).
+let hostsData = null;
+async function loadHosts(check) {
+	try {
+		hostsData = (await api('/api/hosting' + (check ? '?check=1' : ''))).hosts;
+		renderHosts();
+	} catch (e) {
+		$('#setHosts').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function hostStatus(h) {
+	if (!h.on) return `<div class="muted small">${esc(t('host.off'))}</div>`;
+	if (h.service === 'none') return `<div class="muted small">${esc(t('host.pick'))}</div>`;
+	const err = h.error ? `<div class="form-error small">${esc(t('host.failed', { msg: h.error.message }))}</div>` : '';
+	if (h.via) return `<div class="small">${esc(t('host.signedIn', { via: t('host.via.' + h.via) }))}</div>${err}`;
+	const cli = h.cli ? `<div class="muted small">${esc(t('host.cli', { cli: h.cli }))} ${copyable(`${h.cli} auth login --hostname ${h.host}`)}</div>` : '';
+	return `<div class="small needs-text">${esc(t('host.signIn'))}</div>${cli}<div class="muted small">${esc(t('host.keychain.' + h.service))}</div><div class="small">${copyable(h.command)}</div>${err}`;
+}
+function renderHosts() {
+	const el = $('#setHosts');
+	if (!hostsData) return;
+	if (!hostsData.length) return (el.innerHTML = `<div class="muted small">${esc(t('host.none'))}</div>`);
+	el.innerHTML = hostsData
+		.map(
+			(h) => `<div class="host-row">
+			<div class="host-head"><span class="mono">${esc(h.host)}</span><span class="muted small">${esc(t('host.repos', { n: h.repos }))}</span><span class="spacer"></span>
+				<select class="input" data-hsvc="${esc(h.host)}" aria-label="${esc(t('host.service'))}">${['github', 'gitlab', 'bitbucket', 'none']
+					.map((s) => `<option value="${s}" ${s === h.service ? 'selected' : ''}>${esc(t('host.svc.' + s))}${s === h.detected && s !== 'none' ? ' ✓' : ''}</option>`)
+					.join('')}</select>
+				<label class="toggle"><input type="checkbox" data-hon="${esc(h.host)}" ${h.on ? 'checked' : ''} /> <span>${esc(t('host.on'))}</span></label></div>
+			${hostStatus(h)}
+		</div>`,
+		)
+		.join('');
+}
+async function putHost(body) {
+	try {
+		hostsData = (await api('/api/hosting', { method: 'PUT', body })).hosts;
+		renderHosts();
+	} catch (e) {
+		toast(e.message);
+		loadHosts();
+	}
+}
+$('#setHosts').addEventListener('change', (e) => {
+	const svc = e.target.closest('[data-hsvc]');
+	if (svc) return putHost({ host: svc.dataset.hsvc, service: svc.value });
+	const on = e.target.closest('[data-hon]');
+	if (on) putHost({ host: on.dataset.hon, on: on.checked });
+});
+$('#setHostsCheck').addEventListener('click', () => loadHosts(true));
 async function loadSettings() {
 	try {
 		settingsData = await api('/api/settings');
@@ -2187,7 +2255,10 @@ async function loadSettings() {
 $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
-	if (!$('#settings').hidden) loadSettings();
+	if (!$('#settings').hidden) {
+		loadSettings();
+		loadHosts();
+	}
 });
 $('#settings').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-preset]');

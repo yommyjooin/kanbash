@@ -1567,6 +1567,10 @@ body.no-changes #dTabs [data-tab='changes'] {
 /* Same-file warning (plan changes-view P5, design C). */
 .card-overlap {
 	margin-top: 6px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	min-width: 0;
 }
 .card-overlap .chip {
 	border: 0;
@@ -1680,4 +1684,40 @@ body.no-changes #dTabs [data-tab='changes'] {
 .bp-item.sel {
 	background: var(--surface-2);
 	font-weight: 600;
+}
+
+/* Settings → Hosting and PR links (plan changes-view P8) */
+.host-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 0;
+	border-top: 1px solid var(--border);
+}
+.host-row:first-child {
+	border-top: 0;
+}
+.host-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.host-head select.input {
+	width: auto;
+}
+.host-row .copy {
+	word-break: break-all;
+}
+.needs-text {
+	color: var(--needs);
+}
+.card-overlap .pr-chip {
+	text-decoration: none;
+	color: inherit;
+}
+.ov-pr {
+	color: var(--failed);
+}
+.host-head .small {
+	white-space: nowrap;
 }

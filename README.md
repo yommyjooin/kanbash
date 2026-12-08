@@ -137,6 +137,8 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Same-file warning**: when sessions in different worktrees of one repository change the same file, their cards get a chip. Amber = same file; red = the same or adjacent lines (compared against the branch's merge base, uncommitted changes included). The chip opens the files and line ranges, "View both diffs", "Message the other session" and "Hide". Only local git is used, so any git host works.
 
+**Hosting services** (⚙ → Hosting): off by default; no request leaves the machine until you turn a host on. When on, a card links its open pull request, and the same-file warning turns red when the other branch is in an open pull request. Read only. Sign-in: `gh` or `glab` when installed and signed in; otherwise a token in the OS keychain, which you add in your own terminal with the command Settings shows (it asks for the token). Bitbucket Cloud takes `email:api-token` or an access token. Details: `docs/adr/0001-hosting-service-access.md`.
+
 **Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile. Snapshots go into generation folders: a new one starts every 24 h (or at 200 MB), and the board deletes generations no session's latest turn uses (hourly, 1 h grace). A session's baseline expires when it leaves the board or after 7 days. Untracked files over 5 MB are left out. Settings → board data folder shows the size and clears all baselines.
 
 **Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.
@@ -144,7 +146,7 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 - Git runs only in the card's own folder. The board never stages, commits or stashes.
 - Done cards show no numbers: an old session in a shared checkout would repeat that checkout's numbers.
 - Sessions that share one folder show the same numbers. Use a worktree per session to keep them apart.
-- Following the focused terminal, pin, layouts and same-file warnings are planned: `docs/plans/changes-view.md` (in the repository, not in the zip).
+- Design and checks: `docs/plans/changes-view.md` (in the repository, not in the zip). Architecture decisions: `docs/adr/`.
 
 ## Session ↔ session messages
 
