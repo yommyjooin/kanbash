@@ -1563,3 +1563,78 @@ body.no-changes [data-pa='changes'],
 body.no-changes #dTabs [data-tab='changes'] {
 	display: none;
 }
+
+/* Same-file warning (plan changes-view P5, design C). */
+.card-overlap {
+	margin-top: 6px;
+}
+.card-overlap .chip {
+	border: 0;
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.overlap-pop {
+	position: fixed;
+	z-index: 60;
+	background: var(--surface);
+	color: var(--fg);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	max-height: 70vh;
+	overflow: auto;
+}
+.ov-title {
+	font-weight: 700;
+	font-size: 14px;
+}
+.ov-other {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.ov-other + .ov-other {
+	border-top: 1px solid var(--border);
+	padding-top: 12px;
+}
+.ov-files {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 12px;
+}
+.ov-file {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 8px;
+	background: var(--surface-2);
+	border-radius: 4px;
+}
+.ov-path {
+	overflow-wrap: anywhere;
+}
+.ov-where {
+	color: var(--fg-3);
+}
+.ov-lines .ov-where {
+	color: var(--failed);
+}
+.ov-who {
+	font-size: 12px;
+}
+.ov-acts,
+.ov-foot {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+}

@@ -226,6 +226,77 @@ function diffstatHtml(c) {
 	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
 }
 
+// ---------- same-file warning (plan changes-view P5, design C) ----------
+// The server compares worktrees of one repository; "hide" lasts until the overlap changes (other session or files).
+const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.files.map((f) => f.path).join(',')}`).join('|');
+function overlapShown(c) {
+	return c.overlap && view.changes && store.get('cb_overlap_hidden', {})[c.key] !== overlapSig(c.overlap);
+}
+function overlapChipHtml(c) {
+	if (!overlapShown(c)) return '';
+	const o = c.overlap;
+	const first = o.others[0];
+	const name = o.others.length > 1 ? t('overlap.andMore', { name: first.name, n: o.others.length - 1 }) : first.name;
+	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : t('overlap.chipFile', { n: o.files, name });
+	return `<div class="card-overlap"><button type="button" class="chip click ${o.level === 'lines' ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
+}
+function openOverlap(key, anchor) {
+	const c = cardByKey(key);
+	const pop = $('#overlapPop');
+	if (!c || !c.overlap) return (pop.hidden = true);
+	const rng = (r) => (r === null ? t('overlap.whole') : t('overlap.lines', { r }));
+	pop.innerHTML = `<div class="ov-title">${esc(t('overlap.title'))}</div>${c.overlap.others
+		.map(
+			(o, i) => `<div class="ov-other">
+			<div class="ov-files">${o.files
+				.map(
+					(f) =>
+						`<div class="ov-file ov-${f.level}"><span class="ov-path mono" title="${esc(f.path)}">${esc(f.path)}</span><span class="ov-where">${esc(
+							f.level === 'lines' ? `${t('overlap.mine')} ${rng(f.mine)} · ${o.name} ${rng(f.theirs)}` : t('overlap.noLines'),
+						)}</span></div>`,
+				)
+				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(t('overlap.more', { n: o.count - o.files.length }))}</div>` : ''}</div>
+			<div class="ov-who muted">${esc(t('overlap.other', { name: o.name, repo: short(o.otherRepo) }))}</div>
+			<div class="ov-acts"><button type="button" class="btn small primary" data-ovboth="${i}">${esc(t('overlap.both'))}</button><button type="button" class="btn small" data-ovmsg="${i}">${esc(t('overlap.message'))}</button></div>
+		</div>`,
+		)
+		.join('')}<div class="ov-foot"><button type="button" class="btn small" data-ovhide>${esc(t('overlap.hide'))}</button></div>`;
+	pop.hidden = false;
+	pop.dataset.key = key;
+	const r = anchor.getBoundingClientRect();
+	const w = Math.min(560, window.innerWidth - 16);
+	pop.style.width = w + 'px';
+	pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+	pop.style.top = Math.min(r.bottom + 6, window.innerHeight - pop.offsetHeight - 8) + 'px';
+}
+$('#overlapPop').addEventListener('click', (e) => {
+	const pop = $('#overlapPop');
+	const c = cardByKey(pop.dataset.key);
+	if (!c || !c.overlap) return (pop.hidden = true);
+	const both = e.target.closest('[data-ovboth]');
+	const msg = e.target.closest('[data-ovmsg]');
+	if (both) {
+		const o = c.overlap.others[+both.dataset.ovboth];
+		pop.hidden = true;
+		return openBothDiffs(c.key, o.repo, o.key, o.otherRepo, o.files[0] && o.files[0].path);
+	}
+	if (msg) {
+		const o = c.overlap.others[+msg.dataset.ovmsg];
+		pop.hidden = true;
+		const files = o.files.map((f) => f.path).join(', ');
+		return openConverse(c.key, o.key, t('overlap.messageText', { files }));
+	}
+	if (e.target.closest('[data-ovhide]')) {
+		store.set('cb_overlap_hidden', { ...store.get('cb_overlap_hidden', {}), [c.key]: overlapSig(c.overlap) });
+		pop.hidden = true;
+		renderBoard();
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	const pop = $('#overlapPop');
+	if (!pop.hidden && !e.target.closest('#overlapPop') && !e.target.closest('[data-overlap]')) pop.hidden = true;
+});
+
 function cardHtml(c, inPane) {
 	const kind = c.agent === 'codex' ? c.origin || 'codex' : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
 	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
@@ -244,6 +315,7 @@ function cardHtml(c, inPane) {
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
 		${subsHtml(c)}
+		${overlapChipHtml(c)}
 		<div class="card-meta">${diffstatHtml(c)}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
 	</div>`;
 }
@@ -259,6 +331,8 @@ $('#board').addEventListener('click', (e) => {
 	if (info) return openDetails(info.dataset.info);
 	const ch = e.target.closest('[data-changes]');
 	if (ch) return openDetails(ch.dataset.changes, 'changes');
+	const ov = e.target.closest('[data-overlap]');
+	if (ov) return openOverlap(ov.dataset.overlap, ov);
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -1422,6 +1496,27 @@ function changesForEach(p) {
 	if (panes.has(back)) focusPane(back, false);
 }
 
+/** Two pinned Changes panes side by side, branch mode, on the same file (P5 "view both diffs"). */
+function openBothDiffs(aKey, aRepo, bKey, bRepo, file) {
+	if (!view.changes) return;
+	if (popped) return toTerminals({ type: 'both', a: [aKey, aRepo], b: [bKey, bRepo], file });
+	showPanel(true);
+	const show = (key, repo, beside) => {
+		let p = [...panes.values()].find((x) => x.kind === 'changes' && x.key === key);
+		if (!p) p = splitPane(beside ? beside.id : focusedId, 'row', true, { kind: 'changes', key, repo, mode: 'branch', pin: true });
+		p.pin = true;
+		p.key = key;
+		p.cv = p.cv || { mode: 'branch', repo, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
+		Object.assign(p.cv, { mode: 'branch', repo, sel: file || null, all: false, data: null, diff: null, error: null });
+		loadChangesPane(p, true);
+		return p;
+	};
+	const a = show(aKey, aRepo, null);
+	show(bKey, bRepo, a);
+	updatePaneHeads();
+	saveLayout();
+}
+
 async function loadChangesPane(p, force) {
 	const c = cardByKey(p.key);
 	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
@@ -1807,6 +1902,7 @@ termChan.onmessage = ({ data: m }) => {
 	if (POPOUT) {
 		if (m.type === 'ping') termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
 		else if (m.type === 'preset') applyPreset(m.name);
+		else if (m.type === 'both' && Array.isArray(m.a) && Array.isArray(m.b)) openBothDiffs(m.a[0], m.a[1], m.b[0], m.b[1], m.file);
 		else if (m.type === 'open' && m.kind === 'changes' && cardByKey(m.key)) openChangesPane(m.key, m.repo);
 		else if (m.type === 'open' && cardByKey(m.key)) {
 			openCardPane(m.key);
@@ -1945,7 +2041,7 @@ document.addEventListener(
 			return toggleChangesPane();
 		}
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -2181,14 +2277,14 @@ function fillConverseOptions(list) {
 	$('#cvFrom').innerHTML = list.map(opt).join('');
 	$('#cvTo').innerHTML = list.map(opt).join('');
 }
-function openConverse(fromKey) {
+function openConverse(fromKey, toKey, text) {
 	const list = converseCandidates();
 	if (list.length < 2) return toast(t('converse.needTwo'));
 	fillConverseOptions(list);
 	const from = list.find((c) => c.key === fromKey) || list[0];
 	$('#cvFrom').value = from.key;
-	$('#cvTo').value = (list.find((c) => c.key !== from.key) || list[0]).key;
-	$('#converseForm').message.value = '';
+	$('#cvTo').value = (list.find((c) => c.key === toKey && c.key !== from.key) || list.find((c) => c.key !== from.key) || list[0]).key;
+	$('#converseForm').message.value = text || '';
 	$('#cvError').textContent = '';
 	$('#converseModal').hidden = false;
 	syncConverse();

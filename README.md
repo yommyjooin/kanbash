@@ -133,6 +133,8 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Layout and settings** (⚙ → Layout): One monitor, Two monitors (terminals in their own window), With editor (terminals only), and My layout (save the current one first). Presets rearrange open terminals; they never close or start one. ⌘⇧E (Ctrl+Shift+E) opens or closes the Changes pane. ⚙ → Changes view turns off the pane and drawer tab, or the card numbers. ⚙ → Editor sets the command for "Open in editor" (drawer and Changes pane); the folder is its last argument (`code`, `cursor`, `subl -n`; on macOS an app name works too).
 
+**Same-file warning**: when sessions in different worktrees of one repository change the same file, their cards get a chip. Amber = same file; red = the same or adjacent lines (compared against the branch's merge base, uncommitted changes included). The chip opens the files and line ranges, "View both diffs", "Message the other session" and "Hide". Only local git is used, so any git host works.
+
 **Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile.
 
 **Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.

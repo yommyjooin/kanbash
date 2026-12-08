@@ -14,6 +14,7 @@ const codex = require('./lib/providers/codex');
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
 const editor = require('./lib/editor');
+const overlap = require('./lib/overlap');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -109,6 +110,10 @@ async function board() {
 				repos: known.filter((x) => x.files).map(({ name, add, del, files, base }) => ({ name, add, del, files, base })),
 			};
 	}
+	// Same-file warning (P5): sessions in other worktrees of the same repository changing the same files.
+	const inPlay = live.cards.filter((c) => c.column !== 'done' && c.column !== 'backlog' && !c.archived);
+	const ov = overlap.overlaps(inPlay.flatMap((c) => c.repos.filter((r) => r.home || r.edited).map((r) => ({ key: c.key, name: c.title || c.name, top: r.top }))));
+	for (const c of live.cards) if (ov.has(c.key)) c.overlap = ov.get(c.key);
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
