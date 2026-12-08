@@ -2362,6 +2362,64 @@ const fmtTokens = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${
 // Repositories that need a look come first.
 const INSTR_ORDER = ['differ', 'claude-only', 'codex-only', 'same', 'linked', 'none'];
 const INSTR_CHIP = { linked: 'done', same: 'done', differ: 'needs', 'claude-only': 'needs', 'codex-only': 'needs', none: '' };
+// ---------- Settings → Agents → Connect status (plan 3, D1) ----------
+let hookData = null;
+const hookOpen = new Set(); // agents whose diff is shown
+async function loadHooks() {
+	try {
+		hookData = await api('/api/hooks');
+		renderHooks();
+	} catch (e) {
+		$('#setHooks').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function diffHtml(d) {
+	return `<pre class="hook-diff">${d.map((e) => `<span class="d${e.op === '+' ? 'add' : e.op === '-' ? 'del' : ''}">${esc(e.op === '…' ? '…' : e.op + ' ' + e.line)}</span>`).join('\n')}</pre>`;
+}
+function renderHooks() {
+	$('#setHooks').innerHTML = hookData.agents
+		.map((h) => {
+			const name = agentLabel(h.agent);
+			const state = h.error ? `<span class="chip needs">${esc(t('hook.parse'))}</span>` : `<span class="chip ${h.installed ? 'done' : ''}">${esc(t(h.installed ? 'hook.on' : 'hook.off'))}</span>`;
+			const step = h.installed ? h.remove : h.install;
+			const acts = h.error ? '' : `<button class="btn small" data-hook-show="${esc(h.agent)}">${esc(t('hook.show'))}</button><button class="btn small ${h.installed ? '' : 'primary'}" data-hook="${esc(h.agent)}" data-action="${h.installed ? 'remove' : 'install'}">${esc(t(h.installed ? 'hook.remove' : 'hook.apply'))}</button>`;
+			return `<div class="agent-row"><div class="host-head"><b>${esc(name)}</b>${state}<span class="muted small mono">${esc(short(h.file))}</span></div>
+			<div class="muted small">${esc(t('hook.command', { events: (h.events || []).join(', ') }))}</div>${copyable(h.command)}
+			${h.agent === 'codex' && !h.error ? `<div class="muted small">${esc(t('hook.codexTrust'))}</div>` : ''}
+			${hookOpen.has(h.agent) && step ? diffHtml(step.diff) : ''}
+			<div class="row-end">${acts}</div></div>`;
+		})
+		.join('');
+}
+$('#setHooks').addEventListener('click', async (e) => {
+	const show = e.target.closest('[data-hook-show]');
+	if (show) {
+		const a = show.dataset.hookShow;
+		hookOpen.has(a) ? hookOpen.delete(a) : hookOpen.add(a);
+		return renderHooks();
+	}
+	const b = e.target.closest('[data-hook]');
+	if (!b) return;
+	// D1: first click shows the change and arms the button; the second writes.
+	if (!b.dataset.armed) {
+		hookOpen.add(b.dataset.hook);
+		renderHooks();
+		const again = $(`#setHooks [data-hook="${b.dataset.hook}"]`);
+		again.dataset.armed = '1';
+		again.textContent = t('hook.confirm');
+		return;
+	}
+	b.disabled = true;
+	try {
+		await api('/api/hooks', { method: 'POST', body: { agent: b.dataset.hook, action: b.dataset.action } });
+		hookOpen.delete(b.dataset.hook);
+		toast(t('hook.done'));
+	} catch (err) {
+		toast(err.message);
+	}
+	loadHooks();
+});
+
 // ---------- Settings → Worktrees (plan 2a) ----------
 const WT_CHIP = { merged: 'done', pushed: '', unpushed: 'needs', dirty: 'needs', locked: '', missing: '' };
 let wtData = null;
@@ -2512,6 +2570,7 @@ $('#btnSettings').addEventListener('click', () => {
 	if (!$('#settings').hidden) {
 		renderAppSettings();
 		loadWorktrees();
+		loadHooks();
 		loadSettings();
 		loadHosts();
 		loadAgents();

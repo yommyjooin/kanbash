@@ -24,6 +24,7 @@ const { cleanLabels } = require('./lib/labels');
 const { applyIdentity, identityOf } = require('./lib/identity');
 const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
+const hookconfig = require('./lib/hookconfig');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
@@ -320,10 +321,10 @@ async function eventsRoute(req, res) {
 	if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(res, 401, { error: 'events token required' });
 	const e = events.clean(await readBody(req));
 	if (!e) return send(res, 400, { error: 'agent, event and session are required' });
-	events.record(e);
+	const changed = events.record(e);
 	res.writeHead(204).end();
 	// The column may change (waiting for approval, stopped): rebuild now so open boards hear of it at once.
-	board().catch(() => {});
+	if (changed) board().catch(() => {});
 }
 
 async function api(req, res, url) {
@@ -479,6 +480,17 @@ async function api(req, res, url) {
 			return { top, name: path.basename(top), state: x.state, nearLimit: x.nearLimit };
 		});
 		return send(res, 200, { agents: await agentsInfo.inventory(cards, url.searchParams.get('fresh') === '1'), user: instructions.userLevel(), repos });
+	}
+	if (M === 'GET' && p === '/api/hooks') return send(res, 200, { agents: ['claude', 'codex'].map(hookconfig.plan) });
+	if (M === 'POST' && p === '/api/hooks') {
+		// D1: the user's click on Apply / Remove in Settings → Agents → Connect status. Nothing else writes these files.
+		const b = await readBody(req);
+		if (!b || !hookconfig.TARGETS[b.agent] || !['install', 'remove'].includes(b.action)) return send(res, 400, { error: 'agent (claude|codex) and action (install|remove) are required' });
+		try {
+			return send(res, 200, hookconfig.apply(b.agent, b.action));
+		} catch (e) {
+			return send(res, e.code === 'parse' ? 409 : 500, { error: e.message, code: e.code });
+		}
 	}
 	if (M === 'GET' && p === '/api/worktrees') {
 		// Settings → Worktrees (2a): every worktree of the board's repositories, with kind and W6 state.

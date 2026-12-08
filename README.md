@@ -122,6 +122,10 @@ Each card lists up to 6 running or failed subagents and counts the rest. Click a
 
 A background subagent's tool result only says "launched". Its real end arrives later as a `<task-notification>` in the parent transcript.
 
+## Status hooks
+
+Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, after you click Apply twice. The hook runs `scripts/notify.js`, which tells the board when a session waits for an approval or stops; a waiting session moves to In Review within a second. Only the event name, session id and tool name are sent, with a separate events token (`~/.claude-board/events-token`), never the board token. A backup `<file>.kanbash-bak` is written first; your other hooks stay. Codex may ask you to trust the new hook.
+
 ## Worktrees
 
 - A card working in `.claude/worktrees/<name>` gets a `⑂ <name>` chip.

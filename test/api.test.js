@@ -245,6 +245,19 @@ test('board API', { skip }, async (t) => {
 		assert.ok(got, 'a "changed" message within 3 s');
 	});
 
+	await t.test('hooks (3): plan per agent from the board\'s own config folders; bad input 400; apply writes only there', async () => {
+		const r = await board.req('GET', '/api/hooks');
+		assert.equal(r.status, 200);
+		assert.deepEqual(r.body.agents.map((a) => a.agent), ['claude', 'codex']);
+		assert.ok(r.body.agents[0].file.startsWith(board.claudeDir));
+		assert.equal((await board.req('POST', '/api/hooks', { body: { agent: 'x', action: 'install' } })).status, 400);
+		assert.equal((await board.req('POST', '/api/hooks', { body: { agent: 'codex', action: 'wipe' } })).status, 400);
+		const a = await board.req('POST', '/api/hooks', { body: { agent: 'codex', action: 'install' } });
+		assert.equal(a.body.installed, true);
+		assert.ok(fs.existsSync(path.join(board.codexHome, 'hooks.json')));
+		assert.equal((await board.req('POST', '/api/hooks', { headers: { Origin: 'http://evil.example' }, body: { agent: 'codex', action: 'remove' } })).status, 403);
+	});
+
 	await t.test('inbox: Mark as done hides the item', async () => {
 		const before = (await board.req('GET', '/api/board')).body.inbox;
 		const item = before.find((i) => i.text === 'pick node:test or vitest');

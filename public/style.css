@@ -1869,3 +1869,20 @@ body.resizing {
 .wt-reason {
 	flex-basis: 100%;
 }
+
+/* Settings → Connect status (3): the change before Apply */
+.hook-diff {
+	max-height: 260px;
+	overflow: auto;
+	font-size: 11px;
+	background: var(--surface-2);
+	padding: 8px;
+	border-radius: 6px;
+	white-space: pre;
+}
+.hook-diff .dadd {
+	color: var(--done);
+}
+.hook-diff .ddel {
+	color: var(--failed);
+}
