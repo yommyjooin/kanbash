@@ -1729,3 +1729,22 @@ body.no-changes #dTabs [data-tab='changes'] {
 .host-head .small {
 	white-space: nowrap;
 }
+.host-steps {
+	margin: 4px 0 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	color: var(--fg-2);
+}
+.host-steps a {
+	word-break: break-all;
+}
+.host-steps .copy {
+	display: block;
+	margin: 4px 0;
+	padding: 4px 8px;
+	background: var(--surface-2);
+	border-radius: 4px;
+	color: var(--fg);
+}

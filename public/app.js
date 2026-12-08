@@ -2203,15 +2203,33 @@ async function loadHosts(check) {
 		$('#setHosts').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
 	}
 }
+// Where each service makes a token; self-hosted servers use the same paths on their own host.
+const TOKEN_PAGE = {
+	bitbucket: () => 'https://id.atlassian.com/manage-profile/security/api-tokens',
+	github: (host) => (host === 'github.com' ? 'https://github.com/settings/personal-access-tokens' : `https://${host}/settings/tokens`),
+	gitlab: (host) => `https://${host}/-/user_settings/personal_access_tokens`,
+};
+/** Numbered steps to put a token in the keychain: make it (link), store it (command, click copies), check. */
+function hostSteps(h) {
+	const page = TOKEN_PAGE[h.service](h.host);
+	return `<ol class="host-steps small">
+		<li>${esc(t('host.step.make.' + h.service))}<br /><a href="${esc(page)}" target="_blank" rel="noopener">${esc(page)}</a></li>
+		<li>${esc(t('host.step.store'))}<div>${copyable(h.command)}</div>${esc(t('host.step.type', { format: t('host.format.' + h.service) }))}</li>
+		<li>${esc(t('host.step.check'))}</li>
+	</ol>`;
+}
 function hostStatus(h) {
 	if (!h.on) return `<div class="muted small">${esc(t('host.off'))}</div>`;
 	if (h.service === 'none') return `<div class="muted small">${esc(t('host.pick'))}</div>`;
-	// 401/403 bodies say nothing useful (Bitbucket sends none): say what to fix for this service instead.
-	const denied = h.error && h.error.code === 'denied' ? `<div class="muted small">${esc(t(`host.denied${h.error.status === 403 ? '403' : '401'}.${h.service}`))}</div>` : '';
-	const err = h.error ? `<div class="form-error small">${esc(t('host.failed', { msg: h.error.message }))}</div>${denied}` : '';
+	const err = h.error && h.error.code !== 'no-auth' ? `<div class="form-error small">${esc(t('host.failed', { msg: h.error.message }))}</div>` : '';
+	if (h.error && h.error.code === 'denied') {
+		// 401/403 bodies say nothing useful (Bitbucket sends none): the reason per service, then the same steps.
+		const why = t(`host.denied${h.error.status === 403 ? '403' : '401'}.${h.service}`);
+		return `${err}<div class="small">${esc(why)}</div>${hostSteps(h)}`;
+	}
 	if (h.via) return `<div class="small">${esc(t('host.signedIn', { via: t('host.via.' + h.via) }))}</div>${err}`;
 	const cli = h.cli ? `<div class="muted small">${esc(t('host.cli', { cli: h.cli }))} ${copyable(`${h.cli} auth login --hostname ${h.host}`)}</div>` : '';
-	return `<div class="small needs-text">${esc(t('host.signIn'))}</div>${cli}<div class="muted small">${esc(t('host.keychain.' + h.service))}</div><div class="small">${copyable(h.command)}</div>${err}`;
+	return `<div class="small needs-text">${esc(t('host.signIn'))}</div>${cli}${hostSteps(h)}`;
 }
 function renderHosts() {
 	const el = $('#setHosts');
