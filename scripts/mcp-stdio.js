@@ -2,9 +2,9 @@
 // The board's MCP server for agents (plan multi-agent Phase 4): `node mcp-stdio.js <claude|codex> [--dir <data>]`,
 // started by the agent over stdio. It answers initialize and tools/list itself and forwards tool calls to the board's
 // /mcp with the agent token (never the board token, S1). Identity never comes from tool arguments (S3). The board
-// finds this process from the connection and checks its parent chain (ADR 0003): for Claude, against the
-// CLAUDE_CODE_SESSION_ID and CLAUDE_PID that Claude Code gives its MCP servers; for Codex, the nearest Codex process
-// above this one and the thread-writer lock it holds.
+// finds this process from the connection and checks its parent chain (ADR 0003): for Claude, the nearest Claude Code
+// process above this one (its ~/.claude/sessions/<pid>.json) against the CLAUDE_CODE_SESSION_ID that Claude Code gives
+// its MCP servers; for Codex, the nearest Codex process above this one and the thread-writer lock it holds.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -26,7 +26,7 @@ const read = (n) => {
 };
 const claim =
 	agent === 'claude'
-		? { agent, session: process.env.CLAUDE_CODE_SESSION_ID || '', pid: Number(process.env.CLAUDE_PID) || null }
+		? { agent, session: process.env.CLAUDE_CODE_SESSION_ID || '' } // no CLAUDE_PID: Claude Code does not give it (C16)
 		: { agent: agent || 'unknown' }; // Codex: the board finds the session from the calling process itself
 
 const failure = (msg, error, code) => mcp.rpcResult(msg.id, mcp.toolResult({ error, code }, true));
