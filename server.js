@@ -92,8 +92,22 @@ async function board() {
 			archived: !!s.archived['card:' + bc.id],
 		});
 	}
-	// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (changes-view rule 5).
-	for (const c of live.cards) if (c.cwd && c.column !== 'done' && c.column !== 'backlog') c.changes = changes.peek(c.cwd);
+	for (const c of live.cards) {
+		c.repos = changes.reposOf(c);
+		// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (rule 5).
+		// Summed over the session's own repository and those it edited; visited ones may hold others' work (P2b).
+		if (c.column === 'done' || c.column === 'backlog') continue;
+		const parts = c.repos.filter((r) => r.home || r.edited).map((r) => ({ name: r.name, ...(changes.peek(r.top) || {}) }));
+		const known = parts.filter((x) => x.files !== undefined);
+		if (known.length)
+			c.changes = {
+				add: known.reduce((n, x) => n + x.add, 0),
+				del: known.reduce((n, x) => n + x.del, 0),
+				files: known.reduce((n, x) => n + x.files, 0),
+				base: known.length === 1 ? known[0].base : null,
+				repos: known.filter((x) => x.files).map(({ name, add, del, files, base }) => ({ name, add, del, files, base })),
+			};
+	}
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
@@ -228,19 +242,40 @@ async function api(req, res, url) {
 		if (m[2] === 'diff' && !file) return send(res, 400, { error: 'file is required' });
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		if (!c.cwd || !isDir(c.cwd)) return send(res, 409, { error: `Folder does not exist: ${c.cwd}`, code: 'no-folder', path: c.cwd });
-		const turn = turns.latest(c.key);
+		// A view names one of the card's repositories; never a free path (P2b).
+		const repos = c.repos || changes.reposOf(c);
+		let top = url.searchParams.get('repo') || changes.defaultRepo(repos);
+		if (url.searchParams.get('repo') && !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
+		if (!top) {
+			if (!c.cwd || !isDir(c.cwd)) return send(res, 409, { error: `Folder does not exist: ${c.cwd}`, code: 'no-folder', path: c.cwd });
+			return send(res, 409, { error: 'not a git repository', code: 'not-git' });
+		}
+		const turnOf = (t) => turns.forRepo(c.key, t);
+		// Tabs: every repository of the session with its file count in this mode (null: no baseline or git failed).
+		// Sent with errors too, so a repository without a baseline still lets the user switch to another.
+		const tabs =
+			m[2] === 'diff'
+				? null
+				: await Promise.all(repos.map(async (x) => ({ ...x, files: await changes.filesCached(x.top, mode, turnOf(x.top)).then((f) => f.totals.files, () => null) })));
+		// No repository asked for and the home one has nothing in this mode: open on the latest edited one that has.
+		if (tabs && !url.searchParams.get('repo')) {
+			const home = tabs.find((x) => x.top === top);
+			const busy = tabs.find((x) => x.edited && x.files > 0);
+			if (busy && home && !home.files) top = busy.top;
+		}
 		try {
-			if (m[2] === 'diff') return send(res, 200, await changes.patch(c.cwd, mode, file, turn, url.searchParams.get('all') === '1'));
-			const r = await changes.files(c.cwd, mode, turn);
-			// Mixed turn: another session in the same folder was active after this turn's prompt (plan P2).
+			if (m[2] === 'diff') return send(res, 200, await changes.patch(top, mode, file, turnOf(top), url.searchParams.get('all') === '1'));
+			const r = await changes.files(top, mode, turnOf(top));
+			r.repo = top;
+			r.repos = tabs;
+			// Mixed turn: another session working in the same repository was active after this turn's prompt (P2).
 			if (mode === 'turn')
 				r.others = lastBoard.cards
-					.filter((o) => o.key !== c.key && o.cwd === c.cwd && o.updatedAt && o.updatedAt > r.turnAt && o.column !== 'done')
+					.filter((o) => o.key !== c.key && o.column !== 'done' && o.updatedAt > r.turnAt && (o.repos || []).some((x) => x.top === top && (x.home || x.edited)))
 					.map((o) => o.title || o.name);
 			return send(res, 200, r);
 		} catch (e) {
-			if (['not-git', 'no-turn'].includes(e.code)) return send(res, 409, { error: e.message, code: e.code });
+			if (['not-git', 'no-turn'].includes(e.code)) return send(res, 409, { error: e.message, code: e.code, repo: top, repos: tabs });
 			if (e.code === 'not-listed') return send(res, 404, { error: e.message, code: e.code });
 			console.error('changes:', e.message);
 			return send(res, 502, { error: 'git failed: ' + String(e.message).split('\n')[0] });

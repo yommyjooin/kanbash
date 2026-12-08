@@ -131,6 +131,8 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile.
 
+**Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.
+
 - Git runs only in the card's own folder. The board never stages, commits or stashes.
 - Done cards show no numbers: an old session in a shared checkout would repeat that checkout's numbers.
 - Sessions that share one folder show the same numbers. Use a worktree per session to keep them apart.

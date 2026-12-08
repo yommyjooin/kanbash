@@ -203,11 +203,27 @@ function stateChip(c) {
 const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
 const agentLabel = (id) => AGENT_LABELS[id] || id;
 
+/** Repository tabs of a session (plan changes-view P2b): home, edited and visited repositories with file counts. */
+function repoTabsHtml(repos, current, attr) {
+	if (!repos || !repos.length || (repos.length === 1 && repos[0].home)) return '';
+	return `<div class="repo-tabs" role="group" aria-label="${esc(t('changes.reposLabel'))}">${repos
+		.map((r) => {
+			const kind = r.home ? 'home' : r.edited ? 'edited' : 'visited';
+			const n = r.files === null || r.files === undefined ? '' : ` <span class="repo-n">${r.files}</span>`;
+			return `<button type="button" class="repo-tab repo-${kind}" ${attr}="${esc(r.top)}" aria-pressed="${r.top === current}" title="${esc(short(r.top) + ' · ' + t('changes.repo.' + kind))}">${esc(r.name)}${n}</button>`;
+		})
+		.join('')}</div>`;
+}
+
 /** "+add −del · N files" on a card: branch totals from the server (plan changes-view P1). Click opens the Changes tab. */
 function diffstatHtml(c) {
 	const ch = c.changes;
 	if (!ch || !ch.files) return '';
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(t('card.changesTip', { base: ch.base }))}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}</span>`;
+	const multi = ch.repos && ch.repos.length > 1;
+	const tip = multi
+		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${t('changes.files', { n: r.files })}`).join('\n')
+		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
+	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
 }
 
 function cardHtml(c, inPane) {
@@ -378,38 +394,44 @@ function showTab(tab) {
 // Changes tab (plan changes-view P1). Board polls re-render the tab; git is asked again only after CHANGES_TTL.
 const CHANGES_TTL = 10000;
 let changesMode = store.get('cb_changes_mode', 'branch');
-let changesView = { key: null, mode: null, at: 0, data: null, error: null };
+let changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
 async function renderChanges(c, force) {
 	const el = $('#tab-changes');
 	if (c.kind === 'board' && !c.jobId) return (el.innerHTML = `<div class="muted">${esc(t('misc.afterStart'))}</div>`);
+	if (changesView.key !== c.key) changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
 	const same = changesView.key === c.key && changesView.mode === changesMode;
 	if (same && !force && Date.now() - changesView.at < CHANGES_TTL) return drawChanges(el);
 	if (!same) el.innerHTML = `<div class="muted">${esc(t('misc.loading'))}</div>`;
 	const key = c.key;
 	const mode = changesMode;
+	const repo = changesView.repo;
 	let data = null;
 	let error = null;
+	let repos = null;
 	try {
-		data = await api(`/api/cards/${encodeURIComponent(key)}/changes?mode=${mode}`);
+		data = await api(`/api/cards/${encodeURIComponent(key)}/changes?mode=${mode}${repo ? '&repo=' + encodeURIComponent(repo) : ''}`);
+		repos = data.repos;
 	} catch (e) {
 		error = e.message;
+		repos = e.data && e.data.repos;
 	}
-	if (detailKey !== key || changesMode !== mode) return; // the user moved on while git ran
-	changesView = { key, mode, at: Date.now(), data, error };
+	if (detailKey !== key || changesMode !== mode || changesView.repo !== repo) return; // the user moved on while git ran
+	changesView = { key, mode, repo: (data && data.repo) || repo, repos, at: Date.now(), data, error };
 	drawChanges(el);
 }
 function drawChanges(el) {
 	const { data, error } = changesView;
+	const tabs = repoTabsHtml(changesView.repos, changesView.repo || (data && data.repo), 'data-crepo');
 	const seg = `<div class="seg" role="group" aria-label="${esc(t('changes.mode'))}">${['uncommitted', 'branch']
 		.map((m) => `<button type="button" class="seg-btn" data-cmode="${m}" aria-pressed="${m === changesMode}" title="${esc(t('changes.' + m + 'Tip'))}">${esc(t('changes.' + m))}</button>`)
 		.join('')}</div>`;
 	const head = (extra) =>
 		`<div class="changes-head">${seg}${extra || ''}<span class="spacer"></span><button class="btn small" data-crefresh>${esc(t('changes.refresh'))}</button><button class="btn small primary" data-cpane>${esc(t('changes.openPane'))}</button></div>`;
-	if (error) return (el.innerHTML = head() + `<div class="form-error">${esc(error)}</div>`);
+	if (error) return (el.innerHTML = tabs + head() + `<div class="form-error">${esc(error)}</div>`);
 	const d = data;
 	const base = d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead');
 	const sum = `<span class="muted">${esc(base)}</span>`;
-	if (!d.files.length) return (el.innerHTML = head(sum) + `<div class="muted" style="margin-top:12px">${esc(t('changes.none'))}</div>`);
+	if (!d.files.length) return (el.innerHTML = tabs + head(sum) + `<div class="muted" style="margin-top:12px">${esc(t('changes.none'))}</div>`);
 	const groups = new Map();
 	for (const f of d.files) {
 		const i = f.path.lastIndexOf('/');
@@ -424,6 +446,7 @@ function drawChanges(el) {
 		return `<div class="cfile"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></div>`;
 	};
 	el.innerHTML =
+		tabs +
 		head(sum) +
 		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</div>` +
 		[...groups].map(([dir, fs]) => `<div class="cdir mono">${esc(dir || './')}</div>${fs.map(row).join('')}`).join('') +
@@ -439,7 +462,12 @@ $('#tab-changes').addEventListener('click', (e) => {
 		return renderChanges(c);
 	}
 	if (e.target.closest('[data-crefresh]')) renderChanges(c, true);
-	if (e.target.closest('[data-cpane]')) openChangesPane(c.key);
+	if (e.target.closest('[data-cpane]')) openChangesPane(c.key, changesView.repo);
+	const r = e.target.closest('[data-crepo]');
+	if (r && r.dataset.crepo !== changesView.repo) {
+		changesView.repo = r.dataset.crepo;
+		renderChanges(c, true);
+	}
 });
 
 function list(items) {
@@ -748,7 +776,7 @@ function createPane(spec) {
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
-	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, jobId: null, el, term: null, fit: null, ws: null };
+	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, jobId: null, el, term: null, fit: null, ws: null };
 	panes.set(id, p);
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
@@ -868,7 +896,8 @@ function saveLayout() {
 		if (n.t === 'split') return { t: 'split', dir: n.dir, r: n.r, a: ser(n.a), b: ser(n.b) };
 		const p = panes.get(n.id);
 		const keep = p.kind === 'card' || p.kind === 'shell' || p.kind === 'changes';
-		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: p.kind === 'changes' ? (p.cv && p.cv.mode) || p.mode : undefined };
+		const cv = p.kind === 'changes' ? p.cv || {} : null;
+		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: cv ? cv.mode || p.mode : undefined, repo: cv ? cv.repo || p.repo : undefined };
 	};
 	store.set('cb_layout', ser(layout));
 	if (POPOUT) termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
@@ -1294,21 +1323,27 @@ function connectPane(p, restoring, confirmed) {
 const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
 
-function openChangesPane(key) {
+function openChangesPane(key, repo) {
 	const c = cardByKey(key);
 	if (!c) return;
-	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes' });
+	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes', repo });
 	showPanel(true);
 	const existing = [...panes.values()].find((p) => p.kind === 'changes' && p.key === c.key);
-	if (existing) return focusPane(existing.id);
+	if (existing) {
+		if (repo && existing.cv && existing.cv.repo !== repo) {
+			existing.cv.repo = repo;
+			loadChangesPane(existing, true);
+		}
+		return focusPane(existing.id);
+	}
 	const term = termPanes().find((p) => p.key === c.key);
-	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key });
+	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo });
 	renderBoard();
 }
 
 async function loadChangesPane(p, force) {
 	const c = cardByKey(p.key);
-	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
+	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
 	const cv = p.cv;
 	if (!c) return drawChangesPane(p);
 	// A poll reloads only when the session moved, or for "last turn" (files change while the agent works).
@@ -1318,19 +1353,22 @@ async function loadChangesPane(p, force) {
 	cv.at = Date.now();
 	cv.seen = c.updatedAt;
 	const base = `/api/cards/${encodeURIComponent(c.key)}`;
+	const rq = () => (cv.repo ? '&repo=' + encodeURIComponent(cv.repo) : '');
 	let data = null;
 	let error = null;
 	try {
-		data = await api(`${base}/changes?mode=${cv.mode}`);
+		data = await api(`${base}/changes?mode=${cv.mode}${rq()}`);
 	} catch (e) {
 		error = { msg: e.message, code: e.data && e.data.code };
+		if (e.data && e.data.repos) Object.assign(cv, { repos: e.data.repos, repo: e.data.repo });
 	}
 	if (seq !== cv.seq) return;
 	Object.assign(cv, { data, error });
+	if (data) Object.assign(cv, { repo: data.repo, repos: data.repos });
 	if (data && !data.files.some((f) => f.path === cv.sel)) cv.sel = data.files.length ? data.files[0].path : null;
 	if (data && cv.sel) {
 		try {
-			const d = await api(`${base}/diff?mode=${cv.mode}&file=${encodeURIComponent(cv.sel)}${cv.all ? '&all=1' : ''}`);
+			const d = await api(`${base}/diff?mode=${cv.mode}&file=${encodeURIComponent(cv.sel)}${cv.all ? '&all=1' : ''}${rq()}`);
 			if (seq !== cv.seq) return;
 			cv.diff = d;
 		} catch (e) {
@@ -1418,7 +1456,8 @@ function drawChangesPane(p) {
 	const foot = `<div class="cp-verify"><span class="cp-label">${esc(t('changes.verify'))}</span>${verify
 		.map((v) => `<button type="button" class="btn small" data-pverify="${esc(v)}" title="${esc(t('changes.verifyTip'))}">${esc(v.length > 48 ? v.slice(0, 47) + '…' : v)}</button>`)
 		.join('')}<button type="button" class="btn small" data-pshell>${esc(t('changes.openShell'))}</button></div>`;
-	box.innerHTML = `${criteria}<div class="cp-bar">${seg}${sum}</div>${notes.map(([k, x]) => `<div class="cp-note cp-${k}">${esc(x)}</div>`).join('')}<div class="cp-main">${body}</div>${foot}`;
+	const tabs = repoTabsHtml(cv.repos, cv.repo, 'data-prepo');
+	box.innerHTML = `${criteria}${tabs ? `<div class="cp-repos">${tabs}</div>` : ''}<div class="cp-bar">${seg}${sum}</div>${notes.map(([k, x]) => `<div class="cp-note cp-${k}">${esc(x)}</div>`).join('')}<div class="cp-main">${body}</div>${foot}`;
 	box.onclick = (e) => changesPaneClick(p, e);
 	const sel = box.querySelector('.cp-file.sel');
 	if (sel) sel.scrollIntoView({ block: 'nearest' });
@@ -1431,6 +1470,14 @@ function changesPaneClick(p, e) {
 	if (m) {
 		cv.mode = m.dataset.pmode;
 		Object.assign(cv, { data: null, error: null, diff: null, all: false });
+		saveLayout();
+		drawChangesPane(p);
+		return loadChangesPane(p, true);
+	}
+	const r = e.target.closest('[data-prepo]');
+	if (r) {
+		if (r.dataset.prepo === cv.repo) return;
+		Object.assign(cv, { repo: r.dataset.prepo, data: null, error: null, diff: null, sel: null, all: false });
 		saveLayout();
 		drawChangesPane(p);
 		return loadChangesPane(p, true);
@@ -1530,7 +1577,7 @@ termChan.onmessage = ({ data: m }) => {
 	if (!m || typeof m !== 'object') return;
 	if (POPOUT) {
 		if (m.type === 'ping') termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
-		else if (m.type === 'open' && m.kind === 'changes' && cardByKey(m.key)) openChangesPane(m.key);
+		else if (m.type === 'open' && m.kind === 'changes' && cardByKey(m.key)) openChangesPane(m.key, m.repo);
 		else if (m.type === 'open' && cardByKey(m.key)) {
 			openCardPane(m.key);
 			const p = termPanes().find((x) => x.key === m.key);

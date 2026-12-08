@@ -1499,3 +1499,41 @@ body.popout .term-panel {
 .cp-cut {
 	padding: 8px 12px;
 }
+
+/* Repository tabs (plan changes-view P2b) */
+.repo-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 10px;
+}
+.cp-repos {
+	padding: 8px 12px 0;
+}
+.repo-tab {
+	height: 26px;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+.repo-tab:hover {
+	background: var(--surface-2);
+}
+.repo-tab[aria-pressed='true'] {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-fg);
+}
+.repo-visited {
+	border-style: dashed;
+	color: var(--fg-2);
+}
+.repo-n {
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
