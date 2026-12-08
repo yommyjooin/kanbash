@@ -1340,3 +1340,162 @@ body.popout .term-panel {
 .cst-d {
 	color: var(--failed);
 }
+
+/* Changes pane (plan changes-view P2) */
+.pane-changes {
+	display: none;
+}
+.pane[data-kind='changes'] .pane-term {
+	display: none;
+}
+.pane[data-kind='changes'] .pane-changes {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--surface);
+	color: var(--fg);
+	font-size: 12px;
+	overflow: hidden;
+}
+.pane:not([data-kind='card']) [data-pa='changes'],
+.pane[data-kind='changes'] [data-pa='converse'] {
+	display: none;
+}
+.cp-criteria,
+.cp-verify {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.cp-verify {
+	border-bottom: 0;
+	border-top: 1px solid var(--border);
+}
+.cp-label {
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.cp-crit {
+	max-width: 260px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--surface-2);
+}
+.cp-bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	align-items: center;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.cp-note {
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--border);
+}
+.cp-needs {
+	background: var(--needs-bg);
+	color: var(--needs);
+}
+.cp-main {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: auto; /* a short pane scrolls as a whole instead of squeezing the list and the diff to nothing */
+}
+.cp-empty {
+	padding: 16px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	align-items: flex-start;
+}
+.cp-files {
+	flex: 0 0 auto;
+	min-height: 60px;
+	max-height: 35%;
+	overflow: auto;
+	border-bottom: 1px solid var(--border);
+	padding: 4px 0;
+}
+.cp-file {
+	width: 100%;
+	display: grid;
+	grid-template-columns: 18px minmax(0, 1fr) auto auto;
+	gap: 8px;
+	align-items: center;
+	height: 26px;
+	padding: 0 12px;
+	border: 0;
+	background: transparent;
+	color: var(--fg);
+	font: 12px ui-monospace, 'SF Mono', Menlo, monospace;
+	text-align: left;
+	cursor: pointer;
+}
+.cp-file:hover {
+	background: var(--surface-2);
+}
+.cp-file.sel {
+	background: var(--surface-2);
+	font-weight: 600;
+}
+.cp-agent {
+	color: var(--working);
+	font-size: 9px;
+}
+.cp-diffhead {
+	padding: 6px 12px;
+	background: var(--bg);
+	border-bottom: 1px solid var(--border);
+	color: var(--fg-2);
+}
+.cp-diff {
+	flex: 1 1 0;
+	min-height: 140px;
+	overflow: auto;
+	line-height: 18px;
+}
+.dl {
+	display: flex;
+	white-space: pre;
+	min-width: max-content;
+}
+.dn {
+	width: 44px;
+	flex-shrink: 0;
+	padding-right: 8px;
+	text-align: right;
+	color: var(--fg-3);
+	user-select: none;
+}
+.ds {
+	width: 14px;
+	flex-shrink: 0;
+	user-select: none;
+}
+.dt {
+	padding-right: 16px;
+}
+.dl-add {
+	background: var(--done-bg);
+}
+.dl-del {
+	background: var(--failed-bg);
+}
+.dl-hunk,
+.dl-meta {
+	background: var(--surface-2);
+	color: var(--fg-2);
+}
+.cp-cut {
+	padding: 8px 12px;
+}

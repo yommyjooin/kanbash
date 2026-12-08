@@ -98,6 +98,7 @@ async function refresh() {
 	renderBoard();
 	renderInbox();
 	updatePaneHeads();
+	for (const p of panes.values()) if (p.kind === 'changes') loadChangesPane(p);
 	if (!$('#comms').hidden) renderComms();
 	if (detailKey) {
 		const c = cardByKey(detailKey) || (detailJob && cardByKey(detailJob));
@@ -133,7 +134,7 @@ function renderBoard() {
 	const cards = visibleCards();
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
-	const openKeys = new Set([...panes.values()].map((p) => p.key).filter(Boolean).concat(popped ? remoteKeys : []));
+	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
@@ -402,7 +403,8 @@ function drawChanges(el) {
 	const seg = `<div class="seg" role="group" aria-label="${esc(t('changes.mode'))}">${['uncommitted', 'branch']
 		.map((m) => `<button type="button" class="seg-btn" data-cmode="${m}" aria-pressed="${m === changesMode}" title="${esc(t('changes.' + m + 'Tip'))}">${esc(t('changes.' + m))}</button>`)
 		.join('')}</div>`;
-	const head = (extra) => `<div class="changes-head">${seg}${extra || ''}<span class="spacer"></span><button class="btn small" data-crefresh>${esc(t('changes.refresh'))}</button></div>`;
+	const head = (extra) =>
+		`<div class="changes-head">${seg}${extra || ''}<span class="spacer"></span><button class="btn small" data-crefresh>${esc(t('changes.refresh'))}</button><button class="btn small primary" data-cpane>${esc(t('changes.openPane'))}</button></div>`;
 	if (error) return (el.innerHTML = head() + `<div class="form-error">${esc(error)}</div>`);
 	const d = data;
 	const base = d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead');
@@ -437,6 +439,7 @@ $('#tab-changes').addEventListener('click', (e) => {
 		return renderChanges(c);
 	}
 	if (e.target.closest('[data-crefresh]')) renderChanges(c, true);
+	if (e.target.closest('[data-cpane]')) openChangesPane(c.key);
 });
 
 function list(items) {
@@ -682,6 +685,8 @@ function msgRow(m) {
 // Terminal panel: a split tree of panes. node = {t:'pane', id} | {t:'split', dir:'row'|'col', r, a, b}
 // =====================================================================================
 const panes = new Map();
+// Terminal panes only: a Changes pane carries a card key too, but it is not that card's terminal.
+const termPanes = () => [...panes.values()].filter((p) => p.kind !== 'changes');
 let layout = null;
 let focusedId = null;
 let maxedId = null;
@@ -722,6 +727,7 @@ function paneTitle(p) {
 	if (p.kind === 'respawn') return 'claude respawn --all';
 	if (p.kind === 'empty') return t('pane.empty');
 	const c = cardByKey(p.key);
+	if (p.kind === 'changes') return t('pane.changesTitle', { name: c ? c.title || c.name : p.key });
 	return c ? c.title || c.name : p.key;
 }
 
@@ -734,14 +740,15 @@ function createPane(spec) {
 			<span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
 			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
 			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
+			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
 			<button class="pane-btn" data-pa="converse" data-i18n-title="pane.converseTip">💬</button>
 			<button class="pane-btn" data-pa="reconnect" data-i18n-title="pane.reconnect">↻</button>
 			<button class="pane-btn" data-pa="max" data-i18n-title="pane.maxTip">⤢</button>
 			<button class="pane-btn" data-pa="close" data-i18n-title="pane.closeTip">✕</button>
 		</div>
-		<div class="pane-body"><div class="pane-term"></div><div class="pane-overlay" hidden></div></div>`;
+		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
-	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, jobId: null, el, term: null, fit: null, ws: null };
+	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, jobId: null, el, term: null, fit: null, ws: null };
 	panes.set(id, p);
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
@@ -749,7 +756,8 @@ function createPane(spec) {
 		if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
 		else if (a === 'close') closePane(id);
 		else if (a === 'max') toggleMax(id);
-		else if (a === 'reconnect') connectPane(p, false, true);
+		else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
+		else if (a === 'changes') openChangesPane(p.key);
 		else if (a === 'converse') openConverse(p.key);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
@@ -772,7 +780,7 @@ function splitPane(targetId, dir, after, spec) {
 	const leaf = { t: 'pane', id: p.id };
 	if (!layout) layout = leaf;
 	else if (!targetId || !panes.has(targetId)) layout = { t: 'split', dir, r: 0.5, a: layout, b: leaf };
-	else layout = replaceNode(layout, targetId, (n) => ({ t: 'split', dir, r: 0.5, a: after ? n : leaf, b: after ? leaf : n }));
+	else layout = replaceNode(layout, targetId, (n) => ({ t: 'split', dir, r: spec.r || 0.5, a: after ? n : leaf, b: after ? leaf : n }));
 	maxedId = null;
 	renderLayout();
 	focusPane(p.id);
@@ -859,8 +867,8 @@ function saveLayout() {
 		if (!n) return null;
 		if (n.t === 'split') return { t: 'split', dir: n.dir, r: n.r, a: ser(n.a), b: ser(n.b) };
 		const p = panes.get(n.id);
-		const keep = p.kind === 'card' || p.kind === 'shell';
-		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd };
+		const keep = p.kind === 'card' || p.kind === 'shell' || p.kind === 'changes';
+		return { t: 'pane', kind: keep ? p.kind : 'empty', key: p.key, cwd: p.cwd, mode: p.kind === 'changes' ? (p.cv && p.cv.mode) || p.mode : undefined };
 	};
 	store.set('cb_layout', ser(layout));
 	if (POPOUT) termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
@@ -872,7 +880,7 @@ function restoreLayout() {
 	if (!saved) return;
 	const build = (n) => {
 		if (n.t === 'pane') {
-			const p = createPane(n.kind === 'card' && !cardByKey(n.key) ? { kind: 'empty' } : n);
+			const p = createPane((n.kind === 'card' || n.kind === 'changes') && !cardByKey(n.key) ? { kind: 'empty' } : n);
 			return { t: 'pane', id: p.id };
 		}
 		return { t: 'split', dir: n.dir, r: n.r, a: build(n.a), b: build(n.b) };
@@ -919,7 +927,8 @@ function focusNeighbor(dir) {
 function updatePaneHeads() {
 	for (const p of panes.values()) {
 		$('.pane-title', p.el).textContent = paneTitle(p);
-		$('.pane-chip', p.el).innerHTML = p.kind === 'card' ? stateChip(cardByKey(p.key)) : '';
+		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
+		p.el.dataset.kind = p.kind;
 	}
 }
 // A started backlog card reappears under its session id: follow it by job id.
@@ -941,7 +950,7 @@ function openCardPane(key, where) {
 	if (!c) return;
 	if (popped) return toTerminals({ type: 'open', key: c.key });
 	showPanel(true);
-	const existing = [...panes.values()].find((p) => p.key === c.key);
+	const existing = termPanes().find((p) => p.key === c.key);
 	if (existing && !where) {
 		if (maxedId && maxedId !== existing.id) {
 			maxedId = null;
@@ -1059,7 +1068,7 @@ function wireDrop(el, id) {
 function dropCard(key, targetId, zone) {
 	const c = cardByKey(key);
 	if (!c) return;
-	const existing = [...panes.values()].find((p) => p.key === c.key);
+	const existing = termPanes().find((p) => p.key === c.key);
 	if (existing && existing.id === targetId) return;
 	if (existing) closePane(existing.id); // moving a session to another spot
 	if (!panes.has(targetId)) return openCardPane(key);
@@ -1226,6 +1235,10 @@ function disconnect(p) {
 
 function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'empty') return showPicker(p);
+	if (p.kind === 'changes') {
+		overlay(p, null);
+		return loadChangesPane(p, true);
+	}
 	let mode = p.kind;
 	if (p.kind === 'card') {
 		const o = terminalOptions(cardByKey(p.key));
@@ -1248,7 +1261,18 @@ function connectPane(p, restoring, confirmed) {
 	};
 	sock.onmessage = (ev) => {
 		const msg = JSON.parse(ev.data);
-		if (msg.type === 'out') p.term.write(msg.data);
+		if (msg.type === 'out') {
+			p.term.write(msg.data);
+			// Verify buttons type a command into a new shell once its startup output settles (earlier input can be
+			// discarded by the shell's init). Enter stays with the user.
+			if (p.pendingInput) {
+				clearTimeout(p.pendingTimer);
+				p.pendingTimer = setTimeout(() => {
+					if (p.pendingInput && sock.readyState === 1) sock.send(JSON.stringify({ type: 'in', data: p.pendingInput }));
+					p.pendingInput = null;
+				}, 400);
+			}
+		}
 		else if (msg.type === 'job') p.jobId = msg.id;
 		else if (msg.type === 'exit') p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
 	};
@@ -1265,6 +1289,182 @@ function connectPane(p, restoring, confirmed) {
 	};
 }
 
+// ---------- Changes pane (plan changes-view P2, design A) ----------
+// A pane kind next to the terminals: done criteria, mode switch, file list, line diff, verify buttons.
+const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
+const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
+
+function openChangesPane(key) {
+	const c = cardByKey(key);
+	if (!c) return;
+	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes' });
+	showPanel(true);
+	const existing = [...panes.values()].find((p) => p.kind === 'changes' && p.key === c.key);
+	if (existing) return focusPane(existing.id);
+	const term = termPanes().find((p) => p.key === c.key);
+	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key });
+	renderBoard();
+}
+
+async function loadChangesPane(p, force) {
+	const c = cardByKey(p.key);
+	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
+	const cv = p.cv;
+	if (!c) return drawChangesPane(p);
+	// A poll reloads only when the session moved, or for "last turn" (files change while the agent works).
+	if (!force && Date.now() - cv.at < CHANGES_PANE_TTL) return;
+	if (!force && cv.seen === c.updatedAt && cv.mode !== 'turn') return;
+	const seq = ++cv.seq;
+	cv.at = Date.now();
+	cv.seen = c.updatedAt;
+	const base = `/api/cards/${encodeURIComponent(c.key)}`;
+	let data = null;
+	let error = null;
+	try {
+		data = await api(`${base}/changes?mode=${cv.mode}`);
+	} catch (e) {
+		error = { msg: e.message, code: e.data && e.data.code };
+	}
+	if (seq !== cv.seq) return;
+	Object.assign(cv, { data, error });
+	if (data && !data.files.some((f) => f.path === cv.sel)) cv.sel = data.files.length ? data.files[0].path : null;
+	if (data && cv.sel) {
+		try {
+			const d = await api(`${base}/diff?mode=${cv.mode}&file=${encodeURIComponent(cv.sel)}${cv.all ? '&all=1' : ''}`);
+			if (seq !== cv.seq) return;
+			cv.diff = d;
+		} catch (e) {
+			cv.diff = { error: e.message };
+		}
+	} else cv.diff = null;
+	drawChangesPane(p);
+}
+
+/** Old/new line numbers from the hunk headers, so each diff line shows where it is. */
+function diffRows(lines) {
+	let o = 0;
+	let n = 0;
+	return lines.map((l) => {
+		const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+		if (h) {
+			o = +h[1];
+			n = +h[2];
+			return { cls: 'hunk', num: '', text: l };
+		}
+		if (l.startsWith('+')) return { cls: 'add', num: n++, text: l.slice(1), sign: '+' };
+		if (l.startsWith('-')) return { cls: 'del', num: o++, text: l.slice(1), sign: '−' };
+		if (l.startsWith('\\')) return { cls: 'meta', num: '', text: l };
+		if (l === '' ) return null;
+		o++;
+		return { cls: 'ctx', num: n++, text: l.slice(1), sign: '' };
+	}).filter(Boolean);
+}
+
+function drawChangesPane(p) {
+	const box = $('.pane-changes', p.el);
+	const c = cardByKey(p.key);
+	const cv = p.cv;
+	if (!c || !cv) return (box.innerHTML = `<div class="cp-empty muted">${esc(t('pane.noCard'))}</div>`);
+	const spec = c.spec || {};
+	const done = (spec.done || []).filter(Boolean);
+	const criteria = done.length
+		? `<div class="cp-criteria"><span class="cp-label">${esc(t('changes.criteria'))}</span>${done.map((d) => `<span class="cp-crit" title="${esc(d)}">${esc(d)}</span>`).join('')}</div>`
+		: '';
+	const seg = `<div class="seg" role="group" aria-label="${esc(t('changes.mode'))}">${CHANGE_MODES.map(
+		(m) => `<button type="button" class="seg-btn" data-pmode="${m}" aria-pressed="${m === cv.mode}" title="${esc(t('changes.' + m + 'Tip'))}">${esc(t('changes.' + m))}</button>`,
+	).join('')}</div>`;
+	const d = cv.data;
+	let sum = '';
+	const notes = [];
+	if (d) {
+		sum = `<span class="mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</span>`;
+		if (d.mode === 'turn') {
+			const at = new Date(d.turnAt);
+			const today = at.toDateString() === new Date().toDateString();
+			const time = at.toLocaleString(LANG, today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+			sum += `<span class="muted">${esc(t('changes.sinceTurn', { time }))}</span>`;
+			if (d.late) notes.push(['needs', t('changes.late')]);
+			if (d.others && d.others.length) notes.push(['needs', t('changes.mixed', { names: d.others.join(', ') })]);
+		} else sum += `<span class="muted">${esc(d.mode === 'branch' && d.base !== 'HEAD' ? t('changes.vsBase', { base: d.base, n: d.ahead }) : t('changes.vsHead'))}</span>`;
+	}
+	let body;
+	if (cv.error && cv.error.code === 'no-turn')
+		body = `<div class="cp-empty"><div>${esc(t('changes.noTurn'))}</div><button class="btn small" data-pmode="uncommitted">${esc(t('changes.showUncommitted'))}</button></div>`;
+	else if (cv.error) body = `<div class="cp-empty form-error">${esc(cv.error.msg)}</div>`;
+	else if (!d) body = `<div class="cp-empty muted">${esc(t('misc.loading'))}</div>`;
+	else if (!d.files.length) body = `<div class="cp-empty muted">${esc(t('changes.none'))}</div>`;
+	else {
+		const anyAgent = d.files.some((f) => f.byAgent);
+		const files = d.files
+			.map(
+				(f) =>
+					`<button type="button" class="cp-file ${f.path === cv.sel ? 'sel' : ''}" data-pfile="${esc(f.path)}" title="${esc(f.oldPath ? f.oldPath + ' → ' + f.path : f.path)}"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname">${esc(f.path)}</span>${f.byAgent ? `<span class="cp-agent" title="${esc(t('changes.byAgentTip'))}">●</span>` : anyAgent ? '<span></span>' : ''}<span class="cnum">${f.binary ? esc(t('changes.binary')) : `<span class="add">${f.add ? '+' + f.add : ''}</span> <span class="del">${f.del ? '−' + f.del : ''}</span>`}</span></button>`,
+			)
+			.join('');
+		let diff = '';
+		const dd = cv.diff;
+		if (dd && dd.error) diff = `<div class="cp-empty form-error">${esc(dd.error)}</div>`;
+		else if (dd && dd.file) {
+			const rows = diffRows(dd.lines);
+			diff =
+				(rows.length
+					? rows.map((r) => `<div class="dl dl-${r.cls}"><span class="dn">${r.num}</span><span class="ds">${r.sign || ''}</span><span class="dt">${esc(r.text)}</span></div>`).join('')
+					: `<div class="cp-empty muted">${esc(t(dd.file.binary ? 'changes.binary' : 'changes.noLines'))}</div>`) +
+				(dd.cut ? `<div class="cp-cut"><button class="btn small" data-pall>${esc(t('changes.showAll', { n: dd.cut }))}</button></div>` : '');
+		}
+		body = `<div class="cp-files">${files}</div><div class="cp-diffhead mono">${esc(cv.sel || '')}</div><div class="cp-diff mono">${diff}</div>`;
+	}
+	const verify = (spec.verify || []).filter(Boolean);
+	const foot = `<div class="cp-verify"><span class="cp-label">${esc(t('changes.verify'))}</span>${verify
+		.map((v) => `<button type="button" class="btn small" data-pverify="${esc(v)}" title="${esc(t('changes.verifyTip'))}">${esc(v.length > 48 ? v.slice(0, 47) + '…' : v)}</button>`)
+		.join('')}<button type="button" class="btn small" data-pshell>${esc(t('changes.openShell'))}</button></div>`;
+	box.innerHTML = `${criteria}<div class="cp-bar">${seg}${sum}</div>${notes.map(([k, x]) => `<div class="cp-note cp-${k}">${esc(x)}</div>`).join('')}<div class="cp-main">${body}</div>${foot}`;
+	box.onclick = (e) => changesPaneClick(p, e);
+	const sel = box.querySelector('.cp-file.sel');
+	if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+
+function changesPaneClick(p, e) {
+	const cv = p.cv;
+	const c = cardByKey(p.key);
+	const m = e.target.closest('[data-pmode]');
+	if (m) {
+		cv.mode = m.dataset.pmode;
+		Object.assign(cv, { data: null, error: null, diff: null, all: false });
+		saveLayout();
+		drawChangesPane(p);
+		return loadChangesPane(p, true);
+	}
+	const f = e.target.closest('[data-pfile]');
+	if (f) {
+		cv.sel = f.dataset.pfile;
+		cv.all = false;
+		return loadChangesPane(p, true);
+	}
+	if (e.target.closest('[data-pall]')) {
+		cv.all = true;
+		return loadChangesPane(p, true);
+	}
+	const v = e.target.closest('[data-pverify]');
+	if (v && c) {
+		const text = v.dataset.pverify;
+		if (/^https?:\/\//.test(text)) return window.open(text, '_blank', 'noopener');
+		return openVerifyShell(p, c, text);
+	}
+	if (e.target.closest('[data-pshell]') && c) openVerifyShell(p, c, null);
+}
+
+/** A shell in the session's folder under the Changes pane; a verify item is typed in, not run. */
+function openVerifyShell(p, c, text) {
+	let sh = [...panes.values()].find((x) => x.kind === 'shell' && x.verifyFor === c.key);
+	if (!sh) {
+		sh = splitPane(p.id, 'col', true, { kind: 'shell', cwd: c.cwd, r: 0.65 }); // the diff keeps most of the height
+		sh.verifyFor = c.key;
+		if (text) sh.pendingInput = text;
+	} else if (text && sh.ws && sh.ws.readyState === 1) sh.ws.send(JSON.stringify({ type: 'in', data: text }));
+	focusPane(sh.id);
+}
+
 // ---------- terminal window ----------
 // One window owns the terminals at a time. The board window and the terminal window talk over a BroadcastChannel:
 // the board forwards "open this card" / "run claude update"; the terminal window sends a heartbeat with its open
@@ -1272,7 +1472,7 @@ function connectPane(p, restoring, confirmed) {
 const TERM_WIN = 'claude-board-terminals';
 const termChan = new BroadcastChannel(TERM_WIN);
 let lastAlive = 0;
-const openPaneKeys = () => [...panes.values()].map((p) => p.key).filter(Boolean);
+const openPaneKeys = () => termPanes().map((p) => p.key).filter(Boolean);
 
 function toTerminals(msg) {
 	termChan.postMessage(msg);
@@ -1330,9 +1530,10 @@ termChan.onmessage = ({ data: m }) => {
 	if (!m || typeof m !== 'object') return;
 	if (POPOUT) {
 		if (m.type === 'ping') termChan.postMessage({ type: 'alive', keys: openPaneKeys() });
+		else if (m.type === 'open' && m.kind === 'changes' && cardByKey(m.key)) openChangesPane(m.key);
 		else if (m.type === 'open' && cardByKey(m.key)) {
 			openCardPane(m.key);
-			const p = [...panes.values()].find((x) => x.key === m.key);
+			const p = termPanes().find((x) => x.key === m.key);
 			if (m.start && p) connectPane(p, false, true);
 		} else if (m.type === 'run' && (m.kind === 'update' || m.kind === 'respawn')) splitPane(focusedId, 'row', true, { kind: m.kind });
 		return;
@@ -1567,6 +1768,7 @@ document.addEventListener('click', (e) => {
 // Re-render everything built in JS; static markup is handled by applyI18n in i18n.js.
 window.addEventListener('langchange', () => {
 	for (const p of panes.values()) if (p.redrawOverlay) p.redrawOverlay();
+	for (const p of panes.values()) if (p.kind === 'changes') drawChangesPane(p);
 	renderHelp();
 	renderSettings();
 	renderErrorBar();
@@ -1846,7 +2048,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 		else {
 			openCardPane(key);
 			if (startNow) {
-				const p = [...panes.values()].find((x) => x.key === key);
+				const p = termPanes().find((x) => x.key === key);
 				if (p) connectPane(p, false, true);
 			}
 		}

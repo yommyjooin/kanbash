@@ -125,11 +125,16 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 | --- | --- | --- |
 | Uncommitted | Last commit → files on disk, new files included | Review before a commit |
 | Whole branch (card default) | Where the branch left the default branch (`origin/HEAD`, else `main`/`master`) → files on disk | Review before a PR |
+| Last turn (Changes pane) | Snapshot taken at the session's latest prompt → files on disk | Follow what the agent just did |
+
+**Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
+
+**Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile.
 
 - Git runs only in the card's own folder. The board never stages, commits or stashes.
 - Done cards show no numbers: an old session in a shared checkout would repeat that checkout's numbers.
 - Sessions that share one folder show the same numbers. Use a worktree per session to keep them apart.
-- Line diffs, a "last turn" mode and screen layouts are planned: `docs/plans/changes-view.md` (in the repository, not in the zip).
+- Following the focused terminal, pin, layouts and same-file warnings are planned: `docs/plans/changes-view.md` (in the repository, not in the zip).
 
 ## Session ↔ session messages
 
@@ -260,6 +265,7 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | Subagent end | `<task-notification>` (`<tool-use-id>`, `<status>`, `<summary>`) in the parent transcript |
 | Worktree | `worktree-state` records in the transcript; subagent `cwd` lines |
 | Code changes | `git diff --numstat` / `--name-status` and `git ls-files --others` in the card's folder |
+| Last-turn snapshots | `<data dir>/snapshots/` (git objects), `<data dir>/turns.json` (prompt time and tree per card) |
 | Session ↔ session messages | `SendMessage` to a non-subagent name, `<cross-session-message from=… from-name=…>`. The nth sent copy pairs with the nth received copy, so a repeated message stays two entries |
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
