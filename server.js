@@ -12,6 +12,7 @@ const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect
 const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
 const changes = require('./lib/changes');
+const turns = require('./lib/turns');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -47,6 +48,7 @@ const STATIC = {
 
 // ---------- board assembly ----------
 let lastBoard = { cards: [], edges: [], at: null };
+let lastBoardAt = 0;
 async function board() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
@@ -96,6 +98,7 @@ async function board() {
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
 	lastBoard = live;
+	lastBoardAt = Date.now();
 	return live;
 }
 
@@ -218,16 +221,27 @@ async function api(req, res, url) {
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
 	}
-	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/changes$/))) {
+	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/(changes|diff)$/))) {
 		const mode = url.searchParams.get('mode') || 'branch';
 		if (!changes.MODES.includes(mode)) return send(res, 400, { error: `mode must be one of ${changes.MODES.join(', ')}` });
+		const file = url.searchParams.get('file');
+		if (m[2] === 'diff' && !file) return send(res, 400, { error: 'file is required' });
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		if (!c.cwd || !isDir(c.cwd)) return send(res, 409, { error: `Folder does not exist: ${c.cwd}`, code: 'no-folder', path: c.cwd });
+		const turn = turns.latest(c.key);
 		try {
-			return send(res, 200, await changes.files(c.cwd, mode));
+			if (m[2] === 'diff') return send(res, 200, await changes.patch(c.cwd, mode, file, turn, url.searchParams.get('all') === '1'));
+			const r = await changes.files(c.cwd, mode, turn);
+			// Mixed turn: another session in the same folder was active after this turn's prompt (plan P2).
+			if (mode === 'turn')
+				r.others = lastBoard.cards
+					.filter((o) => o.key !== c.key && o.cwd === c.cwd && o.updatedAt && o.updatedAt > r.turnAt && o.column !== 'done')
+					.map((o) => o.title || o.name);
+			return send(res, 200, r);
 		} catch (e) {
-			if (e.code === 'not-git') return send(res, 409, { error: e.message, code: 'not-git' });
+			if (['not-git', 'no-turn'].includes(e.code)) return send(res, 409, { error: e.message, code: e.code });
+			if (e.code === 'not-listed') return send(res, 404, { error: e.message, code: e.code });
 			console.error('changes:', e.message);
 			return send(res, 502, { error: 'git failed: ' + String(e.message).split('\n')[0] });
 		}
@@ -563,6 +577,10 @@ server.on('error', (err) => {
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 	process.exitCode = 1;
 });
+// Turns are watched even with no board page open; the card list then refreshes here every 10 s.
+turns.start(() => lastBoard.cards);
+setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
+
 server.listen(PORT, HOST, () => {
 	console.log(`Claude Board → ${shownUrl}`);
 	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
