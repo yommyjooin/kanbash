@@ -72,6 +72,8 @@ function codex() {
 		if (!card) return report('codex', 'FAIL', 'no card for the temporary repository');
 		const missing = [!card.version && 'version (session_meta.cli_version)', !card.model && 'model (turn_context)', card.result !== 'ok' && 'result: ok'].filter(Boolean);
 		report('codex', missing.length ? 'FAIL' : 'PASS', missing.length ? `missing ${missing.join(', ')}` : `version ${card.version}, model ${card.model}, ${card.originator}/${card.source}`);
+		// The smoke prompt's own rollout: left in place it would show as a card for a folder that no longer exists.
+		if (card.transcript) fs.rmSync(card.transcript, { force: true });
 	} catch (e) {
 		report('codex', 'FAIL', why(e));
 	} finally {

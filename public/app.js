@@ -2731,3 +2731,54 @@ applyPanel();
 loadVersion();
 refresh();
 setInterval(refresh, POLL_MS);
+
+// ---------- Resizable right panels ----------
+// Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.
+// Keyboard: focus the edge, ←/→ in 24 px steps.
+const PANEL_MIN = 320;
+function makeResizable(el) {
+	const key = `panelW:${el.id}`;
+	const handle = document.createElement('div');
+	handle.className = 'resize-handle';
+	handle.tabIndex = 0;
+	handle.setAttribute('role', 'separator');
+	handle.setAttribute('aria-orientation', 'vertical');
+	handle.setAttribute('aria-label', t('panel.resize'));
+	handle.title = t('panel.resize');
+	el.prepend(handle);
+	// The panel never covers its whole container: 80 px of the board stay visible.
+	const maxW = () => Math.max(PANEL_MIN, (el.offsetParent || document.body).clientWidth - 80);
+	const apply = (w) => {
+		if (!w) return el.style.removeProperty('width');
+		el.style.width = `${Math.round(Math.min(Math.max(w, PANEL_MIN), maxW()))}px`;
+	};
+	apply(store.get(key, null));
+	const save = () => store.set(key, el.style.width ? parseInt(el.style.width, 10) : null);
+	handle.addEventListener('pointerdown', (e) => {
+		e.preventDefault();
+		handle.setPointerCapture(e.pointerId);
+		const startX = e.clientX;
+		const startW = el.getBoundingClientRect().width;
+		document.body.classList.add('resizing');
+		const move = (ev) => apply(startW + (startX - ev.clientX));
+		const up = () => {
+			handle.removeEventListener('pointermove', move);
+			document.body.classList.remove('resizing');
+			save();
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', up, { once: true });
+		handle.addEventListener('pointercancel', up, { once: true });
+	});
+	handle.addEventListener('dblclick', () => {
+		apply(null);
+		save();
+	});
+	handle.addEventListener('keydown', (e) => {
+		if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+		e.preventDefault();
+		apply(el.getBoundingClientRect().width + (e.key === 'ArrowLeft' ? 24 : -24));
+		save();
+	});
+}
+['drawer', 'inbox', 'comms', 'help', 'settings'].forEach((id) => document.getElementById(id) && makeResizable(document.getElementById(id)));
