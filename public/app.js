@@ -173,7 +173,8 @@ function renderBoard() {
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
-			.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
+			.sort((a, b) => (col.id === 'needs' ? (a.reviewRank || 0) - (b.reviewRank || 0) : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
 		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
 		return `<div class="column ${col.id}">
 			<div class="column-head">${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
@@ -486,6 +487,7 @@ function renderDrawerHead(c) {
 		.filter(Boolean)
 		.join(' · ');
 	const acts = [`<button class="btn primary" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`];
+	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	if (c.kind !== 'board' && c.agent !== 'codex')
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
@@ -507,6 +509,7 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'terminal') return openCardPane(c.key);
 		if (act === 'converse') return openConverse(c.key);
 		if (act === 'editor') return openEditor(c);
+		if (act === 'done') return markDone(c.key);
 		if (act === 'stop') {
 			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
@@ -999,6 +1002,7 @@ function createPane(spec) {
 	el.dataset.pane = id;
 	el.innerHTML = `<div class="pane-head">
 			<span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
+			<button class="pane-btn pane-done" data-pa="done" data-i18n-title="review.doneTip" hidden></button>
 			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
 			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
 			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
@@ -1024,6 +1028,7 @@ function createPane(spec) {
 		else if (a === 'pin') togglePin(p);
 		else if (a === 'each') changesForEach(p);
 		else if (a === 'converse') openConverse(p.key);
+		else if (a === 'done') markDone(p.key);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
@@ -1215,6 +1220,11 @@ function updatePaneHeads() {
 		$('.pane-title', p.el).textContent = paneTitle(p);
 		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
 		p.el.dataset.kind = p.kind;
+		// Phase R: Mark as done in the pane's top bar while its card is In Review.
+		const c = p.kind === 'card' ? cardByKey(p.key) : null;
+		const done = $('[data-pa="done"]', p.el);
+		done.hidden = !(c && c.column === 'needs' && c.needs.length);
+		done.textContent = '✓ ' + t('review.done');
 		const pin = $('[data-pa="pin"]', p.el);
 		pin.setAttribute('aria-pressed', String(!!p.pin));
 		pin.title = t(p.pin ? 'pane.unpinTip' : 'pane.pinTip');
@@ -1230,6 +1240,17 @@ function rekeyPanes() {
 			saveLayout();
 		}
 	}
+}
+
+/** Phase R: every current item of the card is seen; it leaves In Review until a new one comes. */
+async function markDone(key) {
+	try {
+		await api(`/api/cards/${encodeURIComponent(key)}/done`, { method: 'POST' });
+		toast(t('review.doneToast'));
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
 }
 
 // ---------- opening cards ----------

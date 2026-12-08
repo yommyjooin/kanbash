@@ -159,13 +159,7 @@ async function board() {
 		}
 		c.overlap.pr = c.overlap.others.some((o) => o.pr);
 	}
-	// Phase 3: a session waiting for an approval (hook event) is In Review, with its own inbox item per request.
-	for (const c of live.cards) {
-		const w = events.waiting(c.agent || 'claude', c.sessionId || (c.key.startsWith('codex:') ? c.key.slice(6) : null));
-		if (!w) continue;
-		c.needs = [{ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` }, ...(c.needs || [])];
-		c.column = 'needs';
-	}
+	reviewItems(live.cards, s);
 	live.inbox = inbox(live.cards, s);
 	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
@@ -174,17 +168,52 @@ async function board() {
 	return live;
 }
 
+const hash = (t) => crypto.createHash('sha1').update(t).digest('hex').slice(0, 10);
+/** The id of one In Review item; Mark as done stores it in the data folder. */
+const itemId = (c, n) => n.id || c.key + ':' + hash(n.kind + n.text);
+const sessionOf = (c) => c.sessionId || (c.key.startsWith('codex:') ? c.key.slice(6) : null);
+
+/**
+ * The In Review column for every agent (Phase R, Phase 3). Adds an approval item for a session waiting on a hook
+ * PermissionRequest and a result check for a finished turn (a `result:` line, or a Stop event after changing files),
+ * drops items marked done, and sets the column from what is left: questions on top, result checks below.
+ */
+function reviewItems(cards, s) {
+	// Results of turns that ended before Phase R first ran count as seen, so old Done cards do not flood the column.
+	let since = s.settings.reviewSince;
+	if (!since) store.setSettings({ reviewSince: (since = new Date().toISOString()) });
+	for (const c of cards) {
+		if (c.kind === 'board') continue;
+		const working = c.column === 'working';
+		const extra = [];
+		const w = events.waiting(c.agent || 'claude', sessionOf(c));
+		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
+		const fresh = !c.updatedAt || c.updatedAt >= since;
+		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
+		else if (!working && fresh && !c.result && c.changes && c.changes.files && events.stopped(c.agent || 'claude', sessionOf(c)))
+			extra.push({ kind: 'result', text: `${c.changes.files} files changed`, id: `${c.key}:stop:${hash(c.lastText || c.updatedAt || '')}` });
+		const all = [...extra.filter((n) => n.kind === 'approval'), ...(c.needs || []), ...extra.filter((n) => n.kind === 'result')];
+		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
+		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
+		else if (c.needs.length && !working) c.column = 'needs';
+		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
+		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
+	}
+}
+
 function inbox(cards, s) {
 	const items = [];
 	for (const c of cards) {
 		if (c.archived) continue;
 		for (const n of c.needs || []) {
-			const id = n.id || c.key + ':' + crypto.createHash('sha1').update(n.kind + n.text).digest('hex').slice(0, 10);
+			const id = itemId(c, n);
 			if (s.dismissed[id]) continue;
 			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: c.updatedAt });
 		}
 	}
-	return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+	// Questions and approvals first, result checks after; newest first within each.
+	const rank = (i) => (i.kind === 'result' ? 1 : 0);
+	return items.sort((a, b) => rank(a) - rank(b) || String(b.at).localeCompare(String(a.at)));
 }
 
 /**
@@ -596,6 +625,14 @@ async function api(req, res, url) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c || c.kind === 'board') return send(res, 404, { error: 'unknown session' });
 		return send(res, 200, cleanSpec(await draftSpec(c)));
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/done$/))) {
+		// Phase R: Mark as done in the pane or drawer: every current item of the card is seen; the card leaves In Review
+		// until a new item comes (a new question, approval or result).
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		for (const n of c.needs || []) store.dismiss(itemId(c, n));
+		return send(res, 200, { ok: true, done: (c.needs || []).length });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
 		store.setArchived(decodeURIComponent(m[1]), m[2] === 'archive');

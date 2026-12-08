@@ -1886,3 +1886,12 @@ body.resizing {
 .hook-diff .ddel {
 	color: var(--failed);
 }
+
+/* Phase R: Mark as done in the pane top bar */
+.pane-btn.pane-done {
+	width: auto;
+	padding: 0 8px;
+	font-size: 12px;
+	border: 1px solid #55555c;
+	color: #ececee;
+}
