@@ -258,6 +258,9 @@ New task → Agent **Codex** starts `codex` with the spec as its first prompt, i
 | Model | Free text; suggestions come from Codex's own model list |
 | The card | One card: the task joins the Codex session it started. Closing the pane only detaches |
 | Ended | The card moves to Done. Open it → **Continue with codex resume** runs `codex resume <id>` in a new hosted terminal. Nothing resumes by itself |
+| Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
+
+**Ask the other agent.** Card drawer → **Ask Claude** (on a Codex card) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 
 ## Install as an app
 

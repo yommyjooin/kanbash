@@ -19,7 +19,7 @@ const hosting = require('./lib/hosting');
 const agentsInfo = require('./lib/agents');
 const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
-const { specPrompt, specUpdateMessage } = require('./lib/spec');
+const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
 const { applyIdentity, identityOf } = require('./lib/identity');
 const worktrees = require('./lib/worktrees');
@@ -677,6 +677,37 @@ async function api(req, res, url) {
 		for (const n of c.needs || []) store.dismiss(itemId(c, n));
 		return send(res, 200, { ok: true, done: (c.needs || []).length });
 	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/ask$/))) {
+		// Phase 2b: "Ask the other agent". A backlog card for the other agent, read-only, with the diff in its prompt.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = (await readBody(req)) || {};
+		const question = String(b.question || '').trim().slice(0, 4000);
+		if (!question) return send(res, 400, { error: 'question is required', code: 'no-question' });
+		const from = c.agent || 'claude';
+		const to = from === 'codex' ? 'claude' : 'codex';
+		if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) return send(res, 400, { error: `${to} CLI not found`, code: 'no-cli' });
+		const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
+		if (!cwd) return send(res, 400, { error: 'the session folder no longer exists', code: 'no-folder' });
+		const diff = await askDiff(cwd);
+		const title = String(c.title || c.name || 'session').slice(0, 70);
+		const card = store.addCard({
+			title: `Review: ${title}`.slice(0, 80),
+			cwd,
+			labels: cleanLabels([...(c.labels || []), 'review']) || ['review'],
+			spec: cleanSpec({ goal: question }),
+			options: { agent: to, readOnly: true, permissionMode: to === 'claude' ? 'plan' : null, model: null, findRepo: false, worktree: false, askedFrom: c.key },
+		});
+		const file = promptFile(card.id, askPrompt({ agent: from, title, goal: c.spec && c.spec.goal, cwd }, question, diff));
+		store.patchCard(card.id, { promptFile: file });
+		return send(res, 201, { ...card, promptFile: file });
+	}
+	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/writer$/))) {
+		// Phase 2b ownership: the process that writes this Codex thread now, if any; asked before Resume.
+		const c = findCard(decodeURIComponent(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		return send(res, 200, { writer: c.agent === 'codex' && c.sessionId ? await codex.writer(c.sessionId) : null });
+	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
 		store.setArchived(decodeURIComponent(m[1]), m[2] === 'archive');
 		return send(res, 200, { ok: true });
@@ -874,14 +905,42 @@ async function taskWorktree(bc, say) {
 	}
 }
 
-/** A first prompt as an argument; through a file when it is long or on Windows (cmd.exe quoting). Never pasted. */
-function promptArg(text, id) {
-	if (!IS_WIN && text.length < 100000) return text;
+/** Writes a first prompt to <data>/prompts/<id>.md (owner-only) and returns its path. */
+function promptFile(id, text) {
 	const dir = path.join(store.DIR, 'prompts');
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const file = path.join(dir, `${id}.md`);
 	fs.writeFileSync(file, text, { mode: 0o600 });
-	return `Read the task in ${file} and do it.`;
+	return file;
+}
+/** A first prompt as an argument; through a file when it is long or on Windows (cmd.exe quoting). Never pasted. */
+function promptArg(text, id) {
+	if (!IS_WIN && text.length < 100000) return text;
+	return `Read the task in ${promptFile(id, text)} and do it.`;
+}
+/** The first prompt of a board card: its saved prompt (a review), else the spec. */
+function firstPrompt(bc) {
+	if (bc.promptFile) {
+		try {
+			return fs.readFileSync(bc.promptFile, 'utf8');
+		} catch {}
+	}
+	return specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null);
+}
+const ASK_DIFF_MAX = 60000;
+/** The branch diff of a folder (merge base to the working tree) for a review prompt; null outside a repository. */
+async function askDiff(cwd) {
+	try {
+		const base = await changes.baseOf(cwd, 'branch');
+		const [text, untracked] = await Promise.all([
+			changes.git(cwd, ['diff', '--no-color', '--no-ext-diff', '-M', base.from]),
+			changes.git(cwd, ['ls-files', '--others', '--exclude-standard']),
+		]);
+		const t = text.trimEnd();
+		return { base: base.label, from: base.from, text: t.slice(0, ASK_DIFF_MAX), cut: t.length > ASK_DIFF_MAX ? ASK_DIFF_MAX : 0, untracked: untracked.split('\n').filter(Boolean).slice(0, 50) };
+	} catch {
+		return null;
+	}
 }
 
 /** Wires a pty to a pane socket: output out, input and resize in; closing the pane ends only this pty. */
@@ -930,7 +989,8 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 		}
 		args = [];
 		if (bc.options.model) args.push('--model', bc.options.model);
-		args.push(promptArg(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null), bc.id));
+		if (bc.options.readOnly) args.push('--sandbox', 'read-only');
+		args.push(promptArg(firstPrompt(bc), bc.id));
 	} else if (mode === 'resume' && !(name && (await hosted.alive(name)))) {
 		// Still running: attach to it instead of starting a second copy.
 		if (!card.sessionId) {
@@ -995,6 +1055,14 @@ async function openTerminal(ws, q) {
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
+	// Phase 2b ownership: never a second writer on a Codex thread without the user's confirm (force=1).
+	if (card && card.agent === 'codex' && mode === 'resume' && card.sessionId && q.get('force') !== '1') {
+		const w = await codex.writer(card.sessionId);
+		if (w && !(card.hosted && card.hosted.alive)) {
+			say(`Another Codex process${w.pid ? ` (${w.command || 'codex'}, pid ${w.pid})` : ''} writes this session now. Close it there first, or confirm in the board to continue anyway.\n`);
+			return ws.close();
+		}
+	}
 	// Phase 2b: hosted sessions (start a Codex task, attach, resume an ended one) go through lib/hosted.js.
 	if (card && (mode === 'hosted' || (card.hosted && mode === 'resume') || (mode === 'start' && card.kind === 'board' && card.agent === 'codex'))) return openHosted(ws, card, mode, cols, rows, say);
 	if (card && card.agent === 'codex' && card.kind !== 'board') {
@@ -1027,7 +1095,7 @@ async function openTerminal(ws, q) {
 		const a = ['--bg', '-n', bc.title];
 		if (bc.options.permissionMode) a.push('--permission-mode', bc.options.permissionMode);
 		if (bc.options.model) a.push('--model', bc.options.model);
-		a.push(specPrompt(bc.title, bc.spec, bc.options.findRepo ? bc.cwd : null));
+		a.push(promptArg(firstPrompt(bc), bc.id));
 		const w = await taskWorktree(bc, say);
 		const runCwd = w ? w.path : bc.cwd;
 		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);

@@ -9,6 +9,15 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('child_process');
 const hosted = require('../lib/hosted');
 
+const fs = require('fs');
+// The tmux server leaves its socket file behind: remove this file's own one.
+test.after(() => {
+	if (!hasTmux) return;
+	try {
+		execFileSync('tmux', ['-L', hosted.SOCKET, 'kill-server'], { stdio: 'ignore' });
+	} catch {}
+	fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, hosted.SOCKET), { force: true });
+});
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const hasTmux = hosted.info().via === 'tmux';
 

@@ -169,6 +169,7 @@ test('board API', { skip }, async (t) => {
 		const wt = require('../lib/worktrees');
 		const safe = await wt.add(claudeRepo, 'api-safe');
 		const busy = await wt.add(claudeRepo, 'api-busy');
+		t.after(() => fs.rmSync(busy.path, { recursive: true, force: true })); // dirty on purpose: the board never removes it
 		fs.writeFileSync(path.join(busy.path, 'x.txt'), 'x');
 		let r;
 		for (let i = 0; i < 30; i++) {

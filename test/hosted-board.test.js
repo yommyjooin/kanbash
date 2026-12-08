@@ -53,6 +53,7 @@ test('hosted Codex task: worktree, link, restart, attach, end, resume', { skip }
 		try {
 			execFileSync('tmux', ['-L', sock, 'kill-server'], { stdio: 'ignore' });
 		} catch {}
+		fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, sock), { force: true });
 		for (const d of made) fs.rmSync(d, { recursive: true, force: true }); // the worktree folder sits beside the temp repo
 	});
 

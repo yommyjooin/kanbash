@@ -496,6 +496,10 @@ function renderDrawerHead(c) {
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
 	if (c.jobId && c.kind === 'background')
 		acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
+	const other = c.agent === 'codex' ? 'claude' : 'codex';
+	if (c.kind !== 'board' && board.clis && board.clis[other])
+		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
@@ -512,6 +516,14 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'converse') return openConverse(c.key);
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
+		if (act === 'ask') {
+			const other = c.agent === 'codex' ? 'claude' : 'codex';
+			const question = prompt(t('ask.prompt', { agent: AGENT_LABEL[other] }), t('ask.default'));
+			if (!question || !question.trim()) return;
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question } });
+			await refresh();
+			return openAndStart('card:' + r.id);
+		}
 		if (act === 'stop') {
 			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
@@ -1562,12 +1574,29 @@ function connectPane(p, restoring, confirmed) {
 		return loadChangesPane(p, true);
 	}
 	let mode = p.kind;
+	let force = false;
 	if (p.kind === 'card') {
-		const o = terminalOptions(cardByKey(p.key));
+		const c = cardByKey(p.key);
+		const o = terminalOptions(c);
 		const opts = () => terminalOptions(cardByKey(p.key));
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 		mode = o.mode;
+		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
+		if (mode === 'resume' && c && c.agent === 'codex') {
+			if (p.writerChecked !== c.key) {
+				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
+					.then((r) => r.writer && !confirm(t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then((stop) => {
+						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+						p.writerChecked = c.key;
+						connectPane(p, restoring, true);
+					}, () => ((p.writerChecked = c.key), connectPane(p, restoring, true)));
+				return;
+			}
+			p.writerChecked = null;
+			force = true;
+		}
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -1576,6 +1605,7 @@ function connectPane(p, restoring, confirmed) {
 	const q = new URLSearchParams({ mode, cols: p.term.cols, rows: p.term.rows });
 	if (p.key) q.set('key', p.key);
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
+	if (force) q.set('force', '1');
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
@@ -2920,6 +2950,14 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
+const AGENT_LABEL = { claude: 'Claude', codex: 'Codex' };
+/** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
+function openAndStart(key) {
+	if (popped) return toTerminals({ type: 'open', key, start: true });
+	openCardPane(key);
+	const p = termPanes().find((x) => x.key === key);
+	if (p) connectPane(p, false, true);
+}
 function syncFindRepo() {
 	const on = $('#findRepo').checked;
 	$('#newForm').cwd.disabled = on;
@@ -2971,14 +3009,9 @@ $('#newForm').addEventListener('submit', async (e) => {
 		$('#newModal').hidden = true;
 		await refresh();
 		const key = 'card:' + card.id;
-		if (popped) toTerminals({ type: 'open', key, start: startNow });
-		else {
-			openCardPane(key);
-			if (startNow) {
-				const p = termPanes().find((x) => x.key === key);
-				if (p) connectPane(p, false, true);
-			}
-		}
+		if (startNow) openAndStart(key);
+		else if (popped) toTerminals({ type: 'open', key, start: false });
+		else openCardPane(key);
 	} catch (err) {
 		$('#newError').textContent = err.message;
 	}
