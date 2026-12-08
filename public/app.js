@@ -2206,7 +2206,9 @@ async function loadHosts(check) {
 function hostStatus(h) {
 	if (!h.on) return `<div class="muted small">${esc(t('host.off'))}</div>`;
 	if (h.service === 'none') return `<div class="muted small">${esc(t('host.pick'))}</div>`;
-	const err = h.error ? `<div class="form-error small">${esc(t('host.failed', { msg: h.error.message }))}</div>` : '';
+	// 401/403 bodies say nothing useful (Bitbucket sends none): say what to fix for this service instead.
+	const denied = h.error && h.error.code === 'denied' ? `<div class="muted small">${esc(t(`host.denied${h.error.status === 403 ? '403' : '401'}.${h.service}`))}</div>` : '';
+	const err = h.error ? `<div class="form-error small">${esc(t('host.failed', { msg: h.error.message }))}</div>${denied}` : '';
 	if (h.via) return `<div class="small">${esc(t('host.signedIn', { via: t('host.via.' + h.via) }))}</div>${err}`;
 	const cli = h.cli ? `<div class="muted small">${esc(t('host.cli', { cli: h.cli }))} ${copyable(`${h.cli} auth login --hostname ${h.host}`)}</div>` : '';
 	return `<div class="small needs-text">${esc(t('host.signIn'))}</div>${cli}<div class="muted small">${esc(t('host.keychain.' + h.service))}</div><div class="small">${copyable(h.command)}</div>${err}`;
