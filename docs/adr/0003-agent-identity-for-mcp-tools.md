@@ -13,7 +13,8 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 | --- | --- |
 | Agent token | `<data>/events-token` (0600): accepted on `/api/events` and `/mcp` only. Never the board token |
 | Shim | `scripts/mcp-stdio.js <claude|codex> [--dir <data>]`: the MCP server the agent starts over stdio |
-| Claim | The `X-Kanbash-Claim` header the shim sends: `{agent, session, pid}` (Claude) or `{agent}` (Codex) |
+| Claim | The `X-Kanbash-Claim` header the shim sends: `{agent, session}` (Claude) or `{agent}` (Codex) |
+| Sessions file | `~/.claude/sessions/<pid>.json`: Claude Code's own record of a live Claude process and its session id |
 | Caller | The process at the other end of the `/mcp` connection: `lsof -iTCP@127.0.0.1:<client port>`, the end that is not the board (`lib/peer.js`) |
 | Parent chain | The caller and up to 7 of its parents, from one `ps -axo pid=,ppid=,comm=` call |
 | Writer lock | `<CODEX_HOME>/thread-writer-locks/<thread id>.lock`: Codex holds it open while a process writes that thread (spike D-3) |
@@ -21,7 +22,8 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 ## Context
 
 - Spike (2026-12-08, Claude Code 2.1.339, Codex 0.174.0, macOS):
-  - Claude Code gives each stdio MCP server `CLAUDE_CODE_SESSION_ID` (its own session id) and `CLAUDE_PID`.
+  - Claude Code gives each stdio MCP server `CLAUDE_CODE_SESSION_ID` (its own session id). ~~and `CLAUDE_PID`~~ Correction (C16, 2026-12-09, Claude Code 2.1.337 and 2.1.339): Claude Code does not give `CLAUDE_PID` to MCP servers. The spike ran inside a Claude session, so the server inherited the outer session's value.
+  - Claude Code keeps `~/.claude/sessions/<pid>.json` (`pid`, `sessionId`, …) for each live Claude process. The MCP server's parent is that process.
   - Codex gives no id variables. For `codex exec` and the Codex TUI, the MCP server's parent is the Codex process. That process holds the writer lock of the thread it writes.
   - The Codex app-server daemon holds the locks of many threads.
 - A model with a shell can read every file of the user, the board token included. So no token can stop a hostile agent from claiming another session. What a token can do is keep the model out of the identity choice.
@@ -32,11 +34,10 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 1. **One path for every session.** The board's tools reach an agent only through the shim. Hosted Codex tasks get it through `-c mcp_servers.kanbash.*` on their command line, with no write to `config.toml`. Other sessions get it from "Connect messages" (rule 6).
 2. **No identity in tool arguments.** No tool takes a session, sender or agent argument (S3). The model cannot choose who it speaks as.
 3. **The caller comes from the connection, not from the claim** (review R7, 2026-12-08). The board finds the caller with `lsof` and its parent chain with `ps`. A pid in the claim only counts when it is in that chain.
-4. **Claude identity.** The shim sends `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID`. The board checks four things:
-   1. `CLAUDE_PID` is in the caller's parent chain.
-   2. Claude Code's own `~/.claude/sessions/<pid>.json`, when it exists, names the claimed session.
-   3. A Claude card with that session id exists.
-   4. When the board knows the card's pid, it equals `CLAUDE_PID`.
+4. **Claude identity** (changed 2026-12-09, C16). The shim sends `CLAUDE_CODE_SESSION_ID`. The board checks three things:
+   1. The nearest process in the caller's parent chain with a sessions file is the Claude process. The walk stops there, so a Claude started inside another Claude is never taken for the outer one.
+   2. That file's `sessionId` equals the claimed session.
+   3. A Claude card with that session id exists. When the board knows the card's pid, it equals the Claude process.
 5. **Codex identity.** The shim sends only `{agent: "codex"}`. The board takes the nearest process named `codex` in the caller's parent chain and stops there. It asks `lsof` which writer locks that process holds. Exactly one lock gives the thread id. No lock, or more than one lock (the app-server daemon), is refused. A Codex started inside another Codex is never taken for the outer one.
 6. **Refusals.** A claim that does not check out gets HTTP 403 with a JSON-RPC error (`code -32001`, `data` = the reason code below). The shim turns it into a tool error, so the model reads the reason.
 7. **Connect messages.** Settings → Agents shows the exact command, `claude mcp add --scope user kanbash -- …` or `codex mcp add kanbash -- …`. Two clicks run it. The board reads the config files but does not write them (D1). The command holds no token (S4).
@@ -47,11 +48,11 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 | Code | Meaning |
 | --- | --- |
 | `no-claim` | No claim header: the call did not come through the shim |
-| `no-session`, `no-pid` | This Claude Code version does not give `CLAUDE_CODE_SESSION_ID` or `CLAUDE_PID` |
+| `no-session` | This Claude Code version does not give `CLAUDE_CODE_SESSION_ID` |
 | `peer-unsupported` | No `lsof` (Windows): the board cannot see the caller |
 | `peer-none`, `peer-many` | `lsof` found no caller, or more than one |
-| `not-parent` | `CLAUDE_PID` is not in the caller's parent chain |
-| `bad-claim` | Claude Code's session file or the card names another session or pid |
+| `not-claude` | No process above the caller has a sessions file |
+| `bad-claim` | The nearest sessions file names another session, or the card names another pid |
 | `not-codex` | No process named `codex` above the caller |
 | `codex-unsupported`, `codex-none`, `codex-many` | `lsof` missing; the Codex process holds no lock; it holds more than one |
 | `not-on-board` | No card for the session yet |
@@ -71,6 +72,7 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 | Identity from the process, not a per-session token | Same strength against a shell-capable agent; one path for hosted and observed sessions; no token storage |
 | The board, not the shim, maps a Codex process to a thread | The board checks the claim itself |
 | The caller from the connection (review R7, 2026-12-08) | A pid in the claim was a free choice of the caller; the connection is not |
+| Claude: the nearest sessions file, not `CLAUDE_PID` (C16, 2026-12-09) | Claude Code does not give MCP servers `CLAUDE_PID`; on another Mac every call failed with `no-pid` |
 | Accepted (Gini, 2026-12-08) | "플랜 반영하고 진행" on the review list that includes R7 |
 | The shim answers `initialize` and `tools/list` itself | A board that is down does not make the agent mark the server as failed |
 | `/mcp` answers JSON only (no event stream, no MCP session) | Delivery is pull-only (rule 5); nothing to push |
@@ -80,7 +82,8 @@ Agents reach the board's tools only through `scripts/mcp-stdio.js`. The shim rea
 
 1. `node --test test/messages.test.js`. The tests show:
    - `/mcp` refuses requests without the agent token, with only the board cookie, and from a browser.
-   - Claims fail with `no-pid`, `not-parent`, `bad-claim`, `not-codex`, `codex-none` and `codex-many`.
+   - Claims fail with `no-session`, `not-claude`, `bad-claim`, `not-on-board`, `not-codex`, `codex-none` and `codex-many`.
+   - The nearest sessions file wins: a Claude stand-in under the process of another session is its own session.
    - The Codex identity comes from the writer lock of a stand-in process named `codex` (a symlink to node).
 2. With Connect messages on, ask a Claude session to call `list_sessions`. Its own card has `"you": true`.
 3. Start a Codex task on the board and ask it to call `list_sessions`. Its own card has `"you": true`.

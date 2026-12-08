@@ -473,8 +473,10 @@ const missed = new Map(); // session id -> time of a rebuild that did not find i
 /**
  * The calling session's card: { card } or { error, code }. The board finds the process at the other end of the
  * connection and its parent chain (lib/peer.js, review R7), then checks the shim's claim against it:
- * - Claude: CLAUDE_PID must be in the chain; Claude Code's own ~/.claude/sessions/<pid>.json, when present, must name
- *   the claimed session; a card's known pid must match.
+ * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json is the Claude
+ *   process; that file names the session, and must agree with CLAUDE_CODE_SESSION_ID. A card's known pid must match.
+ *   Claude Code gives MCP servers no CLAUDE_PID (C16, 2026-12-09): the variable only reaches a server when Claude
+ *   itself runs inside another Claude, and then it names the outer one.
  * - Codex: the nearest process named codex in the chain must hold exactly one thread-writer lock. The walk stops at
  *   that process: a Codex started from inside another Codex is never taken for the outer one.
  */
@@ -484,10 +486,8 @@ async function identify(req) {
 		c = JSON.parse(String(req.headers['x-kanbash-claim'] || ''));
 	} catch {}
 	if (!c || typeof c !== 'object' || !['claude', 'codex'].includes(c.agent)) return { error: 'The call has no session claim. Connect through scripts/mcp-stdio.js.', code: 'no-claim' };
-	if (c.agent === 'claude') {
-		if (!/^[\w-]{8,100}$/.test(String(c.session || ''))) return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
-		if (!Number.isInteger(c.pid) || c.pid < 2) return { error: 'This Claude Code version does not tell MCP servers its process id (CLAUDE_PID).', code: 'no-pid' };
-	}
+	if (c.agent === 'claude' && !/^[\w-]{8,100}$/.test(String(c.session || '')))
+		return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
 	const client = await peerProc.clientPid(req.socket.remotePort);
 	if (client.error)
 		return client.error === 'unsupported'
@@ -501,14 +501,13 @@ async function identify(req) {
 	}
 	const procs = await peerProc.chain(client.pid);
 	let session;
+	let ownerPid = null;
 	if (c.agent === 'claude') {
-		if (!procs.some((p) => p.pid === c.pid)) return { error: 'The Claude Code process in the claim is not a parent of the caller.', code: 'not-parent' };
-		let own = null;
-		try {
-			own = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, 'sessions', `${c.pid}.json`), 'utf8'));
-		} catch {} // background sessions may have no such file: the parent check above still holds
-		if (own && own.sessionId && own.sessionId !== c.session) return { error: 'The session id does not belong to this process.', code: 'bad-claim' };
-		session = c.session;
+		const own = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).find((x) => x.file);
+		if (!own) return { error: 'No Claude Code process above the caller.', code: 'not-claude' };
+		if (own.file.sessionId !== c.session) return { error: 'The session id does not belong to the Claude Code process above the caller.', code: 'bad-claim' };
+		session = own.file.sessionId;
+		ownerPid = own.pid;
 	} else {
 		const cx = procs.find((p) => /^codex(\.exe)?$/i.test(p.name));
 		if (!cx) return { error: 'No Codex process above the caller.', code: 'not-codex' };
@@ -528,10 +527,20 @@ async function identify(req) {
 		if (missed.size > 200) missed.delete(missed.keys().next().value);
 	}
 	if (!card) return { error: 'Your session is not on the Kanbash board.', code: 'not-on-board' };
-	if (c.agent === 'claude' && card.pid && card.pid !== c.pid) return { error: 'The session id does not belong to this process.', code: 'bad-claim' };
+	if (ownerPid && card.pid && card.pid !== ownerPid) return { error: 'The session id does not belong to this process.', code: 'bad-claim' };
 	idCache.set(text, { at: Date.now(), key: card.key });
 	if (idCache.size > 200) idCache.delete(idCache.keys().next().value);
 	return { card };
+}
+
+/** Claude Code's own record of a live session process: ~/.claude/sessions/<pid>.json ({ pid, sessionId, … }), or null. */
+function claudeSessionFile(pid) {
+	try {
+		const j = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR, 'sessions', `${pid}.json`), 'utf8'));
+		return j && typeof j.sessionId === 'string' && (j.pid === undefined || Number(j.pid) === pid) ? j : null;
+	} catch {
+		return null;
+	}
 }
 
 const folderName = (p) => (p ? path.basename(p) : '');
