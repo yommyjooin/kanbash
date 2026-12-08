@@ -64,7 +64,13 @@ Repository candidates come from three sources, merged and sorted by latest git a
 | `CLAUDE_BOARD_DIR` | `~/.claude-board` | Board data: token, specs, backlog cards, dismissed inbox items, settings |
 | `CLAUDE_BOARD_ROOTS` | (settings, else detected) | Repository folders, separated by `:` (`;` on Windows). Overrides the Settings list |
 | `CLAUDE_BOARD_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
+| `CLAUDE_BOARD_CODEX` | (found on PATH) | Full path of the `codex` executable |
+| `CLAUDE_BOARD_EXTRA_PATH` | (none) | More folders to search for agent CLIs, separated by `:` (`;` on Windows). The board also checks `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`, `~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin`, then asks your login shell |
+| `CLAUDE_BOARD_CODEX_DAYS` | `30` | How many days of Codex sessions show as cards |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's own setting; the board reads from the same place |
+| `CODEX_HOME` | `~/.codex` | Codex's own setting; the board reads from the same place |
+
+The service copies these values when it is installed. After you change one, run `npm run service:install` again (`service:restart` keeps the installed copy).
 
 UI labels below are the English ones; switch with KO / EN in the top bar.
 

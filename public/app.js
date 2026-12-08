@@ -2314,7 +2314,9 @@ function agentRow(a) {
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
 	kv.push([t('inv.model'), esc([a.model.default || t('inv.modelDefault'), a.model.effort && `effort ${a.model.effort}`].filter(Boolean).join(' · '))]);
-	kv.push([t('inv.auth'), esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))]);
+	// Files only: an expired login still looks present (found 2026-12-08), so say how to sign in again.
+	const relogin = a.id === 'codex' ? 'codex logout && codex login' : 'claude auth login';
+	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
 	const u = a.usage;
 	let use = u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
 	if (a.limits) {

@@ -40,19 +40,25 @@ function stableNode() {
 	return cur;
 }
 
-// The service starts with a bare PATH: give it the folders of node and claude, plus the usual install folders.
+// The service starts with a bare PATH: give it the folders of node and of each agent CLI the login shell finds
+// (claude, codex), plus the usual install folders.
 function servicePath(nodeBin) {
 	const dirs = [path.dirname(nodeBin), path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-	try {
-		const sh = process.env.SHELL || '/bin/sh';
-		const claude = execFileSync(sh, ['-lc', 'command -v claude'], { encoding: 'utf8', timeout: 10000 }).trim();
-		if (claude) dirs.unshift(path.dirname(claude));
-	} catch {}
+	const sh = process.env.SHELL || '/bin/sh';
+	for (const cli of ['codex', 'claude']) {
+		try {
+			const found = execFileSync(sh, ['-lc', `command -v ${cli}`], { encoding: 'utf8', timeout: 10000 }).trim().split('\n').pop();
+			if (found && path.isAbsolute(found)) dirs.unshift(path.dirname(found));
+		} catch {}
+	}
 	return [...new Set(dirs)].join(':');
 }
+// Values the board needs from the user's shell, copied at install: run `npm run service:install` again after
+// changing one of them (restart keeps the installed copy).
+const PASS_ENV = ['CLAUDE_BOARD_PORT', 'CLAUDE_BOARD_ROOTS', 'CLAUDE_BOARD_CLAUDE', 'CLAUDE_BOARD_CODEX', 'CLAUDE_BOARD_EXTRA_PATH', 'CLAUDE_BOARD_CODEX_DAYS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
 function envFor(nodeBin) {
 	const env = { PATH: servicePath(nodeBin), CLAUDE_BOARD_DIR: DATA_DIR };
-	for (const k of ['CLAUDE_BOARD_PORT', 'CLAUDE_BOARD_ROOTS', 'CLAUDE_BOARD_CLAUDE', 'CLAUDE_CONFIG_DIR']) if (process.env[k]) env[k] = process.env[k];
+	for (const k of PASS_ENV) if (process.env[k]) env[k] = process.env[k];
 	return env;
 }
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
