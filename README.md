@@ -237,6 +237,10 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
+## Worktrees
+
+`npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped.
+
 ## Install as an app
 
 Settings → App shows the steps. Chrome or Edge: the install icon in the address bar. Safari (macOS 14+): File → Add to Dock. The app window shows the In Review count on its Dock/taskbar icon; notifications are off until you turn them on (title and kind only). The app is bound to its port: after a port change, remove it and install it again.
