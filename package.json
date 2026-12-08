@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "private": true,
   "description": "Local kanban over every coding-agent session (Claude Code, Codex) on this machine, with attachable terminals and an inbox for decisions",
-  "main": "server.js",
+  "main": "desktop/main.js",
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
@@ -16,7 +16,12 @@
     "service:uninstall": "node scripts/service.js uninstall",
     "service:restart": "node scripts/service.js restart",
     "service:status": "node scripts/service.js status",
-    "pack": "node scripts/pack.js"
+    "pack": "node scripts/pack.js",
+    "desktop:install": "npm --prefix desktop install",
+    "desktop": "npm --prefix desktop start",
+    "dist:mac": "npm --prefix desktop run dist:mac",
+    "dist:win": "npm --prefix desktop run dist:win",
+    "dist:linux": "npm --prefix desktop run dist:linux"
   },
   "engines": {
     "node": ">=20"

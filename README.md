@@ -262,6 +262,30 @@ New task → Agent **Codex** starts `codex` with the spec as its first prompt, i
 
 **Ask the other agent.** Card drawer → **Ask Claude** (on a Codex card) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 
+## Desktop app
+
+A window, a tray icon and notifications over the same board (ADR 0002). The board keeps running as the background service; quitting the app stops nothing.
+
+| Item | What it does |
+| --- | --- |
+| Window | The board, signed in from the token file (no token in a URL). Other links open in your browser. Closing hides it |
+| Tray / menu bar | The In Review count (also on the Dock icon); Open, Open at login, the service state, Quit |
+| Notifications | One per new In Review item: card name and kind only |
+| Hotkey | `Cmd+Shift+K` (`Ctrl+Shift+K`) shows or hides the window |
+| No board running | It offers to install the background service (runs with the app's own runtime, no Node needed), or to run the board only while the app is open |
+| A service from this checkout | The app connects to it and never restarts it. A service the app installed is restarted after an app update |
+
+Build and run:
+
+| Step | Command |
+| --- | --- |
+| Install the app's build tools (Electron, about 200 MB; only in `desktop/`) | `npm run desktop:install` |
+| Run from this checkout | `npm run desktop` |
+| Build the macOS `.dmg` (arm64 and x64) | `npm run dist:mac` → `dist/desktop/` |
+| Build on Windows / Linux | `npm run dist:win` / `npm run dist:linux` (on that OS) |
+
+The builds are not signed (D13). macOS: open the app once, then System Settings → Privacy & Security → **Open Anyway**. Windows: SmartScreen → More info → **Run anyway**. There is no auto-update: install a new version over the old one; the app then restarts the service it installed. Windows has no background service yet: there the app runs the board while it is open.
+
 ## Install as an app
 
 Settings → App shows the steps. Chrome or Edge: the install icon in the address bar. Safari (macOS 14+): File → Add to Dock. The app window shows the In Review count on its Dock/taskbar icon; notifications are off until you turn them on (title and kind only). The app is bound to its port: after a port change, remove it and install it again.

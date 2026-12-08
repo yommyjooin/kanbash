@@ -26,6 +26,7 @@ const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
 const hosted = require('./lib/hosted');
+const APP_VERSION = require('./package.json').version;
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli } = require('./lib/platform');
 
@@ -362,7 +363,11 @@ const server = http.createServer(async (req, res) => {
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
-	if (url.pathname === '/favicon.ico') return send(res, 204, '', 'image/x-icon');
+	// The desktop app (ADR 0002 rule 5) compares this with its own version and restarts a service it installed.
+	if (url.pathname === '/favicon.ico') {
+		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION });
+		return res.end();
+	}
 	const st = STATIC[url.pathname];
 	if (req.method === 'GET' && st) {
 		return fs.readFile(st[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, st[1])));
