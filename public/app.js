@@ -2362,6 +2362,62 @@ const fmtTokens = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${
 // Repositories that need a look come first.
 const INSTR_ORDER = ['differ', 'claude-only', 'codex-only', 'same', 'linked', 'none'];
 const INSTR_CHIP = { linked: 'done', same: 'done', differ: 'needs', 'claude-only': 'needs', 'codex-only': 'needs', none: '' };
+// ---------- Settings → Worktrees (plan 2a) ----------
+const WT_CHIP = { merged: 'done', pushed: '', unpushed: 'needs', dirty: 'needs', locked: '', missing: '' };
+let wtData = null;
+async function loadWorktrees() {
+	try {
+		wtData = await api('/api/worktrees');
+		renderWorktrees();
+	} catch (e) {
+		$('#setWorktrees').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function renderWorktrees(note = {}) {
+	$('#setWtCount').textContent = wtData.removable ? t('wt.removable', { n: wtData.removable }) : '';
+	if (!wtData.repos.length) return ($('#setWorktrees').innerHTML = `<div class="muted">${esc(t('wt.none'))}</div>`);
+	$('#setWorktrees').innerHTML = wtData.repos
+		.map(
+			(r) => `<div class="agent-row"><div class="host-head"><b>${esc(tail2(short(r.repo)))}</b><span class="muted small mono">${esc(t('wt.base', { base: r.base || '—' }))}</span></div>
+		${r.worktrees
+			.map((w) => {
+				const n = note[w.path] || {};
+				let act = '';
+				if (w.kind === 'claude') act = `<span class="muted small">${esc(t('wt.viaClaude'))}</span>`;
+				else if (n.ignored) act = `<button class="btn small" data-wt="${esc(w.path)}" data-repo="${esc(r.repo)}" data-ignored-ok="1" data-confirm="${w.confirm ? 1 : ''}">${esc(t('wt.removeAnyway'))}</button>`;
+				else if (w.safe || w.confirm) act = `<button class="btn small" data-wt="${esc(w.path)}" data-repo="${esc(r.repo)}" data-confirm="${w.confirm ? 1 : ''}">${esc(t('wt.remove'))}</button>`;
+				return `<div class="wt-row"><span class="chip ${WT_CHIP[w.state] || ''}">${esc(t('wt.state.' + w.state))}</span><span class="chip">${esc(t('wt.kind.' + w.kind))}</span>
+				<span class="mono small wt-path" title="${esc(w.path)}">${esc(short(w.path))}</span>${w.branch ? `<span class="mono small muted">${esc(w.branch)}</span>` : ''}<span class="spacer"></span>${act}
+				${w.reason ? `<div class="muted small wt-reason">${esc(w.reason)}</div>` : ''}${n.ignored ? `<div class="form-error wt-reason">${esc(t('wt.ignored', { list: n.ignored.map((x) => x.path).join(', ') }))}</div>` : ''}</div>`;
+			})
+			.join('')}</div>`,
+		)
+		.join('');
+}
+$('#setWorktrees').addEventListener('click', async (e) => {
+	// Two clicks: the first arms the button, the second removes (W9: never by itself, never by one stray click).
+	const b = e.target.closest('[data-wt]');
+	if (!b) return;
+	if (!b.dataset.armed) {
+		b.dataset.armed = '1';
+		b.classList.add('danger');
+		b.textContent = t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm');
+		return;
+	}
+	b.disabled = true;
+	try {
+		await api('/api/worktrees/remove', { method: 'POST', body: { repo: b.dataset.repo, path: b.dataset.wt, confirm: !!b.dataset.confirm, ignoredOk: !!b.dataset.ignoredOk } });
+		toast(t('wt.removed'));
+		loadWorktrees();
+	} catch (err) {
+		// W7: git would delete ignored files with the worktree: show them and offer the explicit button.
+		if (err.data && err.data.code === 'ignored') return renderWorktrees({ [b.dataset.wt]: { ignored: err.data.ignored } });
+		toast(err.message);
+		loadWorktrees();
+	}
+});
+$('#setWtFresh').addEventListener('click', loadWorktrees);
+
 async function loadAgents(fresh) {
 	try {
 		agentsData = await api('/api/agents' + (fresh ? '?fresh=1' : ''));
@@ -2455,6 +2511,7 @@ $('#btnSettings').addEventListener('click', () => {
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) {
 		renderAppSettings();
+		loadWorktrees();
 		loadSettings();
 		loadHosts();
 		loadAgents();

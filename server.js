@@ -21,7 +21,8 @@ const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
-const { applyIdentity } = require('./lib/identity');
+const { applyIdentity, identityOf } = require('./lib/identity');
+const worktrees = require('./lib/worktrees');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey } = require('./lib/platform');
 
@@ -184,6 +185,18 @@ async function cardRepos(c, want) {
 	const repos = c.repos || changes.reposOf(c);
 	if (repos.length && (!want || repos.some((r) => r.top === want))) return repos;
 	return changes.reposReady(c);
+}
+/** Main checkouts of the board's repositories (2a identity), for Settings → Worktrees. Pending identities wait. */
+async function boardRepoMains() {
+	const cards = lastBoard.cards.filter((c) => !c.archived);
+	const folders = new Set(cards.map((c) => c.cwd).filter(Boolean));
+	for (const r of (await Promise.all(cards.map((c) => cardRepos(c)))).flat()) folders.add(r.top);
+	const mains = new Map();
+	for (const f of folders) {
+		const id = identityOf(f);
+		if (id) mains.set(pathKey(id.main), id.main);
+	}
+	return [...mains.values()];
 }
 function findCard(key) {
 	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key);
@@ -428,6 +441,30 @@ async function api(req, res, url) {
 			return { top, name: path.basename(top), state: x.state, nearLimit: x.nearLimit };
 		});
 		return send(res, 200, { agents: await agentsInfo.inventory(cards, url.searchParams.get('fresh') === '1'), user: instructions.userLevel(), repos });
+	}
+	if (M === 'GET' && p === '/api/worktrees') {
+		// Settings → Worktrees (2a): every worktree of the board's repositories, with kind and W6 state.
+		const mains = await boardRepoMains();
+		const out = [];
+		for (const main of mains) {
+			try {
+				const list = await worktrees.list(main);
+				if (list.length > 1) out.push({ repo: main, base: list[0].base, worktrees: list.filter((w) => !w.main) });
+			} catch {} // gone, or not a repository any more: nothing to list
+		}
+		return send(res, 200, { repos: out, removable: out.reduce((n, r) => n + r.worktrees.filter((w) => w.safe && w.kind !== 'claude').length, 0) });
+	}
+	if (M === 'POST' && p === '/api/worktrees/remove') {
+		// { repo, path, confirm?, ignoredOk? }. Only repositories of the board; lib/worktrees.js checks the path and W6/W7.
+		const b = await readBody(req);
+		if (!b || typeof b.repo !== 'string' || typeof b.path !== 'string') return send(res, 400, { error: 'repo and path are required' });
+		const main = (await boardRepoMains()).find((m) => pathKey(m) === pathKey(b.repo));
+		if (!main) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
+		try {
+			return send(res, 200, await worktrees.remove(main, b.path, { confirm: !!b.confirm, ignoredOk: !!b.ignoredOk }));
+		} catch (e) {
+			return send(res, e.code ? 409 : 502, { error: e.message, code: e.code || 'git', state: e.state, ignored: e.ignored });
+		}
 	}
 	if (M === 'GET' && p === '/api/instructions') {
 		// One repository's instruction files per agent. Only repositories of the board's cards (never a free path).

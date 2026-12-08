@@ -1851,3 +1851,21 @@ body.resizing {
 .label-edit .input {
 	flex: 1;
 }
+
+/* Settings → Worktrees (2a) */
+.wt-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 0;
+	border-top: 1px solid var(--border);
+}
+.wt-path {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+.wt-reason {
+	flex-basis: 100%;
+}

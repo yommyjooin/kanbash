@@ -165,6 +165,32 @@ test('board API', { skip }, async (t) => {
 		assert.equal(bad.status, 400);
 	});
 
+	await t.test('worktrees (2a): listed per board repository; remove only a safe one, only in a listed repository', async () => {
+		const wt = require('../lib/worktrees');
+		const safe = await wt.add(claudeRepo, 'api-safe');
+		const busy = await wt.add(claudeRepo, 'api-busy');
+		fs.writeFileSync(path.join(busy.path, 'x.txt'), 'x');
+		let r;
+		for (let i = 0; i < 30; i++) {
+			r = await board.req('GET', '/api/worktrees');
+			if (r.body.repos && r.body.repos.length) break;
+			await new Promise((res) => setTimeout(res, 200));
+		}
+		const mine = r.body.repos.find((x) => fs.realpathSync(x.repo) === claudeRepo);
+		assert.ok(mine, 'the card repository is listed');
+		assert.equal(mine.worktrees.length, 2);
+		assert.equal(r.body.removable, 1);
+		const rm = (body) => board.req('POST', '/api/worktrees/remove', { body });
+		assert.equal((await rm({})).status, 400);
+		assert.equal((await rm({ repo: tmp(), path: safe.path })).status, 404);
+		const no = await rm({ repo: mine.repo, path: busy.path });
+		assert.equal(no.status, 409);
+		assert.equal(no.body.code, 'unsafe');
+		assert.equal((await rm({ repo: mine.repo, path: '/etc' })).status, 409, 'a path outside the repository is refused');
+		assert.equal((await rm({ repo: mine.repo, path: safe.path })).status, 200);
+		assert.ok(!fs.existsSync(safe.path));
+	});
+
 	await t.test('inbox: Mark as done hides the item', async () => {
 		const before = (await board.req('GET', '/api/board')).body.inbox;
 		const item = before.find((i) => i.text === 'pick node:test or vitest');
