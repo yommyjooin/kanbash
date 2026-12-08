@@ -1256,3 +1256,10 @@ body.popout .term-panel {
 .settings .seg {
 	align-self: flex-start;
 }
+
+/* Agent badge (shown only when more than one agent is on the board) */
+.chip.agent {
+	font-weight: 600;
+	background: var(--surface-2);
+	color: var(--fg);
+}

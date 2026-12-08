@@ -125,7 +125,7 @@ function visibleCards() {
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
 		if (!q) return true;
-		return [c.name, c.cwd, c.branch, c.jobId, c.intent].some((v) => String(v || '').toLowerCase().includes(q));
+		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent)].some((v) => String(v || '').toLowerCase().includes(q));
 	});
 }
 
@@ -199,8 +199,13 @@ function stateChip(c) {
 	return `<span class="chip ${cls}">${esc(c.state === 'starting' ? t('state.starting') : label)}</span>`;
 }
 
+const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
+const agentLabel = (id) => AGENT_LABELS[id] || id;
+
 function cardHtml(c, inPane) {
-	const kind = c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	const kind = c.agent === 'codex' ? c.origin || 'codex' : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
+	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
+	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
 	const comm = [];
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
@@ -208,7 +213,7 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}<span class="chip">${kind}</span>${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${stateChip(c)}${agentChip}<span class="chip">${esc(kind)}</span>${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${c.branch && c.branch !== 'HEAD' ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
@@ -272,7 +277,7 @@ function renderDrawerHead(c) {
 		.filter(Boolean)
 		.join(' · ');
 	const acts = [`<button class="btn primary" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`];
-	if (c.kind !== 'board')
+	if (c.kind !== 'board' && c.agent !== 'codex')
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
 	if (c.kind === 'board' && !c.jobId) acts.push(`<button class="btn danger" data-act="delete">${esc(t('drawer.delete'))}</button>`);
@@ -348,7 +353,7 @@ function renderOverview(c) {
 	if (s.verify && s.verify.length) how.push(...s.verify.map((v) => `<li>${esc(v)}</li>`));
 	for (const l of c.links || []) how.push(`<li><a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a></li>`);
 	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
-	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && claude --resume ${c.sessionId}`)}</li>`);
+	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : 'claude --resume'} ${c.sessionId}`)}</li>`);
 	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
 	$('#tab-overview').innerHTML = `
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
@@ -370,7 +375,9 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.intent'))}</h3><pre>${esc(c.intent || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.lastReply'))}</h3><pre>${esc(c.lastText || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.info'))}</h3><div class="kv">
-			<div>${esc(t('drawer.kind'))}</div><div>${esc(c.kind)}${esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))}</div>
+			<div>${esc(t('drawer.kind'))}</div><div>${
+				c.agent === 'codex' ? esc(`Codex · ${c.origin || ''}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
+			}</div>
 			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
@@ -592,6 +599,9 @@ function terminalOptions(c) {
 		return c.jobId
 			? { mode: null, note: t('pane.starting') }
 			: { mode: 'start', label: t('pane.labelStart'), auto: false, note: t('pane.noteStart') };
+	// Codex: resume needs the Codex CLI; never automatic, the Desktop app may still hold the session.
+	if (c.agent === 'codex')
+		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.noteCodex') } : { mode: null, note: t('pane.codexNoCli') };
 	if (c.kind === 'background' && c.jobId) return { mode: 'attach', label: t('pane.reconnect'), auto: true };
 	if (c.kind === 'interactive' && c.live)
 		return {

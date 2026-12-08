@@ -10,6 +10,7 @@ const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
+const codex = require('./lib/providers/codex');
 const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
@@ -47,6 +48,13 @@ const STATIC = {
 let lastBoard = { cards: [], edges: [], at: null };
 async function board() {
 	const live = await collectBoard();
+	for (const c of live.cards) c.agent = 'claude';
+	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
+	try {
+		live.cards.push(...codex.listCards());
+	} catch (e) {
+		console.error('codex provider:', e.message);
+	}
 	const s = store.load();
 	const known = new Set();
 	for (const c of live.cards) {
@@ -82,6 +90,7 @@ async function board() {
 		});
 	}
 	live.inbox = inbox(live.cards, s);
+	live.agents = [...new Set(live.cards.filter((c) => c.agent).map((c) => c.agent))];
 	live.home = HOME;
 	lastBoard = live;
 	return live;
@@ -110,7 +119,8 @@ const SPEC_SCHEMA_HINT = `Return ONLY a JSON object, no prose, with these string
 Use the language the user wrote in. Derive only from the text; never invent tickets or files.`;
 function draftSpec(card) {
 	return new Promise((resolve, reject) => {
-		const prompt = `You summarise a Claude Code session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${transcriptDigest(card)}`;
+		const digest = card.agent === 'codex' ? codex.digest(card) : transcriptDigest(card);
+		const prompt = `You summarise a coding-agent session into a task card.\n${SPEC_SCHEMA_HINT}\n\n---\n${digest}`;
 		// The prompt goes on stdin: `--tools` is variadic and would swallow a positional prompt.
 		const child = runClaude(
 			['-p', '--model', 'haiku', '--no-session-persistence', '--tools', ''],
@@ -203,7 +213,7 @@ async function api(req, res, url) {
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		return send(res, 200, c.kind === 'board' ? {} : sessionDetail(c));
+		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
 	}
 	if (M === 'POST' && p === '/api/cards') {
 		const b = await readBody(req);
@@ -413,12 +423,23 @@ async function openTerminal(ws, q) {
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
-	if (mode !== 'shell' && !CLAUDE_FOUND) {
+	if (card && card.agent === 'codex') {
+		const cmd = mode === 'resume' && codex.resumeCommand(card);
+		if (!cmd) {
+			say('Codex CLI not found, so this session cannot be continued here. Install it (npm i -g @openai/codex) or set CLAUDE_BOARD_CODEX, then restart the board.\n');
+			return ws.close();
+		}
+		say(`\x1b[2m$ codex resume ${card.sessionId}\x1b[0m\n`);
+		// npm's Windows shim (codex.cmd) needs cmd.exe, like claude.cmd.
+		[file, args] = /\.(cmd|bat)$/i.test(cmd[0]) ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmd[0], ...cmd[1]]] : cmd;
+	} else if (mode !== 'shell' && !CLAUDE_FOUND) {
 		say('Claude Code CLI not found. Install it (https://code.claude.com), or set CLAUDE_BOARD_CLAUDE to its path, then restart the board.\n');
 		return ws.close();
 	}
 
-	if (mode === 'attach' && card && card.jobId) {
+	if (file) {
+		// set above (Codex)
+	} else if (mode === 'attach' && card && card.jobId) {
 		args = ['attach', card.jobId];
 	} else if (mode === 'resume' && card && card.sessionId) {
 		say(`\x1b[2m$ claude --bg --resume ${card.sessionId}\x1b[0m\n`);

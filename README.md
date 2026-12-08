@@ -66,6 +66,15 @@ Repository candidates come from three sources, merged and sorted by latest git a
 
 UI labels below are the English ones; switch with KO / EN in the top bar.
 
+## Other agents
+
+| Agent | What the board does | Needs |
+| --- | --- | --- |
+| Claude Code | Everything in this README | `claude` CLI |
+| Codex | Read-only cards for sessions of the last 30 days (`CLAUDE_BOARD_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>` | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue a session |
+
+A badge shows each card's agent when the board has more than one. Codex sessions cannot send or receive session messages and cannot be stopped from the board. Plan for more agents: `docs/plans/multi-agent.md` (in the repository, not in the zip).
+
 ## Terms
 
 | Term | Meaning |
