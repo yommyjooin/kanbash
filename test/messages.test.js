@@ -57,12 +57,13 @@ function agentClient(t, data, agent, locks, env = {}) {
 	return { pid: p.pid, send, call: (name, args = {}) => send({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) };
 }
 
-async function setup(t) {
+async function setup(t, env = {}) {
 	const dir = repo({ 'a.txt': 'a\n' });
 	const log = path.join(tmp(), 'bg.jsonl');
 	const b = await startBoard({
 		FAKE_CLAUDE_BG_LOG: log,
 		KANBASH_TMUX: '',
+		...env,
 		FAKE_CLAUDE_AGENTS: JSON.stringify([
 			{ sessionId: A, cwd: dir, state: 'idle', status: 'idle', name: 'alpha', startedAt: Date.now() - 60000, pid: process.pid },
 			{ sessionId: B, cwd: dir, state: 'idle', status: 'idle', name: 'beta', startedAt: Date.now() - 60000 },
@@ -399,4 +400,14 @@ test('messages store: trimming keeps open items; rekey moves a card\'s messages 
 	assert.equal(aside.length, 1);
 	assert.equal(fs.readFileSync(path.join(dir, aside[0]), 'utf8'), '{not json');
 	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a service PATH without /usr/sbin: the board still finds lsof for identity and writer locks (C16)', { skip: skip || (process.platform !== 'darwin' && 'macOS keeps lsof in /usr/sbin') }, async (t) => {
+	// launchd starts the board with a PATH like this one (checked on two Macs, 2026-12-09).
+	const { call, as } = await setup(t, { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` });
+	const me = await call(as.a, 'list_sessions');
+	assert.ok(!me.status && !me.isError, JSON.stringify(me));
+	assert.ok(me.sessions.find((s) => s.session === A && s.you));
+	const cx = await call(as.c, 'list_sessions');
+	assert.ok(cx.sessions.find((s) => s.session === `codex:${C}` && s.you), JSON.stringify(cx));
 });
