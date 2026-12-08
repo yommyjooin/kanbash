@@ -31,7 +31,7 @@ function session(id, dir, o) {
 		`insert into session_message values (${[id + '_u', id, 'user', 1, t0, JSON.stringify({ time: { created: t0 }, text: o.prompt })].map(q).join(', ')});`,
 	];
 	if (o.reply) {
-		rows.push(`insert into session_message values (${[id + '_a', id, 'assistant', 2, t0 + 10, JSON.stringify({ time: { created: t0 + 10 }, finish: 'stop' })].map(q).join(', ')});`);
+		rows.push(`insert into session_message values (${[id + '_a', id, 'assistant', 2, t0 + 10, JSON.stringify({ time: { created: t0 + 10 }, finish: 'stop', tokens: { input: 100, output: 5, reasoning: 2, cache: { read: 10, write: 0 } } })].map(q).join(', ')});`);
 		o.reply.forEach((text, i) => rows.push(`insert into session_part values (${[id + '_a', id, i, 'text', JSON.stringify({ type: 'text', text })].map(q).join(', ')});`));
 		if (!o.busy) rows.push(`insert into session_message values (${[id + '_i', id, 'idle', 3, o.updated, JSON.stringify({ time: { created: o.updated }, outcome: o.outcome || 'succeeded' })].map(q).join(', ')});`);
 	}
@@ -74,6 +74,7 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 		session('ses_child0000006', dir, { updated: now - 1000, prompt: 'a subagent', parent: 'ses_done00000001' }),
 		session('ses_arch00000007', dir, { updated: now - 1000, prompt: 'archived', archived: now - 500 }),
 		session('ses_old000000008', dir, { updated: now - 40 * 86400000, prompt: 'too old' }),
+		session('ses_week00000009', dir, { updated: now - 2 * 86400000, prompt: 'two days ago', reply: ['done'] }),
 	].join('\n');
 	execFileSync(sqlite, [path.join(data, 'opencode.db')], { input: sql });
 
@@ -81,7 +82,7 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: process.pid }));
 	let cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
 	const by = Object.fromEntries(cards.map((c) => [c.sessionId, c]));
-	assert.deepEqual(Object.keys(by).sort(), ['ses_busy00000002', 'ses_dead00000003', 'ses_done00000001', 'ses_fail00000005', 'ses_need00000004'], 'no sub-sessions, archived or old ones');
+	assert.deepEqual(Object.keys(by).sort(), ['ses_busy00000002', 'ses_dead00000003', 'ses_done00000001', 'ses_fail00000005', 'ses_need00000004', 'ses_week00000009'], 'no sub-sessions, archived or old ones');
 	const done = by.ses_done00000001;
 	assert.deepEqual([done.key, done.kind, done.title, done.model, done.version, done.column], ['opencode:ses_done00000001', 'observed', 'Fix the port check', 'opencode/big-pickle', '2.4.6', 'idle']);
 	assert.equal(fs.realpathSync(done.cwd), fs.realpathSync(dir));
@@ -119,5 +120,6 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	assert.equal(inv.cli.version, '7.7.7');
 	assert.deepEqual(inv.auth, { signedIn: false, mode: null });
 	assert.equal(inv.seen[0].version, '2.4.6');
-	assert.equal(inv.usage, null);
+	// Usage: in = input + cache, out = output + reasoning, per assistant message; three today, one two days ago.
+	assert.deepEqual([inv.usage.day, inv.usage.week, inv.usage.ready], [{ in: 330, out: 21 }, { in: 440, out: 28 }, true]);
 });
