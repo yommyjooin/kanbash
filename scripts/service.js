@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs Claude Board as a background service that starts at login and restarts on exit.
+// Runs Kanbash as a background service that starts at login and restarts on exit.
 // macOS: launchd LaunchAgent. Linux: systemd user unit. Windows: not supported; use `npm start`.
 // Usage: node scripts/service.js install | uninstall | restart | status
 'use strict';
@@ -10,9 +10,11 @@ const { execFileSync, spawnSync } = require('child_process');
 
 const APP_DIR = path.resolve(__dirname, '..');
 const HOME = os.homedir();
-const DATA_DIR = process.env.CLAUDE_BOARD_DIR || path.join(HOME, '.claude-board');
-const PORT = process.env.CLAUDE_BOARD_PORT || '4777';
-const LABEL = 'local.claude-board';
+const { env, dataDir, NAMES } = require('../lib/env');
+const DATA_DIR = dataDir();
+const PORT = env('PORT') || '4777';
+const LABEL = 'local.kanbash';
+const OLD_LABEL = 'local.claude-board'; // the service name before the rename; install and uninstall remove it
 const cmd = process.argv[2];
 
 function run(file, args, quiet) {
@@ -51,17 +53,26 @@ function servicePath(nodeBin) {
 	return [...new Set(dirs)].join(':');
 }
 function envFor(nodeBin) {
-	const env = { PATH: servicePath(nodeBin), CLAUDE_BOARD_DIR: DATA_DIR };
-	for (const k of ['CLAUDE_BOARD_PORT', 'CLAUDE_BOARD_ROOTS', 'CLAUDE_BOARD_CLAUDE', 'CLAUDE_CONFIG_DIR']) if (process.env[k]) env[k] = process.env[k];
-	return env;
+	const out = { PATH: servicePath(nodeBin), KANBASH_DIR: DATA_DIR };
+	for (const k of NAMES) if (env(k)) out['KANBASH_' + k] = env(k);
+	if (process.env.CLAUDE_CONFIG_DIR) out.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+	return out;
 }
 const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ---------- macOS ----------
 const PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LABEL}.plist`);
 const DOMAIN = () => `gui/${process.getuid()}`;
+const OLD_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${OLD_LABEL}.plist`);
+function macRemoveOld() {
+	if (!fs.existsSync(OLD_PLIST)) return;
+	run('launchctl', ['bootout', `${DOMAIN()}/${OLD_LABEL}`], true);
+	fs.rmSync(OLD_PLIST, { force: true });
+	console.log(`Removed the old service ${OLD_LABEL}.`);
+}
 const mac = {
 	install() {
+		macRemoveOld();
 		const node = stableNode();
 		const env = envFor(node);
 		fs.mkdirSync(path.dirname(PLIST), { recursive: true });
@@ -100,6 +111,7 @@ ${Object.entries(env)
 		console.log(`Installed (launchd, ${node}). Board: ${boardUrl()}`);
 	},
 	uninstall() {
+		macRemoveOld();
 		run('launchctl', ['bootout', `${DOMAIN()}/${LABEL}`], true);
 		fs.rmSync(PLIST, { force: true });
 		console.log(`Removed ${LABEL}.`);
@@ -116,15 +128,25 @@ ${Object.entries(env)
 };
 
 // ---------- Linux (systemd --user) ----------
-const UNIT_NAME = 'claude-board.service';
+const UNIT_NAME = 'kanbash.service';
+const OLD_UNIT_NAME = 'claude-board.service';
 const UNIT = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'systemd', 'user', UNIT_NAME);
 const sq = (s) => `"${String(s).replace(/(["\\])/g, '\\$1')}"`;
+function linuxRemoveOld() {
+	const old = path.join(path.dirname(UNIT), OLD_UNIT_NAME);
+	if (!fs.existsSync(old)) return;
+	run('systemctl', ['--user', 'disable', '--now', OLD_UNIT_NAME], true);
+	fs.rmSync(old, { force: true });
+	run('systemctl', ['--user', 'daemon-reload'], true);
+	console.log(`Removed the old service ${OLD_UNIT_NAME}.`);
+}
 const linux = {
 	install() {
 		if (run('systemctl', ['--user', '--version'], true).status !== 0) {
 			console.error('systemd user services are not available here. Run the board with `npm start` (or in tmux/screen) instead.');
 			process.exit(1);
 		}
+		linuxRemoveOld();
 		const node = stableNode();
 		const env = envFor(node);
 		fs.mkdirSync(path.dirname(UNIT), { recursive: true });
@@ -132,7 +154,7 @@ const linux = {
 		fs.writeFileSync(
 			UNIT,
 			`[Unit]
-Description=Claude Board (local kanban for Claude Code sessions)
+Description=Kanbash (local kanban for Claude Code sessions)
 
 [Service]
 ExecStart=${sq(node)} ${sq(path.join(APP_DIR, 'server.js'))}
@@ -155,6 +177,7 @@ WantedBy=default.target
 		console.log('To keep it running after you log out: loginctl enable-linger $USER');
 	},
 	uninstall() {
+		linuxRemoveOld();
 		run('systemctl', ['--user', 'disable', '--now', UNIT_NAME], true);
 		fs.rmSync(UNIT, { force: true });
 		run('systemctl', ['--user', 'daemon-reload'], true);

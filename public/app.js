@@ -1,4 +1,4 @@
-// Claude Board client: polls /api/board, renders the kanban, and runs a VS Code-style split terminal panel.
+// Kanbash client: polls /api/board, renders the kanban, and runs a VS Code-style split terminal panel.
 'use strict';
 
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
@@ -203,7 +203,7 @@ function stateChip(c) {
 const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
 const agentLabel = (id) => AGENT_LABELS[id] || id;
 
-/** Repository tabs of a session (plan changes-view P2b): home, edited and visited repositories with file counts. */
+/** Repository tabs of a session: home, edited and visited repositories with file counts. */
 function repoTabsHtml(repos, current, attr) {
 	if (!repos || !repos.length || (repos.length === 1 && repos[0].home)) return '';
 	return `<div class="repo-tabs" role="group" aria-label="${esc(t('changes.reposLabel'))}">${repos
@@ -215,7 +215,7 @@ function repoTabsHtml(repos, current, attr) {
 		.join('')}</div>`;
 }
 
-/** "+add −del · N files" on a card: branch totals from the server (plan changes-view P1). Click opens the Changes tab. */
+/** "+add −del · N files" on a card: branch totals from the server. Click opens the Changes tab. */
 function diffstatHtml(c) {
 	const ch = c.changes;
 	if (!view.numbers || !ch || !ch.files) return '';
@@ -226,7 +226,7 @@ function diffstatHtml(c) {
 	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
 }
 
-// ---------- base branch (plan changes-view P7) ----------
+// ---------- base branch ----------
 // Branch mode compares with a base. The label says how it was chosen and opens a picker; the pick is saved per repository.
 function baseLabelHtml(d) {
 	if (d.mode !== 'branch') return `<span class="muted">${esc(t('changes.vsHead'))}</span>`;
@@ -279,7 +279,7 @@ document.addEventListener('mousedown', (e) => {
 	if (!pop.hidden && !e.target.closest('#basePop') && !e.target.closest('[data-base]')) pop.hidden = true;
 });
 
-// ---------- same-file warning (plan changes-view P5, design C) ----------
+// ---------- same-file warning ----------
 // The server compares worktrees of one repository; "hide" lasts until the overlap changes (other session or files).
 const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.pr ? x.pr.number : ''}:${x.files.map((f) => f.path).join(',')}`).join('|');
 function overlapShown(c) {
@@ -290,12 +290,12 @@ function overlapChipHtml(c) {
 	const o = c.overlap;
 	const first = o.others[0];
 	const name = o.others.length > 1 ? t('overlap.andMore', { name: first.name, n: o.others.length - 1 }) : first.name;
-	// Red: the same lines, or the other branch is already in an open pull request (P8).
+	// Red: the same lines, or the other branch is already in an open pull request.
 	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? t('overlap.chipPr', { n: o.files, name }) : t('overlap.chipFile', { n: o.files, name });
 	const red = o.level === 'lines' || o.pr;
 	return `<div class="card-overlap">${prChipHtml(c)}<button type="button" class="chip click ${red ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
 }
-/** The card's own open pull request (P8): a link to the hosting service. */
+/** The card's own open pull request: a link to the hosting service. */
 function prChipHtml(c) {
 	if (!c.pr || !/^https:\/\//.test(c.pr.url || '')) return '';
 	return `<a class="chip click pr-chip" data-pr href="${esc(c.pr.url)}" target="_blank" rel="noopener" title="${esc(c.pr.title || '')}">PR #${esc(String(c.pr.number))}</a>`;
@@ -535,7 +535,7 @@ function showTab(tab) {
 	if (tab === 'changes') renderChanges(c);
 }
 
-// Changes tab (plan changes-view P1). Board polls re-render the tab; git is asked again only after CHANGES_TTL.
+// Changes tab. Board polls re-render the tab; git is asked again only after CHANGES_TTL.
 const CHANGES_TTL = 10000;
 let changesMode = store.get('cb_changes_mode', 'branch');
 let changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
@@ -865,7 +865,7 @@ let focusedId = null;
 let maxedId = null;
 let paneSeq = 0;
 const panel = Object.assign({ size: 45, dock: 'bottom', max: false, shown: false }, store.get('cb_panel', {}));
-// Per browser: Changes view and card numbers on/off (plan changes-view P4).
+// Per browser: Changes view and card numbers on/off.
 const view = Object.assign({ changes: true, numbers: true }, store.get('cb_view', {}));
 // Terminal window: the same page with ?view=terminals shows only the terminal panel (see "terminal window" below).
 const POPOUT = new URLSearchParams(location.search).get('view') === 'terminals';
@@ -1494,7 +1494,7 @@ function connectPane(p, restoring, confirmed) {
 	};
 }
 
-// ---------- Changes pane (plan changes-view P2, design A) ----------
+// ---------- Changes pane ----------
 // A pane kind next to the terminals: done criteria, mode switch, file list, line diff, verify buttons.
 const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
@@ -1537,7 +1537,7 @@ function retarget(p, key, repo) {
 	drawChangesPane(p);
 	loadChangesPane(p, true);
 }
-/** Unpinned Changes panes follow the focused terminal, unless a pane already shows that session (plan P3). */
+/** Unpinned Changes panes follow the focused terminal, unless a pane already shows that session. */
 function followFocus(key) {
 	const all = [...panes.values()].filter((p) => p.kind === 'changes');
 	if (!cardByKey(key) || all.some((p) => p.key === key)) return;
@@ -1761,7 +1761,7 @@ function openVerifyShell(p, c, text) {
 	focusPane(sh.id);
 }
 
-// ---------- view settings, layout presets, editor (plan changes-view P4, design D) ----------
+// ---------- view settings, layout presets, editor ----------
 // Per browser: the Changes view and card numbers can be turned off. Presets only rearrange open panes: closing a
 // terminal pane ends its process (server.js), so a preset never closes or starts a terminal.
 const PRESETS = ['one', 'two', 'editor', 'custom'];
@@ -1912,7 +1912,7 @@ applyView();
 // One window owns the terminals at a time. The board window and the terminal window talk over a BroadcastChannel:
 // the board forwards "open this card" / "run claude update"; the terminal window sends a heartbeat with its open
 // cards, and "closed" when it goes away, so the board takes the terminals back from the saved layout.
-const TERM_WIN = 'claude-board-terminals';
+const TERM_WIN = 'kanbash-terminals';
 const termChan = new BroadcastChannel(TERM_WIN);
 let lastAlive = 0;
 const openPaneKeys = () => termPanes().map((p) => p.key).filter(Boolean);
@@ -2128,7 +2128,7 @@ function renderInbox() {
 	const badge = $('#inboxCount');
 	badge.textContent = items.length;
 	badge.classList.toggle('hot', items.length > 0);
-	document.title = POPOUT ? `${t('pane.termWindow')} · Claude Board` : items.length ? `(${items.length}) Claude Board` : 'Claude Board';
+	document.title = POPOUT ? `${t('pane.termWindow')} · Kanbash` : items.length ? `(${items.length}) Kanbash` : 'Kanbash';
 	const ids = new Set(items.map((i) => i.id));
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {
 		for (const i of items)
@@ -2192,7 +2192,7 @@ function renderSettings() {
 	renderViewSettings();
 }
 
-// ---------- Settings → Hosting (plan changes-view P8, ADR 0001) ----------
+// ---------- Settings → Hosting (ADR 0001) ----------
 // Off per host until the user turns it on; the board never sees a token (the user writes the keychain item).
 let hostsData = null;
 async function loadHosts(check) {

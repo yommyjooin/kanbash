@@ -1263,7 +1263,7 @@ body.popout .term-panel {
 	color: var(--fg);
 }
 
-/* Changes (plan changes-view P1) */
+/* Changes */
 .diffstat {
 	cursor: pointer;
 	font-size: 11px;
@@ -1340,7 +1340,7 @@ body.popout .term-panel {
 	color: var(--failed);
 }
 
-/* Changes pane (plan changes-view P2) */
+/* Changes pane */
 .pane-changes {
 	display: none;
 }
@@ -1501,7 +1501,7 @@ body.popout .term-panel {
 	padding: 8px 12px;
 }
 
-/* Repository tabs (plan changes-view P2b) */
+/* Repository tabs */
 .repo-tabs {
 	display: flex;
 	flex-wrap: wrap;
@@ -1545,7 +1545,7 @@ body.popout .term-panel {
 	filter: grayscale(1);
 }
 
-/* Settings: layout presets (plan changes-view P4). */
+/* Settings: layout presets. */
 .preset-row {
 	display: flex;
 	flex-wrap: wrap;
@@ -1564,7 +1564,7 @@ body.no-changes #dTabs [data-tab='changes'] {
 	display: none;
 }
 
-/* Same-file warning (plan changes-view P5, design C). */
+/* Same-file warning. */
 .card-overlap {
 	margin-top: 6px;
 	display: flex;
@@ -1649,7 +1649,7 @@ body.no-changes #dTabs [data-tab='changes'] {
 	color: var(--fg-3);
 }
 
-/* Base branch label and picker (plan changes-view P7). */
+/* Base branch label and picker. */
 .base-btn {
 	border: 0;
 	background: none;
@@ -1686,7 +1686,7 @@ body.no-changes #dTabs [data-tab='changes'] {
 	font-weight: 600;
 }
 
-/* Settings → Hosting and PR links (plan changes-view P8) */
+/* Settings → Hosting and PR links */
 .host-row {
 	display: flex;
 	flex-direction: column;

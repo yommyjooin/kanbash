@@ -1,4 +1,4 @@
-// Claude Board: a local kanban over every Claude Code session on this machine, with attachable terminals.
+// Kanbash: a local kanban over every Claude Code session on this machine, with attachable terminals.
 // Binds 127.0.0.1 only. Every request needs the per-start token (cookie); WebSockets also need a same-origin Origin,
 // because any web page can open a WebSocket to localhost and this server spawns shells.
 'use strict';
@@ -21,7 +21,7 @@ const { specPrompt, specUpdateMessage } = require('./lib/spec');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
 const { HOME, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify } = require('./lib/platform');
 
-const PORT = Number(process.env.CLAUDE_BOARD_PORT || 4777);
+const PORT = Number(require('./lib/env').env('PORT') || 4777);
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const PUBLIC = path.join(__dirname, 'public');
@@ -56,7 +56,7 @@ let lastBoardAt = 0;
 async function board() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
-	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
+	// Other agents are read-only providers; one failing never hides the others.
 	try {
 		live.cards.push(...codex.listCards());
 	} catch (e) {
@@ -99,7 +99,7 @@ async function board() {
 	for (const c of live.cards) {
 		c.repos = changes.reposOf(c);
 		// Branch totals for sessions still in play; a Done card in a shared checkout would repeat its numbers (rule 5).
-		// Summed over the session's own repository and those it edited; visited ones may hold others' work (P2b).
+		// Summed over the session's own repository and those it edited; visited ones may hold others' work.
 		if (c.column === 'done' || c.column === 'backlog') continue;
 		const parts = c.repos.filter((r) => r.home || r.edited).map((r) => ({ name: r.name, ...(changes.peek(r.top) || {}) }));
 		const known = parts.filter((x) => x.files !== undefined);
@@ -112,11 +112,11 @@ async function board() {
 				repos: known.filter((x) => x.files).map(({ name, add, del, files, base }) => ({ name, add, del, files, base })),
 			};
 	}
-	// Same-file warning (P5): sessions in other worktrees of the same repository changing the same files.
+	// Same-file warning: sessions in other worktrees of the same repository changing the same files.
 	const inPlay = live.cards.filter((c) => c.column !== 'done' && c.column !== 'backlog' && !c.archived);
 	const ov = overlap.overlaps(inPlay.flatMap((c) => c.repos.filter((r) => r.home || r.edited).map((r) => ({ key: c.key, name: c.title || c.name, top: r.top }))));
 	for (const c of live.cards) if (ov.has(c.key)) c.overlap = ov.get(c.key);
-	// Open pull requests (P8, ADR 0001): only for hosts the user turned on; cached, never fetched on this path.
+	// Open pull requests (ADR 0001): only for hosts the user turned on; cached, never fetched on this path.
 	for (const c of inPlay) {
 		const home = c.repos.find((r) => r.home);
 		const pr = home && hosting.prFor(home.top);
@@ -265,7 +265,7 @@ async function api(req, res, url) {
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : sessionDetail(c));
 	}
 	if ((M === 'GET' || M === 'PUT') && (m = p.match(/^\/api\/cards\/([^/]+)\/base$/))) {
-		// The base branch of one of the card's repositories (plan P7). GET: current base and the branches to pick from.
+		// The base branch of one of the card's repositories. GET: current base and the branches to pick from.
 		// PUT { repo, branch }: save the pick for the whole repository (all its worktrees); branch null = automatic.
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
@@ -304,7 +304,7 @@ async function api(req, res, url) {
 		if (m[2] === 'diff' && !file) return send(res, 400, { error: 'file is required' });
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		// A view names one of the card's repositories; never a free path (P2b).
+		// A view names one of the card's repositories; never a free path.
 		const repos = await cardRepos(c, url.searchParams.get('repo'));
 		let top = url.searchParams.get('repo') || changes.defaultRepo(repos);
 		if (url.searchParams.get('repo') && !repos.some((r) => r.top === top)) return send(res, 404, { error: 'not a repository of this session', code: 'not-listed' });
@@ -330,7 +330,7 @@ async function api(req, res, url) {
 			const r = await changes.files(top, mode, turnOf(top));
 			r.repo = top;
 			r.repos = tabs;
-			// Mixed turn: another session working in the same repository was active after this turn's prompt (P2).
+			// Mixed turn: another session working in the same repository was active after this turn's prompt.
 			if (mode === 'turn')
 				r.others = lastBoard.cards
 					.filter((o) => o.key !== c.key && o.column !== 'done' && o.updatedAt > r.turnAt && (o.repos || []).some((x) => x.top === top && (x.home || x.edited)))
@@ -387,7 +387,7 @@ async function api(req, res, url) {
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
 	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
-		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
+		// Settings → Hosting (ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
 		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
 		const cards = lastBoard.cards.filter((c) => !c.archived);
 		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))];
@@ -404,7 +404,7 @@ async function api(req, res, url) {
 		return send(res, 200, { hosts: await hosting.hosts(tops, true) });
 	}
 	if (M === 'POST' && p === '/api/snapshots/clear') {
-		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot (plan P6).
+		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot.
 		turns.clear();
 		return send(res, 200, settingsView());
 	}
@@ -463,7 +463,7 @@ async function api(req, res, url) {
 		);
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/editor$/))) {
-		// Opens the session's folder, or one of its repositories, in the editor from the settings (plan P4).
+		// Opens the session's folder, or one of its repositories, in the editor from the settings.
 		const c = findCard(decodeURIComponent(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
@@ -641,14 +641,14 @@ async function openTerminal(ws, q) {
 	if (card && card.agent === 'codex') {
 		const cmd = mode === 'resume' && codex.resumeCommand(card);
 		if (!cmd) {
-			say('Codex CLI not found, so this session cannot be continued here. Install it (npm i -g @openai/codex) or set CLAUDE_BOARD_CODEX, then restart the board.\n');
+			say('Codex CLI not found, so this session cannot be continued here. Install it (npm i -g @openai/codex) or set KANBASH_CODEX, then restart the board.\n');
 			return ws.close();
 		}
 		say(`\x1b[2m$ codex resume ${card.sessionId}\x1b[0m\n`);
 		// npm's Windows shim (codex.cmd) needs cmd.exe, like claude.cmd.
 		[file, args] = /\.(cmd|bat)$/i.test(cmd[0]) ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmd[0], ...cmd[1]]] : cmd;
 	} else if (mode !== 'shell' && !CLAUDE_FOUND) {
-		say('Claude Code CLI not found. Install it (https://code.claude.com), or set CLAUDE_BOARD_CLAUDE to its path, then restart the board.\n');
+		say('Claude Code CLI not found. Install it (https://code.claude.com), or set KANBASH_CLAUDE to its path, then restart the board.\n');
 		return ws.close();
 	}
 
@@ -722,7 +722,7 @@ const shownUrl = process.stdout.isTTY ? boardUrl : `http://${HOST}:${PORT}/ (sig
 server.on('error', (err) => {
 	if (err.code !== 'EADDRINUSE') throw err;
 	console.log(`Port ${PORT} is in use; the board is probably already running (npm run service:status).`);
-	console.log(`Claude Board → ${shownUrl}`);
+	console.log(`Kanbash → ${shownUrl}`);
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 	process.exitCode = 1;
 });
@@ -731,7 +731,7 @@ turns.start(() => lastBoard.cards);
 setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 
 server.listen(PORT, HOST, () => {
-	console.log(`Claude Board → ${shownUrl}`);
-	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set CLAUDE_BOARD_CLAUDE to its path, or add it to PATH.');
+	console.log(`Kanbash → ${shownUrl}`);
+	if (!CLAUDE_FOUND) console.log('Warning: Claude Code CLI not found. Set KANBASH_CLAUDE to its path, or add it to PATH.');
 	if (process.argv.includes('--open')) openUrl(boardUrl);
 });

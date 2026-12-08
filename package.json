@@ -1,14 +1,34 @@
 {
-  "name": "claude-board",
-  "version": "0.1.1",
+  "name": "kanbash",
+  "version": "0.2.0",
   "private": true,
-  "description": "Local kanban over every Claude Code session on this machine, with attachable terminals and an inbox for decisions",
+  "description": "A local kanban for every Claude Code session on your machine: attachable terminals, an inbox for decisions, and per-session code changes",
+  "license": "MIT",
+  "author": "Yejin Jang (https://github.com/yommyjooin)",
+  "homepage": "https://github.com/yommyjooin/kanbash#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yommyjooin/kanbash.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yommyjooin/kanbash/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "kanban",
+    "terminal",
+    "ai-agents",
+    "developer-tools",
+    "codex",
+    "xterm",
+    "node-pty"
+  ],
   "main": "server.js",
   "scripts": {
     "start": "node server.js --open",
     "serve": "node server.js",
     "postinstall": "node scripts/postinstall.js",
-    "url": "node -e \"const p=require('path'),d=process.env.CLAUDE_BOARD_DIR||p.join(require('os').homedir(),'.claude-board');console.log('http://127.0.0.1:'+(process.env.CLAUDE_BOARD_PORT||4777)+'/?t='+require('fs').readFileSync(p.join(d,'token'),'utf8').trim())\"",
+    "url": "node -e \"const e=require('./lib/env');console.log('http://127.0.0.1:'+(e.env('PORT')||4777)+'/?t='+require('fs').readFileSync(require('path').join(e.dataDir(),'token'),'utf8').trim())\"",
     "service:install": "node scripts/service.js install",
     "service:uninstall": "node scripts/service.js uninstall",
     "service:restart": "node scripts/service.js restart",
