@@ -153,3 +153,36 @@ test('signin: keys are made with the token, expire after 30 days and never hold 
 	const mac = crypto.createHmac('sha256', token).update(`key:${id}.${far}`).digest('hex');
 	assert.equal(signin.checkKey(token, `${id}.${far}.${mac}`, now), false);
 });
+
+test('signin.same: non-ASCII input of equal string length is a mismatch, not a throw (review F2)', () => {
+	const ascii = 'a'.repeat(48);
+	assert.equal(signin.same('é'.repeat(48), ascii), false);
+	assert.equal(signin.same(ascii, 'é'.repeat(48)), false);
+	assert.equal(signin.same(undefined, ascii), false);
+	assert.equal(signin.same(ascii, ascii), true);
+});
+
+test('/api/signin: a non-ASCII token of the right length is 401, not 500 (review F2)', { skip }, async (t) => {
+	const b = await startBoard(ENV);
+	t.after(() => b.stop());
+	const r = await request(b.port, 'POST', '/api/signin', { body: { token: 'é'.repeat(b.token.length) } });
+	assert.equal(r.status, 401, JSON.stringify(r.body));
+});
+
+test('signin.probe: a hostile proof header never crashes the prober (review F2)', async (t) => {
+	const hostile = http.createServer((req, res) => res.writeHead(204, { 'x-kanbash-proof': Buffer.from('é'.repeat(64), 'latin1').toString('latin1') }).end());
+	await new Promise((r) => hostile.listen(0, '127.0.0.1', r));
+	t.after(() => hostile.close());
+	const r = await signin.probe(hostile.address().port, 'a'.repeat(48));
+	assert.equal(r.ok, false);
+});
+
+test('service install text holds a one-time link, never the token (review F1)', () => {
+	const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'kanbash-svc-'));
+	const token = 'f'.repeat(48);
+	fs.writeFileSync(path.join(dir, 'token'), token);
+	const code = `process.env.CLAUDE_BOARD_DIR = ${JSON.stringify(dir)}; process.stdout.write(require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'service'))}).boardUrl())`;
+	const out = require('child_process').execFileSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+	assert.doesNotMatch(out, new RegExp(token));
+	assert.match(out, /\/\?c=/);
+});

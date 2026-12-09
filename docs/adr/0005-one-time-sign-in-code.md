@@ -32,7 +32,7 @@ The board opens the browser with a one-time sign-in code, not with the token. Th
 | C2 | A code is accepted once, before its expiry, and at most ~~60 s~~ 10 min (2026-12-09, SEC ②: printed links) ahead of the board's clock. The opened code still expires after 60 s | `lib/signin.js` `takeCode` | 401 |
 | C3 | ~~A good code answers 302 to `/` with the cookie (`HttpOnly`, `SameSite=Strict`, 400 days)~~ 2026-12-09 (ADR 0006): `POST /api/signin { code }` answers 200 with a sign-in key (30 days). No cookie | `server.js` `signinRoute` | ~~302~~ 200 |
 | C4 | ~~A used or expired code with a good cookie goes on to `/`. Without a cookie it answers 401 with a hint~~ 2026-12-09 (ADR 0006): a used or expired code answers 401; the page then goes on with a key from an earlier visit, or shows the sign-in screen | `server.js` `signinRoute`, `public/app.js` | ~~302 /~~ 401 |
-| C5 | Used codes are kept in memory until they expire. A restart forgets them; their expiry still limits them to 60 s | `server.js` `usedCodes` | — |
+| C5 | Used codes are kept in memory until they expire. A restart forgets them; their expiry still limits them to 60 s (opened code) or 10 minutes (printed link, 2026-12-09) | `server.js` `usedCodes` | — |
 | P1 | The probe sends no cookie and no token | `lib/signin.js` `probe` | — |
 | P2 | The board answers a probe with 204, the proof and its version. A malformed nonce gets 400 | `server.js` request handler | 204 / 400 |
 | P3 | The prober accepts the board only when the proof matches its own HMAC of the nonce | `lib/signin.js` `probe` | Treated as another program |
