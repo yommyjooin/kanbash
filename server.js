@@ -304,7 +304,10 @@ function reviewItems(cards, s) {
 		if (c.kind === 'board') continue;
 		const working = c.column === 'working';
 		const extra = [];
-		const w = events.waiting(c.agent || 'claude', sessionOf(c));
+		// An open request ends at the next hook event, but PostToolUse comes only after the approved tool ends (CR-27).
+		// A session that works and wrote a newer status or record after the request was answered in its terminal.
+		const req = events.waiting(c.agent || 'claude', sessionOf(c));
+		const w = req && !(working && c.updatedAt && Date.parse(c.updatedAt) > Date.parse(req.at)) ? req : null;
 		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
 		const fresh = !c.updatedAt || c.updatedAt >= since;
 		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });

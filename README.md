@@ -221,7 +221,7 @@ A background subagent's tool result only says "launched". Its real end arrives l
 
 ## Status hooks
 
-Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, after you click Apply twice. The hook runs `scripts/notify.js`, which tells the board when a session waits for an approval or stops; a waiting session moves to In Review within a second. Only the event name, session id and tool name are sent, with a separate events token (`~/.claude-board/events-token`), never the board token. A backup `<file>.kanbash-bak` is written first; your other hooks stay. Codex may ask you to trust the new hook.
+Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, after you click Apply twice. The hook runs `scripts/notify.js`, which tells the board when a session waits for an approval or stops; a waiting session moves to In Review within a second. It leaves In Review when the session works again after the request (you answered in its terminal), or at its next hook event. Only the event name, session id and tool name are sent, with a separate events token (`~/.claude-board/events-token`), never the board token. A backup `<file>.kanbash-bak` is written first; your other hooks stay. Codex may ask you to trust the new hook.
 
 ## Worktrees
 

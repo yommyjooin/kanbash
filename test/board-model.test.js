@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { repo, iso, tmp, jsonl, claudeTranscript, codexRollout, startBoard } = require('./helpers');
+const { repo, iso, jsonl, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 const SID = '33333333-4444-4555-8666-777777777777';
@@ -125,4 +125,26 @@ test('CR-34: Mark reviewed returns an observed card to the column its provider g
 	assert.equal((await b.req('POST', `/api/cards/${encodeURIComponent(key)}/done`)).status, 200);
 	x = (await b.req('GET', '/api/board')).body;
 	assert.equal(x.cards.find((c) => c.key === key).column, 'idle', 'a recent session with nothing to review is Idle');
+});
+
+test('CR-27: an approved request leaves In Review once the session works after it, before PostToolUse', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const b = await startBoard({
+		FAKE_CLAUDE_AGENTS: JSON.stringify([{ sessionId: SID, cwd: dir, state: 'idle', status: 'busy', name: 'runs', startedAt: Date.now() - 60000, pid: process.pid }]),
+	});
+	t.after(() => b.stop());
+	const file = path.join(b.claudeDir, 'sessions', `${process.pid}.json`);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const status = (updatedAt) => fs.writeFileSync(file, JSON.stringify({ pid: process.pid, sessionId: SID, status: 'busy', updatedAt }));
+	status(Date.now() - 30000);
+	const et = fs.readFileSync(path.join(b.home, '.claude-board', 'events-token'), 'utf8').trim();
+	const ev = (event) => request(b.port, 'POST', '/api/events', { headers: { Authorization: `Bearer ${et}` }, body: { agent: 'claude', event, session: SID, tool: 'Bash' } });
+	assert.equal((await ev('PermissionRequest')).status, 204);
+	let c = (await b.req('GET', '/api/board')).body.cards.find((x) => x.sessionId === SID);
+	assert.deepEqual([c.column, c.needs[0] && c.needs[0].kind], ['needs', 'approval'], 'waiting for the user, though the status is busy');
+	await wait(20);
+	status(Date.now()); // the user approved in the terminal; the tool runs and PostToolUse comes when it ends
+	c = (await b.req('GET', '/api/board')).body.cards.find((x) => x.sessionId === SID);
+	assert.equal(c.column, 'working');
+	assert.ok(!c.needs.some((n) => n.kind === 'approval'));
 });
