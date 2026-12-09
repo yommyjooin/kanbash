@@ -4843,6 +4843,10 @@ $('#moreComms').addEventListener('click', () => {
 	setMenu('moreMenu', 'btnMore', false);
 	$('#btnComms').click();
 });
+$('#moreHelp').addEventListener('click', () => {
+	setMenu('moreMenu', 'btnMore', false);
+	$('#btnHelp').click();
+});
 $('#btnMore').addEventListener('click', () => {
 	setMenu('agentsMenu', 'btnAgents', false);
 	setMenu('moreMenu', 'btnMore', $('#moreMenu').hidden);

@@ -465,12 +465,14 @@ test('changesMinWidth: a Changes pane keeps 320 px, also inside nested row split
 	assert.equal(changesMinWidth({ t: 'split', dir: 'col', a: leaf('t1'), b: leaf('c') }), 320);
 });
 
-test('narrow top bar: Agents and Messages move into ⋯ below 1100 px; the board edges get a shadow token (UX11)', () => {
+test('narrow top bar: Agents, Messages and Shortcuts move into ⋯ at 1240 px and below; the board edges get a shadow token (UX11)', () => {
 	const css = read('style.css');
-	assert.match(css, /@media \(max-width: 1100px\) \{\s*\.narrow-only \{\s*display: flex;\s*\}\s*#btnAgents,\s*#btnComms \{\s*display: none;/);
+	assert.match(css, /@media \(max-width: 1240px\) \{\s*\.narrow-only \{\s*display: flex;\s*\}\s*#btnAgents,\s*#btnComms,\s*#btnHelp \{\s*display: none;/);
+	assert.match(css, /\.topbar #filter \{[^}]*flex: 1 1 120px;[^}]*max-width: 220px;/, 'the search field starts small: a wrapping row wraps before it shrinks');
 	const html = read('index.html');
 	assert.match(html, /id="moreAgents"/);
 	assert.match(html, /id="moreComms"/);
+	assert.match(html, /id="moreHelp"/);
 	assert.match(css, /--edge-shadow:[^;]+;[\s\S]*prefers-color-scheme: dark[\s\S]*--edge-shadow:/, 'light and dark values');
 	assert.match(fnSource('app.js', 'syncBoardEdges'), /scrollLeft/);
 });
