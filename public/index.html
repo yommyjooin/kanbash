@@ -239,7 +239,10 @@
 						<div id="setScripts"></div>
 					</section>
 					<section data-group="templates" data-sec="templates">
-						<h3 data-i18n="tplset.title">템플릿</h3>
+						<div class="row-between">
+							<h3 data-i18n="tplset.title">템플릿</h3>
+							<button type="button" class="btn small" id="tplBack" data-i18n="tpl.backToNew" hidden>← 새 태스크로 돌아가기</button>
+						</div>
 						<p class="muted small" data-i18n="tplset.help"></p>
 						<div id="setTemplates"></div>
 					</section>
@@ -329,6 +332,7 @@
 				<div class="tpl-row">
 					<span class="muted small" id="tplLabel" data-i18n="newTask.templates" data-i18n-title="newTask.templatesTip" title="">템플릿</span>
 					<div class="chips" id="tplChips" role="radiogroup" aria-labelledby="tplLabel"></div>
+					<button type="button" class="link-btn small" id="tplManage" data-i18n="tpl.manage">템플릿 관리…</button>
 				</div>
 				<div class="muted small tpl-purpose" id="tplPurpose" role="status" hidden></div>
 				<div class="grid2">

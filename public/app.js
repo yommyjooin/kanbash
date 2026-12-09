@@ -4294,19 +4294,36 @@ async function loadSettings() {
 }
 $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
+	$('#tplBack').hidden = true;
+	if (!$('#settings').hidden) loadSettingsPanel();
+});
+/** Fills every Settings section; each loader draws its own section when its data arrives. */
+function loadSettingsPanel() {
 	$('#setError').textContent = '';
-	if (!$('#settings').hidden) {
-		renderSettingsFrame();
-		loadTemplates();
-		renderAppSettings();
-		loadWorktrees();
-		loadAutomations();
-		loadHooks();
-		loadMcp();
-		loadSettings();
-		loadHosts();
-		loadAgents();
-	}
+	renderSettingsFrame();
+	loadTemplates();
+	renderAppSettings();
+	loadWorktrees();
+	loadAutomations();
+	loadHooks();
+	loadMcp();
+	loadSettings();
+	loadHosts();
+	loadAgents();
+}
+// T1: New task ↔ Settings → Templates. The form keeps what was typed; "Back to New task" reopens it.
+$('#tplManage').addEventListener('click', () => {
+	closeModal($('#newModal'));
+	openSettingsGroup('templates');
+	showPanelSide('settings');
+	loadSettingsPanel();
+	$('#tplBack').hidden = false;
+	$('#tplBack').focus();
+});
+$('#tplBack').addEventListener('click', () => {
+	$('#tplBack').hidden = true;
+	$('#settings').hidden = true;
+	$('#btnNew').click();
 });
 $('#settings').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-preset]');

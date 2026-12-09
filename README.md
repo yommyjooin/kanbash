@@ -600,6 +600,7 @@ A template holds: name, description, agent, mode, labels, goal, the four lists (
 - The first read seeds five built-in templates in the interface language: Bug fix, Feature, Refactor, Investigate, Docs.
 - Built-in templates can be edited and reset to the default. They cannot be deleted. User templates can be deleted.
 - Settings → Templates lists them, with New template, Edit, Reset and Delete.
+- New task → "Manage templates…" (end of the template row) closes the form and opens Settings → Templates. The form keeps what you typed. "← Back to New task" there opens the form again.
 
 | Method | Path | Effect |
 | --- | --- | --- |
