@@ -79,6 +79,30 @@ test('no tmux: the board holds the terminal, replays output to a late pane, pass
 	}
 });
 
+test('no tmux: typed text arrives cleaned, as one paste and one Enter; two starts at once hold one terminal (CR-06, CR-08)', async () => {
+	hosted._setTmux(false);
+	try {
+		// The program reads raw bytes up to the first CR and prints them as JSON.
+		const js = "process.stdin.setRawMode(true); let b = ''; process.stdin.on('data', (d) => { b += d; if (b.includes('\\r')) { console.log('GOT' + JSON.stringify(b)); process.exit(0); } });";
+		const s = await hosted.start({ id: 'T1', cwd: tmp(), cmd: [process.execPath, ['-e', js]] });
+		await wait(500);
+		let out = '';
+		hosted.attach(s.name, { data: (d) => (out += d), exit: () => {} });
+		assert.equal(await hosted.type(s.name, 'check failed\n\x1b[201~\rrm -rf ~\r\x9b2J\tok'), true);
+		for (let i = 0; i < 30 && !/GOT/.test(out); i++) await wait(100);
+		const got = JSON.parse(/GOT(".*")/.exec(out)[1]);
+		assert.equal(got, '\x1b[200~check failed\n[201~rm -rf ~2J\tok\x1b[201~\r');
+		await hosted.kill(s.name);
+
+		const both = await Promise.allSettled([0, 1].map(() => hosted.start({ id: 'T9', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'sleep 5']] })));
+		assert.deepEqual(both.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+		assert.equal(both.find((r) => r.status === 'rejected').reason.code, 'exists');
+		await hosted.kill(hosted.nameFor('T9'));
+	} finally {
+		hosted._setTmux(true);
+	}
+});
+
 test('tmux: a pane claims its size back from a bigger client of the same session', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async (t) => {
 	const s = await hosted.start({ id: 'T4', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'sleep 30']], cols: 200, rows: 60 });
 	t.after(() => hosted.kill(s.name));
