@@ -421,3 +421,20 @@ test('templateSummary: one line with agent, mode, labels, check and reviewer (T3
 	assert.match(make('en')({ automation: { check: 'x'.repeat(60) } }), /^Check: x{39}…$/);
 	assert.match(fnSource('app.js', 'renderTemplates'), /templateSummary\(x\)/, 'the Settings list shows it too');
 });
+
+test('In Review items: three types, and the approval sentence comes from the tool name (UX5, UX6)', () => {
+	const src = read('app.js');
+	const map = new Function(`${src.match(/^const NEED_TYPE = .*$/m)[0]}; return NEED_TYPE;`)();
+	assert.deepEqual([...new Set(Object.values(map))].sort(), ['permission', 'question', 'result']);
+	for (const lang of ['ko', 'en']) {
+		const { t, I18N } = i18nFns(lang);
+		for (const type of ['question', 'permission', 'result']) assert.ok(I18N[lang]['need.' + type], `${lang} need.${type}`);
+		const { needText } = sandbox('app.js', ['needText'], { t }).__fns;
+		assert.equal(needText({ kind: 'approval', text: 'Bash', tool: 'Bash' }), t('need.approvalText', { tool: 'Bash' }));
+		assert.match(needText({ kind: 'approval', text: 'Bash', tool: 'Bash' }), /Bash/);
+		assert.equal(needText({ kind: 'approval', text: '?', tool: null }), t('need.approvalAny'));
+		assert.equal(needText({ kind: 'ask', text: 'Deploy?' }), 'Deploy?');
+	}
+	assert.doesNotMatch(read('i18n.js'), /'state\.need\./, 'the six old item names are gone');
+	assert.match(src, /data-changes-of=/, 'a result offers View changes (UX7)');
+});

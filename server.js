@@ -336,7 +336,8 @@ function reviewItems(cards, s) {
 		// A session that works and wrote a newer status or record after the request was answered in its terminal.
 		const req = events.waiting(c.agent || 'claude', sessionOf(c));
 		const w = req && !(working && c.updatedAt && Date.parse(c.updatedAt) > Date.parse(req.at)) ? req : null;
-		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
+		// UX6: the tool goes out on its own; the page builds the sentence in the user's language.
+		if (w) extra.push({ kind: 'approval', text: w.tool || '?', tool: w.tool || null, id: `${c.key}:approval:${w.at}` });
 		const fresh = !c.updatedAt || c.updatedAt >= since;
 		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
 		else if (!working && fresh && !c.result && c.changes && c.changes.files && events.stopped(c.agent || 'claude', sessionOf(c)))
@@ -362,7 +363,7 @@ function inbox(cards, s) {
 		for (const n of c.needs || []) {
 			const id = itemId(c, n);
 			if (s.dismissed[id]) continue;
-			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: n.at || c.updatedAt, msg: n.msg || null, run: n.run || null });
+			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, tool: n.tool || null, at: n.at || c.updatedAt, msg: n.msg || null, run: n.run || null });
 		}
 	}
 	// Questions and approvals first, result checks after; newest first within each.

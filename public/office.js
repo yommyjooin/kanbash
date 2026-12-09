@@ -105,7 +105,7 @@ const Office = (() => {
 	const activity = (c) => WD.clip(lastLine(c.lastText) || (c.spec && c.spec.doing) || c.lastPrompt || '', 40);
 	function needsBubble(c, short) {
 		const n = (c.needs && c.needs[0]) || {};
-		const mark = n.kind === 'approval' ? '!' : n.kind === 'result' ? '✓' : '?';
+		const mark = { permission: '!', result: '✓' }[needType(n.kind)] || '?';
 		return `${mark} ${WD.clip(n.text || c.result || '', short ? 16 : 38)}`;
 	}
 
@@ -1589,7 +1589,7 @@ const Office = (() => {
 			html = `<div class="office-peek-head">${avatarHtml(c, 28, { you: c.column === 'needs' })}<div><div class="office-peek-title" title="${esc(titleOf(c))}">${esc(titleOf(c))}</div><div class="office-peek-sub">${esc(agentLabel(c.agent || 'claude'))} ${stateChip(c)}</div></div></div>
 				${where ? `<div class="muted small mono">${esc(where)}</div>` : ''}
 				${doing ? `<div><div class="office-peek-h">${esc(t('drawer.doing'))}</div><div class="small">${esc(WD.clip(doing, 160))}</div></div>` : ''}
-				${need ? `<div class="card-needs">${esc(needsLabel(need.kind))} · ${esc(need.text)}</div>` : c.result ? `<div class="card-result">${esc(c.result)}</div>` : ''}
+				${need ? `<div class="card-needs">${esc(needsLabel(need.kind))} · ${esc(needText(need))}</div>` : c.result ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 				${c.failed ? `<div><span class="chip failed">${esc(WD.clip(c.failed, 80))}</span></div>` : ''}
 				${c.lastText ? `<div><div class="office-peek-h">${esc(t('drawer.lastReply'))}</div><div class="office-peek-last">${esc(c.lastText.trim().slice(-600))}</div></div>` : ''}
 				${counts ? `<div class="muted small">${esc(counts)}</div>` : ''}

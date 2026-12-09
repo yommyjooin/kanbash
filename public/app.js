@@ -3,7 +3,16 @@
 
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
 // Labels are resolved at render time so a language switch applies without a reload.
-const needsLabel = (kind) => (I18N.ko['state.need.' + kind] ? t('state.need.' + kind) : kind);
+// UX5: every In Review item is one of three types: a question, a permission request or a result.
+const NEED_TYPE = { ask: 'question', question: 'question', 'needs-input': 'question', needs: 'question', blocked: 'question', input: 'question', approval: 'permission', contact: 'permission', automation: 'permission', result: 'result' };
+const needType = (kind) => NEED_TYPE[kind] || 'question';
+const needsLabel = (kind) => t('need.' + needType(kind));
+/** UX6: the item's text; an approval is a sentence built here from the tool name the server sends. */
+function needText(n) {
+	if (n.kind !== 'approval') return n.text;
+	const tool = n.tool || (n.text && n.text !== '?' ? n.text : '');
+	return tool ? t('need.approvalText', { tool }) : t('need.approvalAny');
+}
 /** UX1: the main review action of a card. 'answer' while a question, approval or first message waits; 'done' for results only. */
 function reviewAction(c) {
 	if (!c || c.column !== 'needs' || !c.needs || !c.needs.length) return null;
@@ -1057,7 +1066,7 @@ function cardHtml(c, inPane) {
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
-		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
+		${c.needs.length ? `<div class="card-needs">${esc(needText(c.needs[0]))}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
 		${c.agentNote ? `<div class="card-note" title="${esc(t('card.noteTip'))}"><b>${esc(t('note.' + c.agentNote.state))}</b>${c.agentNote.note ? ' · ' + esc(c.agentNote.note) : ''}</div>` : ''}
@@ -1670,7 +1679,7 @@ function renderOverview(c) {
 	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
 	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
 	$('#tab-overview').innerHTML = `
-		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
+		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(needText(n))}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
 		${autoSecHtml(c)}
@@ -3692,17 +3701,21 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
+	// UX5: one action set per type. Question: answer here or in the terminal; permission: the board's buttons, or the
+	// terminal when only the terminal can answer; result: view the changes, mark reviewed.
 	const acts = (i) =>
 		i.run
 			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
+			: i.kind === 'approval'
+			? `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.approveTerm'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
 			: i.msg && i.kind === 'ask'
 			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
 			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="1">${esc(t('inbox.closeQ'))}</button></div>`
 			: i.msg
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
-			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
+			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button></div>`
 				: i.kind === 'result'
-					? `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`
+					? `<div class="row">${view.changes ? `<button class="btn small" data-changes-of="${esc(i.key)}">${esc(t('inbox.viewChanges'))}</button>` : ''}<button class="btn primary small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`
 					: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="0">${esc(t('inbox.closeQ'))}</button></div>`;
 	const html =
 		items
@@ -3710,7 +3723,7 @@ function renderInbox() {
 				(i) => `<div class="inbox-item" data-item="${esc(i.id)}" tabindex="-1">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
 			<div class="muted small mono">${esc(short(i.cwd))}</div>
-			<div class="text${i.run ? ' mono' : ''}">${esc(i.text)}</div>
+			<div class="text${i.run ? ' mono' : ''}">${esc(needText(i))}</div>
 			${acts(i)}
 		</div>`,
 			)
@@ -3727,7 +3740,11 @@ function renderInbox() {
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
 $('#inboxList').addEventListener('click', async (e) => {
-	if (e.target.dataset.open) {
+	if (e.target.dataset.changesOf) {
+		// UX7: the result's diff, in the drawer's Changes tab.
+		$('#inbox').hidden = true;
+		openDetails(e.target.dataset.changesOf, 'changes');
+	} else if (e.target.dataset.open) {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {

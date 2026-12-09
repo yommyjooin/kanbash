@@ -113,7 +113,7 @@ A badge shows each card's agent when the board has more than one. Claude Code an
 | --- | --- |
 | Card | One session of any agent, or one backlog task made on the board |
 | Spec | Goal, doing now, do, don't, done when, how to verify. Stored by the board, not by Claude Code |
-| In Review item | A question, an approval or a result that waits on you |
+| In Review item | A question, a permission request or a result that waits on you (see In Review sources) |
 | Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
 | Interactive session | A session running in some terminal window; the board cannot take over that window |
 | Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
@@ -322,6 +322,14 @@ Agents can message each other and you through the board's own tools. Settings â†
 2. An `AskUserQuestion` with no answer yet in the transcript.
 3. A `needs input:` line in the last assistant message, when the session is not working. A line inside a code fence or a `>` quote does not count. A newer user message (the answer) removes it.
 4. Job state `blocked` with none of the above (shows the job detail).
+
+Each item is one of three types, with one set of actions:
+
+| Type | Items | Actions |
+| --- | --- | --- |
+| Question | An `ask_user` question, an `AskUserQuestion`, a `needs input:` line, a job's `needs` or `blocked` | Answer (an `ask_user` question has an answer box), Reply in terminal, Close unanswered (asks first) |
+| Permission | A tool approval (hook), a first message between two sessions, an automation run that waits | The board's buttons: Allow / Block, Allow once / Always allow / Skip. A tool approval only the terminal can answer: "Waiting for permission to run Bash. Approve it in the terminal." with Approve in terminal |
+| Result | A `result:` line, or a Stop after changed files | View changes (the drawer's Changes tab), Mark reviewed |
 
 "Mark reviewed" hides a result. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a âœ“ until the session does something new.
 

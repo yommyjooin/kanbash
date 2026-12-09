@@ -202,7 +202,8 @@ function refreshTray() {
 	app.setBadgeCount(count);
 }
 
-const KIND = { question: 'Question', approval: 'Approval needed', result: 'Result to check', input: 'Needs input', blocked: 'Blocked', needs: 'Needs you', ask: 'Question from the agent', contact: 'First message waits for you' };
+// UX5: the three item types of the board's In Review panel.
+const KIND = { question: 'Question', 'needs-input': 'Question', input: 'Question', blocked: 'Question', needs: 'Question', ask: 'Question', approval: 'Permission', contact: 'Permission', automation: 'Permission', result: 'Result' };
 /** The In Review count for the tray and badge; a notification for each new item (name and kind only, rule 7). */
 async function poll() {
 	if (!board) return;
