@@ -309,6 +309,12 @@ textarea {
 	color: var(--failed);
 }
 /* UX13: no server: the data on screen may be stale and cannot change */
+/* UX20: one line, cut with an ellipsis */
+.inbox-where {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 body.offline .board,
 body.offline .office,
 body.offline .drawer,

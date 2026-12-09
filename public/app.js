@@ -3763,6 +3763,13 @@ let inboxHtml = '';
 let inboxComposing = false;
 $('#inboxList').addEventListener('compositionstart', () => (inboxComposing = true));
 $('#inboxList').addEventListener('compositionend', () => (inboxComposing = false));
+/** UX20: an In Review item's place as repository and branch; the full path is the tooltip. */
+function inboxWhere(i) {
+	const c = cardByKey(i.key);
+	const repo = (c && c.repoName) || base(i.cwd);
+	const branch = c && c.branch && c.branch !== 'HEAD' ? c.branch : '';
+	return branch ? `${repo} · ${branch}` : repo;
+}
 function renderInbox() {
 	const items = board.inbox || [];
 	const badge = $('#inboxCount');
@@ -3807,7 +3814,7 @@ function renderInbox() {
 			.map(
 				(i) => `<div class="inbox-item" data-item="${esc(i.id)}" tabindex="-1">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
-			<div class="muted small mono">${esc(short(i.cwd))}</div>
+			<div class="muted small mono inbox-where" title="${esc(short(i.cwd))}">${esc(inboxWhere(i))}</div>
 			<div class="text${i.run ? ' mono' : ''}">${esc(needText(i))}</div>
 			${acts(i)}
 		</div>`,

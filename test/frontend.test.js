@@ -560,3 +560,12 @@ test('drawer tabs are a tablist: tabs control their panels, one is selected, arr
 	assert.match(fnSource('app.js', 'showTab'), /aria-selected', String\(on\)[\s\S]*tabIndex = on \? 0 : -1/);
 	assert.match(read('app.js'), /\{ ArrowRight: at \+ 1, ArrowLeft: at - 1, Home: 0, End: tabs\.length - 1 \}/);
 });
+
+test('inboxWhere: repository and branch, not the full path (UX20)', () => {
+	const cards = { a: { repoName: 'kanbash', branch: 'fix/ux' }, b: { branch: 'HEAD' } };
+	const { inboxWhere } = sandbox('app.js', ['inboxWhere'], { cardByKey: (k) => cards[k] || null, base: (p) => p.split('/').pop() }).__fns;
+	assert.equal(inboxWhere({ key: 'a', cwd: '/Users/x/dev/kanbash' }), 'kanbash · fix/ux');
+	assert.equal(inboxWhere({ key: 'b', cwd: '/Users/x/dev/other' }), 'other');
+	assert.equal(inboxWhere({ key: 'gone', cwd: '/Users/x/dev/third' }), 'third');
+	assert.match(read('app.js'), /class="muted small mono inbox-where" title="\$\{esc\(short\(i\.cwd\)\)\}"/, 'full path in the tooltip');
+});
