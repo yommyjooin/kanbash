@@ -4,6 +4,29 @@ All notable changes to Kanbash. The format follows [Keep a Changelog](https://ke
 
 ## [Unreleased]
 
+### Added
+
+- **More agents.** opencode and Antigravity (`agy`, unverified) sessions on the board, read-only, next to Claude Code and Codex. Codex, opencode and Antigravity tasks start from the board as hosted tasks in tmux on the board's own socket, and survive a board restart.
+- **Settings → Agents.** Per agent: CLI path and version, versions seen in sessions, default model, sign-in, token usage for 24 hours and 7 days, and the instruction files each agent reads.
+- **Messages between agents.** MCP tools (`list_sessions`, `send_message`, `read_messages`, `report_status`, `ask_user`, `propose_task`). The first message between two sessions waits for your Allow. The board checks which process calls ([ADR 0003](docs/adr/0003-agent-identity-for-mcp-tools.md)).
+- **Status hooks.** Settings → Agents → Connect status: a waiting session moves to In Review within a second.
+- **In Review** replaces "Needs you", with "Mark reviewed", "Mark all results reviewed" and a ✓ until the session does something new. "In Progress" replaces "Working".
+- **New task form.** "Draft the card" from a description, templates, Edit or Read-only mode, an own worktree with a base branch, a done-when checklist on the card.
+- **Ask for a review.** A read-only review card for Claude or Codex with the card's changes.
+- **Labels** and a filter row (agents, repository, label), stale chips, "Archive Done older than…", "Show n more" in Done.
+- **Worktrees.** One repository per git common dir, Settings → Worktrees with safe removal, `npm run worktrees`.
+- **Office view.** The same board as a walkable office.
+- **Desktop app** (macOS build; Windows and Linux configured) with a tray, notifications and a hotkey ([ADR 0002](docs/adr/0002-desktop-shell-over-the-service.md)), and the board as an installable web app.
+- **Panes.** Move a pane by dragging its title bar or with the keyboard; in-app dialogs, avatars and keyboard access.
+- One board per data folder (`board.lock`); the next free port when 4777 is taken, remembered in `port`.
+- `npm test` (Node's test runner, stand-in agent CLIs) and `npm run smoke` (one short prompt per installed agent).
+
+### Changed
+
+- The background service code moved to `lib/service.js`; `scripts/service.js` is a thin wrapper.
+- `KANBASH_OPENCODE`, `KANBASH_AGY`, `KANBASH_EXTRA_PATH` and `KANBASH_TMUX` join the settings; like the others, the `CLAUDE_BOARD_*` names still work.
+- CI runs macOS on Node 22 only.
+
 ## [0.2.0] - 2026-12-08
 
 First public release.

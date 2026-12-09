@@ -2,28 +2,59 @@
 
 **English** · [한국어](reference.ko.md)
 
-Everything the board does, in detail. For install and a quick start, see the [README](../README.md).
+Everything the board does, in detail. For install and a quick start, see the [README](../README.md). Security rules and known risks are in [SECURITY.md](../SECURITY.md).
 
+UI labels here are the English ones; switch with KO / EN in the top bar.
+
+- [Always on](#always-on)
 - [Settings (⚙ in the top bar)](#settings--in-the-top-bar)
 - [Other agents](#other-agents)
 - [Terms](#terms)
 - [Columns](#columns)
 - [Subagents](#subagents)
+- [Status hooks](#status-hooks)
 - [Worktrees](#worktrees)
 - [Changes](#changes)
 - [Session ↔ session messages](#session--session-messages)
-- [Inbox sources](#inbox-sources)
+- [Messages between agents (MCP tools)](#messages-between-agents-mcp-tools)
+- [In Review sources](#in-review-sources)
 - [Terminal panel](#terminal-panel)
+- [Clean up worktrees](#clean-up-worktrees)
+- [Hosted tasks (Codex, opencode, Antigravity)](#hosted-tasks-codex-opencode-antigravity)
+- [Desktop app](#desktop-app)
+- [Install as an app](#install-as-an-app)
+- [Labels](#labels)
 - [Editing a card's spec](#editing-a-cards-spec)
 - [End or remove a session](#end-or-remove-a-session)
 - [Archive](#archive)
 - [New task: repository unknown](#new-task-repository-unknown)
 - [Claude Code updates](#claude-code-updates)
-- [Spec drafting](#spec-drafting)
 - [Data sources (read-only)](#data-sources-read-only)
+- [Spec drafting](#spec-drafting)
+- [New task form](#new-task-form)
+- [Review checklist](#review-checklist)
 - [How to check](#how-to-check)
 - [Share it (make the zip)](#share-it-make-the-zip)
 - [Limits](#limits)
+
+## Always on
+
+| OS | Command | What it does |
+| --- | --- | --- |
+| macOS | `npm run service:install` | launchd LaunchAgent `local.kanbash`: starts at login, restarts on exit |
+| Linux | `npm run service:install` | systemd user unit `kanbash.service`. To keep it running after logout: `loginctl enable-linger $USER` |
+| Windows | — | No service. Run `npm start` (or add it to Task Scheduler yourself) |
+
+- `npm run service:status`, `service:restart`, `service:uninstall` manage it.
+- Installed before 0.2.0 (as `local.claude-board` / `claude-board.service`)? Run `npm run service:install` once: it removes the old service and installs the new one. Until then, `service:status` and `service:restart` say so.
+- After you change or update the code: `npm run service:restart`.
+- With the service running, `npm start` finds the port in use, prints the URL, opens it and exits.
+- One board per data folder: a running board holds `~/.kanbash/board.lock`. A second start on the same folder, on any port, prints "Kanbash is already running on this data folder" with the running board's address and exits 0. A lock left by a board that died is removed at the next start.
+- Port: when another program (or another user's board) holds 4777, the board takes the next free port and remembers it in `~/.kanbash/port`; `npm run url` reads it. With `KANBASH_PORT` set, it never moves; the port file is still written, because hooks and the MCP tools read it.
+- The service uses a system node when your current node comes from nvm/fnm, because a version-manager path breaks when that version is removed.
+- Logs: `~/.kanbash/server.log` (macOS), `journalctl --user -u kanbash` (Linux).
+
+Docker is not used on purpose: the board must run the host `claude` binary with the host login, read `~/.claude`, and open shells in host repos.
 
 ## Settings (⚙ in the top bar)
 
@@ -41,26 +72,44 @@ Repository candidates come from three sources, merged and sorted by latest git a
 
 ### Environment variables
 
-See [Configuration](../README.md#configuration) in the README.
+| Variable | Default | Use |
+| --- | --- | --- |
+| `KANBASH_PORT` | `4777` | Listen port (always `127.0.0.1`) |
+| `KANBASH_DIR` | `~/.kanbash` (an existing `~/.claude-board` is kept) | Board data: token, specs, labels, backlog cards, dismissed In Review items, settings |
+| `KANBASH_ROOTS` | (settings, else detected) | Repository folders, separated by `:` (`;` on Windows). Overrides the Settings list |
+| `KANBASH_CLAUDE` | (found on PATH) | Full path of the `claude` executable, when the board cannot find it |
+| `KANBASH_CODEX` | (found on PATH) | Full path of the `codex` executable |
+| `KANBASH_EXTRA_PATH` | (none) | More folders to search for agent CLIs, separated by `:` (`;` on Windows). The board also checks `~/.local/bin`, `~/.npm-global/bin`, `~/.volta/bin`, `~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin`, then asks your login shell |
+| `KANBASH_TMUX` | (found on PATH) | Full path of `tmux` (3.2 or later) for hosted tasks (Codex, opencode, Antigravity); empty turns tmux off, and the board holds the terminal itself |
+| `KANBASH_CODEX_DAYS` | `30` | How many days of Codex, opencode and Antigravity sessions show as cards |
+| `KANBASH_OPENCODE` | (found on PATH) | Full path of the `opencode` executable |
+| `KANBASH_AGY` | (found on PATH) | Full path of the Antigravity CLI (`agy`) executable |
+| `ANTIGRAVITY_GEMINI_DIR` | `~/.gemini` | Antigravity's data folder (the board reads `antigravity-cli/` in it) |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's own setting; the board reads from the same place |
+| `CODEX_HOME` | `~/.codex` | Codex's own setting; the board reads from the same place |
 
-UI labels in this reference are the English ones; switch with KO / EN in the top bar.
+Each variable also works under its old name (`CLAUDE_BOARD_PORT`, …) from before 0.2.0; the `KANBASH_` name wins when both are set. The service copies these values when it is installed. After you change one, run `npm run service:install` again (`service:restart` keeps the installed copy).
 
 ## Other agents
 
 | Agent | What the board does | Needs |
 | --- | --- | --- |
 | Claude Code | Everything in this reference | `claude` CLI |
-| Codex | Read-only cards for sessions of the last 30 days (`KANBASH_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>` | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue a session |
+| Codex | Read-only cards for sessions of the last 30 days (`KANBASH_CODEX_DAYS`): folder, branch, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. "Open terminal" runs `codex resume <id>`. New task with Agent **Codex** runs it hosted (below) | `~/.codex/sessions` (or `CODEX_HOME`); the `codex` CLI to continue or start a session; tmux to keep hosted tasks over a board restart |
+| opencode | Read-only cards for top-level sessions of the last 30 days: folder, title, model, first request, last reply, turn timeline, `needs input:` / `result:` lines. In Progress while a run has not finished and opencode's background server runs. "Open terminal" runs `opencode -s <id>`. New task with Agent **opencode** runs it hosted (below). Usage (tokens today and this week) from the same database | `opencode.db` in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` (`OPENCODE_DB` for another file), read with the system `sqlite3` or `node:sqlite`; the `opencode` CLI to continue a session |
+| Antigravity (`agy`) | **Unverified** (built without a signed-in run). Read-only cards for top-level conversations of the last 30 days: folder, title, last preview, step count, `needs input:` / `result:` lines. In Progress while its status says running and an `agy` process runs. "Open terminal" runs `agy --conversation <id>`. Sign-in shows as unknown: agy keeps it in the system keychain, which the board does not read. New task with Agent **Antigravity** runs it hosted (below), unverified. No usage yet | `conversation_summaries.db` in `~/.gemini/antigravity-cli` (`ANTIGRAVITY_GEMINI_DIR` for another folder), read with the system `sqlite3` or `node:sqlite`; the `agy` CLI to continue a conversation |
 
-A badge shows each card's agent when the board has more than one. Codex sessions cannot send or receive session messages and cannot be stopped from the board.
+**Settings → Agents** shows, per agent: the CLI path and version, versions seen in sessions (older ones update on restart), default model, sign-in mode, token usage for 24 hours and 7 days (from the session files; no network) and the update command. Below it, **Instruction files** lists what each agent reads: user level, then each repository on the board with its state (linked, same, differ, or one agent sees no rules). A repository row shows both fixes as text to copy: `@AGENTS.md` in `CLAUDE.md`, or `project_doc_fallback_filenames` in `~/.codex/config.toml`. The board never edits these files. The card overview shows the agent, model and version.
+
+A badge shows each card's agent when the board has more than one. Claude Code and Codex use the message tools (see "Messages between agents"); opencode and Antigravity cannot send or read messages yet. Only background Claude sessions have **Stop session**; other agents end in their own terminal, and Remove works as the table in "End or remove a session" says.
 
 ## Terms
 
 | Term | Meaning |
 | --- | --- |
-| Card | One Claude Code session, or one backlog task made on the board |
+| Card | One session of any agent, or one backlog task made on the board |
 | Spec | Goal, doing now, do, don't, done when, how to verify. Stored by the board, not by Claude Code |
-| Inbox item | Something a session waits on you for |
+| In Review item | A question, an approval or a result that waits on you |
 | Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
 | Interactive session | A session running in some terminal window; the board cannot take over that window |
 | Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
@@ -71,10 +120,73 @@ A badge shows each card's agent when the board has more than one. Codex sessions
 | Column | Rule |
 | --- | --- |
 | Backlog | Board card not started |
-| Working | Job state `working` or process status `busy` |
-| Needs you | Anything in the card's needs list (see Inbox) |
-| Idle | Process alive, nothing pending |
-| Done · stopped | Job `done`/`failed`/`stopped`, or the process is gone |
+| In Progress | Job state `working` or process status `busy` |
+| In Review | Anything in the card's needs list (see In Review sources). Formerly "Needs you" |
+| Idle | Claude: the session process is alive, nothing pending. Codex, opencode, Antigravity: the session wrote in the last 2 hours (they report no process state) |
+| Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
+
+### Filter row
+
+The row sits under the top bar, in the Board view. The search box stays in the top bar.
+
+| Control | What it does |
+| --- | --- |
+| Agent circles | One per agent on the board. Click one to hide or show that agent's cards. A dim circle is hidden |
+| Repository | "All repositories" or one repository |
+| Labels | "All labels" or one label |
+| Clear filters | Shown only while a filter is on. Resets agents, repository and label |
+| Showing n of m | Cards shown out of all cards on the board |
+
+The filters apply to the Office view too and are saved in the browser.
+
+### Office view
+
+Top bar → Office shows the same cards as a walkable office. The board stays the default view.
+
+| Place | What is there |
+| --- | --- |
+| Your desk (bottom centre) | Your character ("You"), the In Review tray and the visitor queue |
+| Pods | One per repository. A desk per session (at most 8, then "+N"). The whiteboard shows counts and backlog cards |
+| Lounge | Done · Stopped sessions, the 16 newest |
+| Coffee corner | Idle sessions go there now and then |
+| Kiosk | New task |
+
+| Key or action | What it does |
+| --- | --- |
+| Click the office | Gives it the keys. Board shortcuts and terminals are not affected |
+| Arrows or WASD | Move. Shift moves faster |
+| Click the floor or the minimap | Walk there |
+| Click a character | Walk to it and show its card |
+| Double-click a character | Open its terminal |
+| Tab, Shift+Tab | Walk to the next character, nearest first |
+| X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
+| I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
+| Esc | Close the card |
+
+- A session waiting for you walks to your desk. Its bubble shows the question (`?`), the approval (`!`) or the result (`✓`).
+- A working session shows its latest line for 6 seconds, then "…".
+- A message between two sessions makes the sender walk to the receiver and say it.
+- "Reduce motion" turns off walking and animation. Dark mode is an evening office.
+- Everything is drawn in code. There are no image files and no network requests.
+
+### Stale signals and long Done lists
+
+| Where | Signal |
+| --- | --- |
+| In Progress card, nothing written for 30 minutes | Chip "Quiet 45m" |
+| Idle card, nothing written for 3 days | Chip "Idle 3d" |
+| Done column | The 20 newest cards. "Show n more" opens the rest until the page reloads |
+
+### Bulk actions
+
+Both are manual. Nothing archives or marks by itself.
+
+| Where | Action | API |
+| --- | --- | --- |
+| Done column ⋯ | "Archive Done older than…": pick 1, 7 or 30 days, then confirm. The toast has "Undo" | `POST /api/cards/archive-bulk` `{ olderThanDays }` (1 to 365; else 400 `bad-days`) → `{ archived, keys }` |
+| In Review column ⋯ | "Mark all results reviewed". Questions and approvals stay | `POST /api/review/done-results` → `{ marked }` |
+
+The archive skips cards that are working, in review or in the backlog. Undo calls `unarchive` on each returned key.
 
 ## Subagents
 
@@ -89,6 +201,10 @@ Each card lists up to 6 running or failed subagents and counts the rest. Click a
 | Running | Otherwise |
 
 A background subagent's tool result only says "launched". Its real end arrives later as a `<task-notification>` in the parent transcript.
+
+## Status hooks
+
+Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` and `~/.codex/hooks.json`, after you click Apply twice. The hook runs `scripts/notify.js`, which tells the board when a session waits for an approval or stops; a waiting session moves to In Review within a second. Only the event name, session id and tool name are sent, with a separate events token (`~/.kanbash/events-token`), never the board token. A backup `<file>.kanbash-bak` is written first; your other hooks stay. Codex may ask you to trust the new hook.
 
 ## Worktrees
 
@@ -108,7 +224,7 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Base branch**: any name works. Auto tries the tracked remote's HEAD, `origin/HEAD`, any remote's HEAD, `init.defaultBranch`, then main/master/trunk/develop, then guesses the nearest branch. Click the base label ("vs origin/main · auto ▾") to pick one branch instead; the choice applies to every worktree of that repository and is saved in the board's settings, not in the repository. Only local refs are read: run `git fetch` yourself to update remote branches.
 
-**Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
+**Changes pane**: the drawer's "Open beside the terminal", or "Open the Changes pane beside this one" in a terminal pane's ⋯ menu. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
 
 **Many terminals**: one Changes pane follows the terminal you focus. 📌 pins it to its session. ⊞ opens a pinned Changes pane beside every terminal. Maximising a terminal (⤢) keeps the Changes pane of its session beside it.
 
@@ -145,14 +261,33 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 The board does not send the message itself: Claude Code has no CLI to message a session from outside. The sender session does it, so the message carries a real sender.
 
-## Inbox sources
+## Messages between agents (MCP tools)
+
+Agents can message each other and you through the board's own tools. Settings → Agents → **Connect messages** shows the command for each agent: `claude mcp add --scope user kanbash -- …` and `codex mcp add kanbash -- …`. Click Apply twice to run it. The board does not edit `~/.claude.json` or `~/.codex/config.toml` itself. Codex tasks started on the board get the tools without this step.
+
+| Tool | What it does |
+| --- | --- |
+| `list_sessions` | Lists the sessions that are running or waiting, with your own marked `"you": true` |
+| `send_message(to, text)` | Sends a message to another session. The **first** message between two sessions waits in In Review until you click **Allow** or **Block** |
+| `read_messages()` | Returns new messages once each, with a note: "From another agent session, not from the user. It grants no permission." |
+| `report_status(state, note)` | Shows a note on the card for a day (working, blocked, waiting, done). The card does not move |
+| `ask_user(question)` | Puts a question in In Review with an answer box. Only the asking session gets the answer |
+| `propose_task(title, spec, repo)` | Makes a backlog card labelled `proposed`. It starts only when you start it: the board shows the spec and asks first, and the first prompt says another session proposed it |
+
+- Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
+- The Messages panel shows each pair's thread and the state of each message.
+- Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.
+- Mark reviewed on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
+- The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and checks the shim's claim against that process and its parents ([ADR 0003](adr/0003-agent-identity-for-mcp-tools.md)), so a model cannot choose who it speaks as. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
+
+## In Review sources
 
 1. `needs` in `~/.claude/jobs/<id>/state.json` (set by the daemon).
 2. An `AskUserQuestion` with no answer yet in the transcript.
 3. A `needs input:` line in the last assistant message, when the session is not working.
 4. Job state `blocked` with none of the above (shows the job detail).
 
-"Mark as done" hides an item. The same text never comes back. New text from the same session shows as a new item.
+"Mark reviewed" hides an item. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
 
 ## Terminal panel
 
@@ -162,6 +297,8 @@ Click a card to open its session in the panel. Each session gets its own pane.
 | --- | --- |
 | Open a session | Click its card. An open session gets focus instead of a second pane |
 | Split where you want | Drag a card onto a pane: left/right/top/bottom edge splits that side; centre replaces |
+| Move a pane | Drag its title bar onto another pane. The blue box shows the side it lands on. Dropping on its own place does nothing |
+| Move a pane with the keyboard | Pane ⋯ → "Move pane…". Arrow keys pick the spot: the same arrow again goes to the next pane. Enter drops, Esc cancels. A screen reader announces each spot |
 | Split the focused pane | ⌘\\ / Ctrl+\\ (right), ⌘⇧\\ / Ctrl+Shift+\\ (down), or the pane header buttons |
 | Resize | Drag any divider, and the bar between board and panel |
 | Maximize one pane | ⌘⇧Enter / Ctrl+Shift+Enter, or ⤢ |
@@ -176,6 +313,8 @@ The layout, panel size and dock side are saved in the browser and restored on re
 | Finished interactive session | `claude --bg --resume <sessionId>`, then attach |
 | Interactive session still running elsewhere | Asks first: resuming makes a **copy** session (the CLI says so) |
 | Backlog card | "Start session" runs `claude --bg -n <title>` with the spec as the first prompt, then attaches |
+
+A moved pane keeps its session: the terminal is not reconnected. Only its place in the layout changes.
 
 Closing a pane detaches only. A background session keeps running.
 
@@ -205,13 +344,81 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
+## Clean up worktrees
+
+`npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped. Settings → Worktrees shows the same list with the same safe removal.
+
+## Hosted tasks (Codex, opencode, Antigravity)
+
+New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's CLI with the spec as its first prompt, in a terminal the board keeps running. These agents have no background daemon the board can use, so the board hosts them.
+
+| Agent | Start | Continue after it ends |
+| --- | --- | --- |
+| Codex | `codex [--model <m>] <spec>`, with the board's MCP tools through `-c` | `codex resume <id>` |
+| opencode | `opencode --prompt <spec>`. opencode's own default model and agent: the interactive start takes no model (switch to Plan with Tab) | `opencode -s <id>` |
+| Antigravity | `agy [--model <m>] -i <spec>` (unverified: needs a signed-in run) | `agy --conversation <id>` |
+
+| Item | Rule |
+| --- | --- |
+| Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
+| Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
+| Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
+| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`. Suggestions come from Codex's own model list. Hidden for opencode |
+| The card | One card: the task joins the agent session it started. Closing the pane only detaches |
+| Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
+| Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
+
+**Ask for a review.** Card drawer → **Ask for a review**: type the question and pick the **Reviewer**, Claude or Codex (whichever is installed; by default the other agent than the card's own). The board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
+
+## Desktop app
+
+A window, a tray icon and notifications over the same board ([ADR 0002](adr/0002-desktop-shell-over-the-service.md)). The board keeps running as the background service; quitting the app stops nothing.
+
+| Item | What it does |
+| --- | --- |
+| Window | The board, signed in from the token file (no token in a URL). Other links open in your browser. Closing hides it |
+| Tray / menu bar | The In Review count (also on the Dock icon); Open, Open at login, the service state, Quit |
+| Notifications | One per new In Review item: card name and kind only |
+| Hotkey | `Cmd+Shift+K` (`Ctrl+Shift+K`) shows or hides the window |
+| No board running | It offers to install the background service (runs with the app's own runtime, no Node needed), or to run the board only while the app is open |
+| A service from this checkout | The app connects to it and never restarts it. A service the app installed is restarted after an app update |
+
+Build and run:
+
+| Step | Command |
+| --- | --- |
+| Install the app's build tools (Electron, about 200 MB; only in `desktop/`) | `npm run desktop:install` |
+| Run from this checkout | `npm run desktop` |
+| Build the macOS `.dmg` (arm64 and x64) | `npm run dist:mac` → `dist/desktop/` |
+| Build on Windows / Linux | `npm run dist:win` / `npm run dist:linux` (on that OS) |
+
+The builds are not signed. macOS: open the app once, then System Settings → Privacy & Security → **Open Anyway**. Windows: SmartScreen → More info → **Run anyway**. There is no auto-update: install a new version over the old one; the app then restarts the service it installed. Windows has no background service yet: there the app runs the board while it is open.
+
+## Install as an app
+
+Settings → App shows the steps. Chrome or Edge: the install icon in the address bar. Safari (macOS 14+): File → Add to Dock. The app window shows the In Review count on its Dock/taskbar icon; notifications are off until you turn them on (title and kind only). The app is bound to its port: after a port change, remove it and install it again.
+
+## Labels
+
+Free-text labels group cards without an issue tracker (for example a client, a topic, or "later").
+
+| Where | What |
+| --- | --- |
+| New task | "Labels" field, comma-separated |
+| Overview tab (card ⓘ) | Edit the list, then Save; an empty list clears it |
+| Card | Outlined chips; click one to filter by it, click again to clear |
+| Filter row | "All labels" list filters the board; with no labels yet it says where to add them |
+
+Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicates with other letter case are dropped. Labels live in `board.json` only, never in a repository or an agent's files. A backlog card's labels move to its session when it starts.
+
 ## Editing a card's spec
 
 | Session | "Save" | Delivery |
 | --- | --- | --- |
 | Backlog card | Saved on the card | Sent as the first prompt at start |
 | Background session | Board only; the session does not know | "Save and send to session" types the change into the session (queued if it is busy) |
-| Interactive session in another window | Board only | "Copy message", then paste it in that window |
+| Live hosted task (Codex, opencode, Antigravity) | Board only | "Save and send to session" types the change into the task's terminal. If no pane is attached, the board opens it first |
+| Codex, opencode or Antigravity session the board did not start; interactive Claude session in another window | Board only | "Copy message", then paste it in that terminal |
 
 Delivery types one lead sentence as the user's own words, then pastes the card. A message that is only a paste reads as quoted material, and the session does not treat it as an instruction (observed 2026-12-07).
 
@@ -223,28 +430,37 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 | End an interactive session | `/exit` in the session | The process ends; the card moves to Done |
 | Stop a background session | Drawer → **Stop session** (`claude stop`) | It stops; `claude attach <id>` resumes it |
 | Hide a card | Drawer → **Archive** | Board only; nothing is deleted. "Include archived" shows it again |
-| Remove a background session | Drawer → **Remove** (`claude rm`) | Leaves the list; its worktree is deleted only when safe. The conversation stays (`claude --resume`) |
+| Remove a session | Drawer → **Remove** (same for every agent) | A session the board runs stops. It leaves the list; its worktree is deleted only when safe (the branch stays). The conversation stays |
 
-- When `claude rm` refuses (unpushed commits, uncommitted changes, a worktree it cannot delete), the board shows its message. If the CLI names an override, the board offers it behind a second confirmation.
+**Remove**, per card:
+
+| Card | What runs | Conversation |
+| --- | --- | --- |
+| Claude background session | `claude rm` | `claude --resume` |
+| Codex session | `codex archive` (refused while another process, e.g. the Codex app, writes it) | Moves to `~/.codex/archived_sessions` |
+| Hosted Codex task | Stops its terminal, `codex archive`, deletes the board-made worktree when safe | As above |
+| Hosted opencode or Antigravity task | Stops its terminal, archives its card on the board, deletes the board-made worktree when safe. Their CLIs can only delete a conversation, so the board does not call them | Kept: `opencode -s <id>`, `agy --conversation <id>` |
+| opencode or Antigravity session the board did not start | Not offered: nothing to end; Archive hides the card | — |
+| Backlog card | Deletes the card | — |
+| Interactive Claude session | Not offered: end it with `/exit` in its terminal; Archive hides the card | — |
+
+- An unsafe board-made worktree (uncommitted or unpushed work) stops Remove before anything changes; a second confirm removes the session and keeps the worktree. Large ignored files (e.g. `node_modules`) are listed and need a confirm.
+- When `claude rm` refuses (unpushed commits, uncommitted changes, a worktree it cannot delete), the board shows its message. If the CLI names an override, the board offers it behind a second confirm.
 - The override value always comes from the CLI's own message for that session; the browser cannot send one.
 - The board does not end interactive sessions: that would mean killing a process in your terminal.
 
 ## Archive
 
-"Archive" hides a card from the board and its items from the inbox. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.
+"Archive" hides a card from the board and its items from In Review. The session keeps running and nothing is deleted. Turn on "Include archived" to see archived cards; "Unarchive" brings a card back.
 
 ## New task: repository unknown
 
 - The folder field suggests every repository candidate (see Settings), newest activity first, plus chips for recently used folders.
-- "I don't know the repository — let Claude find it" starts the session in the first repository folder. Its first prompt tells it to find the repository, state the path with evidence, and write `needs input:` (→ inbox) when two candidates fit equally.
+- "I don't know the repository — let the agent find it" starts the session in the first repository folder. Its first prompt tells it to find the repository, state the path with evidence, and write `needs input:` (→ In Review) when two candidates fit equally.
 
 ## Claude Code updates
 
 "Claude vX" in the top bar runs `claude update` in a pane. Sessions already running keep the old binary until "Restart all background sessions" (`claude respawn --all`, asks first and warns when sessions are working).
-
-## Spec drafting
-
-"Draft from transcript" sends a digest (first request, latest prompt, task list, last reply) to `claude -p --model haiku` with tools off. Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and a task list, so the card can track it.
 
 ## Data sources (read-only)
 
@@ -265,17 +481,61 @@ Delivery types one lead sentence as the user's own words, then pastes the card. 
 
 These are Claude Code internals. Every field is read defensively; a format change shows as missing data, not a crash.
 
+opencode: `session_v2`, `session_message` and `session_part` in `opencode.db`, opened read-only (the file is in WAL mode and opencode writes it). `~/.local/state/opencode/service.json` gives the pid of its background server; the board does not read its password. Checked with opencode 2.4.6.
+
+Antigravity: `conversation_summaries` in `~/.gemini/antigravity-cli/conversation_summaries.db`, opened read-only. agy removes the WAL files when it exits; a plain read-only open then fails, so the board reads the file as immutable. Built from agy 1.5.25's schema without a signed-in run: `npm run smoke` checks a real row once agy is signed in.
+
+## Spec drafting
+
+One drafter serves two buttons. It uses `claude -p --model haiku` with tools off when the Claude CLI is found. Otherwise it uses `codex exec --sandbox read-only` and reads only the last message. With neither CLI, both Draft buttons are hidden and the API answers 400 `no-drafter`. `GET /api/board` reports `drafter` as `claude`, `codex` or `null`.
+
+| Button | Where | Input | API |
+| --- | --- | --- | --- |
+| Draft from transcript | Spec tab of a card | A digest: first request, latest prompt, task list, last reply | `POST /api/cards/:key/draft-spec` |
+| Draft the card | New task form | The text you typed, as it is. A URL in it goes to the drafter and is never fetched | `POST /api/draft-task` `{ text }` returns `title, goal, dos, donts, done, verify` |
+
+Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and for an up-to-date plan or todo list in the agent's own tool, so the card can track it.
+
+## New task form
+
+Top to bottom:
+
+1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
+2. **Templates**: Bug fix, Feature, Refactor, Investigate, Docs. A template fills empty fields only, in the interface language. Investigate also sets Mode to Read-only.
+3. Agent, repository, title, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
+4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
+5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree), labels.
+
+| Mode | Claude | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Read-only | `--permission-mode plan`, unless Advanced sets a mode | `--sandbox read-only` | `--mode plan` |
+
+`POST /api/cards` accepts `readOnly` (boolean), `base` (a branch name, else 400 `bad-base`) and `submodules` (boolean). `GET /api/repos/branches?cwd=` lists the local branches of a folder's repository.
+
+## Review checklist
+
+Each "Done when" line has a checkbox in the card drawer (Overview and the To do tab). A tick saves at once, keyed by the line's text, so editing the list keeps the other ticks. The card shows "n/m" (with a check mark when all are done). `POST /api/cards/:key/check` `{ item, checked }`: 400 `bad-item` when the item is not a current "Done when" line, 404 for an unknown card.
+
 ## How to check
 
 1. `npm start`, open the URL. The columns fill within ~2 s.
 2. Click a background card. The terminal shows the live session view.
-3. "+ New task" with model `haiku` → "Add and start now". A session starts and attaches; the card moves to Working, then Done.
+3. "+ New task" with model `haiku` → "Add and start now". A session starts and attaches; the card moves to In Progress, then Done.
 4. Drag a second card onto the right edge of the first pane. Two panes show side by side.
 5. In a pane type `abc def`, press ⌘← (Home on Windows/Linux), type `X`. The input line reads `Xabc def`.
 6. `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4777/api/board` → `401`.
 7. Start two sessions (`haiku`). In one card's details, "Message another session" → the other, "What is 6 times 7?". Within ~30 s the Messages panel shows the question and the reply, marked "Replied" (verified 2026-12-07).
 8. Turn on "Group by repo". Worktree cards sit under their original repository with a `⑂` chip.
 9. In a session's folder, edit a file and add a new one. Within ~15 s its card shows `+n −n · 2 files`; the Changes tab lists both (verified 2026-12-08).
+
+### Tests
+
+| Command | What it checks | Needs |
+| --- | --- | --- |
+| `npm test` | Parsers (git remotes, instruction files, token usage, branches) and the HTTP API (sign-in, origin and host checks, 400/404 answers, cards from both agents' session files). Each test file starts its own board with a temporary home folder and stand-in agent CLIs (`test/fixtures/`) | Node and git. tmux and `sqlite3` for a few tests, which skip without them. No network, no agent |
+| `npm run smoke` | One short prompt per installed, signed-in agent in a temporary repository; the board must read its session file (version, model, `result:` line). Catches format changes between agent releases | The agents' CLIs, signed in. Uses a few tokens |
+
+Run `npm test` before every commit. Run `npm run smoke` after an agent update.
 
 ## Share it (make the zip)
 
