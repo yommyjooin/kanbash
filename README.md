@@ -525,25 +525,25 @@ The board opens terminals and runs `claude` as you. Treat the token, and the sig
 | --- | --- | --- | --- |
 | 1 | The server listens on `127.0.0.1` only | `server.js` `listen` | Not reachable from the network |
 | 2 | Every API request needs the sign-in key in the `X-Kanbash-Key` header. Only EventSource (`/api/stream`) and the terminal WebSocket send it as `?k=`. The page, its scripts and icons need no key: they hold no data (ADR 0006) | `server.js` `keyOk` | 401 |
-| 2a | The browser that the board opens gets a one-time code (`/?c=…`), not the token. A code works once, for 60 seconds (a printed link: 10 minutes). The page trades it at `/api/signin` for a sign-in key, keeps the key in `localStorage` for 30 days, and removes the code from the address (ADR 0005, ADR 0006) | `server.js` `signinRoute`, `lib/signin.js`, `public/app.js` | 401 |
-| 2c | No answer sets a cookie. A `cb_token` cookie from an older board opens nothing; `/api/signin` trades it for a key once and deletes it. Rotating the token ends every key | `server.js` `signinRoute`, `lib/signin.js` `checkKey` | 401 |
+| 2a | The browser that the board opens gets a one-time code (`/?c=…`), not the token. A code works once, for 60 seconds (a printed link: 10 minutes). The page trades it at `/api/signin` for a sign-in key, keeps the key in `localStorage` for 30 days, and removes the code from the address (ADR 0005, ADR 0006) | `lib/routes/signin.js`, `lib/signin.js`, `public/app.js` | 401 |
+| 2c | No answer sets a cookie. A `cb_token` cookie from an older board opens nothing; `/api/signin` trades it for a key once and deletes it. Rotating the token ends every key | `lib/routes/signin.js`, `lib/signin.js` `checkKey` | 401 |
 | 2b | "Is our board on this port?" sends a random nonce, never the token or a key. Only a board that holds the token can answer it (HMAC-SHA256) | `lib/signin.js` `probe` | Treated as another program |
 | 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard). It is checked before the URL is parsed | `server.js` request handler and `upgrade` | 421 (HTTP), 403 (WebSocket) |
-| 3a | An unexpected error answers 500. It never stops the board. A body over 1 MB answers 413. A malformed `%` escape in a path answers 400 | `server.js` error boundary, `readBody`, `decode` | 500 / 413 / 400 |
-| 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
+| 3a | An unexpected error answers 500. It never stops the board. A body over 1 MB answers 413. A malformed `%` escape in a path answers 400 | `server.js` error boundary, `lib/http.js` `readBody`, `decode` | 500 / 413 / 400 |
+| 4 | POST/PUT/DELETE from another origin are refused | `server.js` `route`, `lib/http.js` `sameOrigin` | 403 |
 | 5 | A terminal WebSocket needs the sign-in key (`?k=`) and a same-origin `Origin` | `server.js` `upgrade` | 403 |
 | 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
 | 7 | The token is never printed. An interactive terminal and `npm run url` get a link with a one-time code (single use, 10 minutes); a service log gets the address only. An old `?t=<token>` bookmark still signs in | `server.js` `shownUrl`, `scripts/url.js`, `lib/signin.js` `signInLink` | — |
 | 8 | Session text is escaped before it is shown | `public/app.js` `esc` | — |
 | 9 | The board writes no agent file by itself. Status hooks edit `~/.claude/settings.json` and `~/.codex/hooks.json` only after two clicks on Apply, with a backup first. Message tools run the agent's own `mcp add` | `lib/hookconfig.js`, `lib/mcpconfig.js` | — |
 | 10 | "Stop session" and "Restart all background sessions" ask first | `public/app.js` | — |
-| 11 | Agents never get the board token. Hooks and the MCP tools use the agent token (`events-token`), which opens only `/api/events` and `/mcp` | `server.js` `agentToken` | 401 |
-| 12 | `/mcp` refuses browsers. A tool call needs a session claim that matches the calling process: the board finds that process from the connection, then checks its parents (ADR 0003) | `server.js` `mcpRoute`, `identify`; `lib/peer.js` | 403 |
+| 11 | Agents never get the board token. Hooks and the MCP tools use the agent token (`events-token`), which opens only `/api/events` and `/mcp` | `lib/routes/agent.js` `agentToken` | 401 |
+| 12 | `/mcp` refuses browsers. A tool call needs a session claim that matches the calling process: the board finds that process from the connection, then checks its parents (ADR 0003) | `lib/routes/agent.js` (`/mcp`), `server.js` `identify`; `lib/peer.js` | 403 |
 | 13 | No tool takes the caller's identity as an argument | `lib/mcp.js` | — |
 | 14 | The first message between two sessions waits for your Allow; messages are rate-limited | `lib/messages.js` | Held / tool error |
 | 15 | One start at a time per task. A second pane that starts the same task gets a message and starts nothing | `server.js` `lockStart` | — |
 | 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys. It arrives in a fenced block, marked as data from the repository (ADR 0004 A7) | `lib/panes.js` `cleanTyped`, `lib/automations.js` `failureMessage` | — |
-| 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `server.js` | 400 `bad-title` |
+| 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `lib/spec.js` `CONTROL_CHAR`, `lib/routes/cards.js`, `server.js` `runTool` | 400 `bad-title` |
 | 18 | Windows: an agent CLI that is a `.cmd` shim runs through `cmd.exe` with every argument quoted. An argument that holds `" & \| < > ^ % !` or a line break is refused, with an error in the pane | `lib/platform.js` `cmdLine` | The task does not start |
 
 ### Do not

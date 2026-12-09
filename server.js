@@ -8,7 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
-const { collectBoard, sessionDetail, transcriptDigest } = require('./lib/collect');
+const { collectBoard, transcriptDigest } = require('./lib/collect');
 const store = require('./lib/store');
 const codex = require('./lib/providers/codex');
 // Phase 5: agents the board only observes (read-only): cards, drawer, resume in a terminal. Keyed by card.agent.
@@ -19,10 +19,9 @@ const agentOf = (bc) => (bc && bc.options && bc.options.agent) || 'claude';
 const observedOf = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED, c.agent) ? OBSERVED[c.agent] : null);
 const changes = require('./lib/changes');
 const turns = require('./lib/turns');
-const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
-const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
+const { specPrompt, askPrompt, cleanSpec, CONTROL_CHAR } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
 const { applyIdentity, identityOf } = require('./lib/identity');
 const automations = require('./lib/automations');
@@ -38,7 +37,7 @@ const signin = require('./lib/signin');
 const { send, sameOrigin, readBody, decode, notFound } = require('./lib/http');
 const router = require('./lib/router');
 const routes = require('./lib/routes');
-const { startDir, isDir, claudeTrusts } = require('./lib/repos');
+const { isDir, claudeTrusts } = require('./lib/repos');
 const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
@@ -399,7 +398,7 @@ function findCard(key) {
 
 // ---------- automations (ADR 0004, lib/automation-flow.js) ----------
 const flow = createFlow({ store, automations, hosted, changes, typeIntoSession, askCore, changedNow, findCard, lastCards: () => lastBoard.cards });
-const { repoRootOf, attachRuns, reviewTriggers, startScript, skipWaiting } = flow;
+const { repoRootOf, attachRuns, reviewTriggers, startScript } = flow;
 // ---------- spec drafting with a small model ----------
 const SPEC_SCHEMA_HINT = `Return ONLY a JSON object, no prose, with these string-array fields:
 {"goal": "one sentence", "doing": "one sentence: what the session is doing now", "dos": ["..."], "donts": ["..."], "done": ["checkable completion conditions"], "verify": ["concrete ways the user can check the work: commands, URLs, files, PRs"]}
@@ -463,24 +462,6 @@ function draftTask(text) {
 }
 
 // ---------- HTTP ----------
-const CONTROL_CHAR = /[\x00-\x1f\x7f-\x9f]/;
-function cleanList(v) {
-	return (Array.isArray(v) ? v : String(v || '').split('\n'))
-		.map((x) => String(x).replace(/^\s*[-*]\s*/, '').trim())
-		.filter(Boolean)
-		.slice(0, 30);
-}
-function cleanSpec(b) {
-	return {
-		goal: String(b.goal || '').slice(0, 4000),
-		doing: String(b.doing || '').slice(0, 1000),
-		dos: cleanList(b.dos),
-		donts: cleanList(b.donts),
-		done: cleanList(b.done),
-		verify: cleanList(b.verify),
-	};
-}
-
 /** Security rule 3 (DNS-rebinding guard): the Host header names this board. Checked before anything reads the URL. */
 const goodHost = (req) => req.headers.host === `${HOST}:${PORT}` || req.headers.host === `localhost:${PORT}`;
 /** The request URL against a fixed base: the Host header never takes part in parsing (CR-04). Null when malformed. */
@@ -528,8 +509,8 @@ async function route(req, res) {
 	if (hit && hit.route.auth === 'open') return hit.route.handler({ req, res, url, params: hit.params });
 	if (!keyOk(req, url, !!(hit && hit.route.keyInQuery))) return send(res, 401, { error: 'Sign in: run `npm run url` and open the link.', code: 'signin' });
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
-	if (hit) return hit.route.handler({ req, res, url, params: hit.params });
-	await api(req, res, url);
+	if (!hit) return notFound(res);
+	return hit.route.handler({ req, res, url, params: hit.params });
 }
 
 // ---------- /mcp: the board's tools for agents (Phase 4, lib/routes/agent.js) ----------
@@ -687,193 +668,6 @@ function changedNow() {
 	board()
 		.then(() => events.ping())
 		.catch(() => {});
-}
-
-async function api(req, res, url) {
-	const p = url.pathname;
-	const M = req.method;
-	let m;
-	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : observedOf(c) ? await observedOf(c).detail(c) : sessionDetail(c));
-	}
-	if (M === 'POST' && p === '/api/draft-task') {
-		const b = await readBody(req);
-		const text = b ? String(b.text || '').trim().slice(0, 8000) : '';
-		if (!text) return send(res, 400, { error: 'text is required' });
-		try {
-			const d = await draftTask(text);
-			return send(res, 200, { title: String(d.title || '').trim().slice(0, 80), ...cleanSpec(d) });
-		} catch (e) {
-			return send(res, e.code === 'no-drafter' ? 400 : 502, { error: e.message, code: e.code });
-		}
-	}
-	if (M === 'POST' && p === '/api/cards') {
-		const b = await readBody(req);
-		const findRepo = !!(b && b.findRepo);
-		if (!b || !String(b.title || '').trim() || (!findRepo && !String(b.cwd || '').trim()))
-			return send(res, 400, { error: 'title and folder are required' });
-		// A title becomes a CLI argument (`claude -n`, a branch name): no control characters (CR-07).
-		if (CONTROL_CHAR.test(String(b.title).trim())) return send(res, 400, { error: 'title must not hold control characters (tab, newline, escape)', code: 'bad-title' });
-		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
-		const cwd = findRepo ? startDir() : expandHome(b.cwd);
-		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
-		const labels = cleanLabels(b.labels);
-		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
-		const agent = b.agent || 'claude';
-		if (agent !== 'claude' && !HOSTED_AGENTS.includes(agent)) return send(res, 400, { error: `agent must be one of claude, ${HOSTED_AGENTS.join(', ')}`, code: 'bad-agent' });
-		if (agent === 'codex' && !codex.CODEX_BIN) return send(res, 400, { error: 'Codex CLI not found', code: 'no-cli' });
-		if (OBSERVED[agent] && !OBSERVED[agent].BIN) return send(res, 400, { error: `${OBSERVED[agent].label} CLI not found`, code: 'no-cli' });
-		// A model name the board cannot pass on is an error, not a silent "default model".
-		const model = b.model === undefined || b.model === null || b.model === '' ? null : String(b.model);
-		if (model !== null && !/^[\w.\-/\[\]:]{1,60}$/.test(model)) return send(res, 400, { error: 'Model name: 1 to 60 characters, letters, digits and . _ - / [ ] :', code: 'bad-model' });
-		if (b.readOnly !== undefined && typeof b.readOnly !== 'boolean') return send(res, 400, { error: 'readOnly must be true or false', code: 'bad-request' });
-		if (b.submodules !== undefined && typeof b.submodules !== 'boolean') return send(res, 400, { error: 'submodules must be true or false', code: 'bad-request' });
-		const readOnly = !!b.readOnly;
-		if (readOnly && agent === 'opencode') return send(res, 400, { error: 'opencode has no read-only mode', code: 'no-read-only' });
-		const base = b.base === undefined || b.base === null || b.base === '' ? null : String(b.base);
-		if (base !== null && (!/^[A-Za-z0-9._/-]{1,100}$/.test(base) || base.startsWith('-') || base.includes('..')))
-			return send(res, 400, { error: 'Base branch: 1 to 100 characters, letters, digits and . _ / -, not starting with -', code: 'bad-base' });
-		const permissionMode = ['manual', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : readOnly && agent === 'claude' ? 'plan' : null;
-		// The template the card was made from: its review automation (ADR 0004 A7) finds it here. A deleted one is dropped.
-		const templateId = typeof b.templateId === 'string' && (store.load().templates || []).some((x) => x.id === b.templateId) ? b.templateId : null;
-		const card = store.addCard({
-			title: String(b.title).trim().slice(0, 80),
-			cwd,
-			labels,
-			spec: cleanSpec(b),
-			options: {
-				permissionMode,
-				model,
-				readOnly,
-				base,
-				submodules: b.submodules !== false,
-				findRepo,
-				agent,
-				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".
-				worktree: !findRepo && !!b.worktree && b.worktree !== 'false',
-				...(templateId ? { templateId } : {}),
-			},
-		});
-		return send(res, 201, card);
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
-		// Types the updated spec into a background session's input, like a user would.
-		const c = findCard(decode(m[1]));
-		if (!c || !c.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.', code: 'not-background' });
-		const spec = c.spec || store.load().specs[c.jobId];
-		if (!spec) return send(res, 400, { error: 'This card has no saved spec.' });
-		await typeIntoSession(c.jobId, specUpdateMessage(spec));
-		return send(res, 200, { ok: true });
-	}
-	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/spec$/))) {
-		const b = await readBody(req);
-		if (!b) return send(res, 400, { error: 'invalid JSON' });
-		store.setSpec(decode(m[1]), cleanSpec(b));
-		return send(res, 200, { ok: true });
-	}
-	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/labels$/))) {
-		// Phase L: { labels: [..] } replaces the card's labels. Kept under the card key, so they outlive the session.
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		const b = await readBody(req);
-		const labels = b && cleanLabels(b.labels);
-		if (!labels) return send(res, 400, { error: 'labels: at most 8, each up to 32 characters, no commas', code: 'bad-labels' });
-		store.setLabels(c.key, labels, c.jobId);
-		c.labels = labels; // the next poll rebuilds the board; answer from now on with the new list
-		return send(res, 200, { labels });
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/draft-spec$/))) {
-		const c = findCard(decode(m[1]));
-		if (!c || c.kind === 'board') return send(res, 404, { error: 'unknown session' });
-		try {
-			return send(res, 200, cleanSpec(await draftSpec(c)));
-		} catch (e) {
-			return send(res, e.code === 'no-drafter' ? 400 : 502, { error: e.message, code: e.code });
-		}
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/check$/))) {
-		// PM-F13: tick one "Done when" line. Keyed by the line's text, so editing the list keeps the other ticks.
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		const b = await readBody(req);
-		if (!b || typeof b.checked !== 'boolean' || !c.spec || !(c.spec.done || []).includes(b.item)) return send(res, 400, { error: 'item must be one of the card\'s "Done when" lines', code: 'bad-item' });
-		store.setCheck(c.key, b.item, b.checked);
-		const items = store.load().checks[c.key] || {};
-		c.checks = { done: c.spec.done.filter((x) => items[x]).length, total: c.spec.done.length, items };
-		return send(res, 200, c.checks);
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/done$/))) {
-		// Phase R: Mark as done in the pane or drawer: every current item of the card is seen; the card leaves In Review
-		// until a new item comes (a new question, approval or result).
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		// Phase 4 items close in messages.json, as the In Review buttons close them (review R1): hiding them only
-		// would leave a question open (the agent waits for ever) or a first message held.
-		for (const n of c.needs || []) n.msg ? messages.close(n.msg) : n.run ? skipWaiting(n.run) : store.dismiss(itemId(c, n));
-		await board();
-		events.ping();
-		return send(res, 200, { ok: true, done: (c.needs || []).length });
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/ask$/))) {
-		// Phase 2b: "Ask the other agent". A backlog card for the other agent, read-only, with the diff in its prompt.
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		try {
-			return send(res, 201, await askCore(c, (await readBody(req)) || {}));
-		} catch (e) {
-			return send(res, e.status || 500, { error: e.message, code: e.code });
-		}
-	}
-	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/writer$/))) {
-		// Phase 2b ownership: the process that writes this Codex thread now, if any; asked before Resume.
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		return send(res, 200, { writer: c.agent === 'codex' && c.sessionId ? await codex.writer(c.sessionId) : null });
-	}
-	if (M === 'POST' && p === '/api/cards/archive-bulk') {
-		// PM-F18: a manual button only (decision U8); nothing archives by itself. Same per-card path as "Archive".
-		const b = await readBody(req);
-		const days = b && b.olderThanDays;
-		if (!Number.isInteger(days) || days < 1 || days > 365) return send(res, 400, { error: 'olderThanDays must be a whole number from 1 to 365', code: 'bad-days' });
-		await board();
-		const cutoff = Date.now() - days * 86400000;
-		const keys = lastBoard.cards.filter((c) => c.column === 'done' && !c.archived && c.updatedAt && Date.parse(c.updatedAt) < cutoff).map((c) => c.key);
-		for (const k of keys) store.setArchived(k, true);
-		await board();
-		events.ping();
-		return send(res, 200, { archived: keys.length, keys });
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
-		store.setArchived(decode(m[1]), m[2] === 'archive');
-		return send(res, 200, { ok: true });
-	}
-	if (M === 'DELETE' && (m = p.match(/^\/api\/cards\/card:([^/]+)$/))) {
-		store.removeCard(decode(m[1]));
-		return send(res, 200, { ok: true });
-	}
-	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/editor$/))) {
-		// Opens the session's folder, or one of its repositories, in the editor from the settings (plan P4).
-		const c = findCard(decode(m[1]));
-		if (!c) return send(res, 404, { error: 'unknown card' });
-		const b = (await readBody(req)) || {};
-		const repos = await cardRepos(c, b.repo);
-		let folder = c.cwd;
-		if (b.repo) {
-			if (!repos.some((r) => r.top === b.repo)) return send(res, 404, { error: 'not one of this session\'s repositories', code: 'not-listed' });
-			folder = b.repo;
-		}
-		if (!folder || !isDir(folder)) return send(res, 409, { error: 'the session folder does not exist', code: 'no-folder' });
-		try {
-			await editor.open(store.load().settings.editor, folder);
-			return send(res, 200, { ok: true, folder: tildify(folder) });
-		} catch (e) {
-			return send(res, 409, { error: e.message, code: 'editor-missing' });
-		}
-	}
-	// ---------- automations (ADR 0004) ----------
-	send(res, 404, { error: 'not found' });
 }
 
 let versionCache = { at: 0, value: null };
@@ -1346,30 +1140,39 @@ async function ourBoardOn(port) {
 // ---------- the route table (CR-40) ----------
 // What the route modules in lib/routes/ get from the board: its state, its lookups and the shared HTTP helpers.
 const ctx = {
-	store,
-	TOKEN,
-	EVENTS_TOKEN,
-	keyOk,
+	// HTTP and the data folder
 	send,
 	sameOrigin,
 	readBody,
 	decode,
 	notFound,
+	store,
+	// sign-in and the agent token
+	TOKEN,
+	EVENTS_TOKEN,
+	keyOk,
+	// the board and its cards
 	board,
-	lastCards: () => lastBoard.cards,
-	cardRepos,
-	boardRepoMains,
-	findCard,
-	cardName,
-	itemId,
-	observedOf,
-	flow,
-	typeIntoSession,
 	boardForPoll,
 	boardView,
+	lastCards: () => lastBoard.cards,
+	findCard,
+	cardRepos,
+	boardRepoMains,
+	cardName,
+	itemId,
+	// agents and what the board does with them
+	OBSERVED,
+	HOSTED_AGENTS,
+	observedOf,
 	claudeVersion,
+	draftTask,
+	draftSpec,
+	askCore,
+	typeIntoSession,
 	identify,
 	callTool,
+	flow,
 };
 const ROUTES = routes.table(ctx);
 
