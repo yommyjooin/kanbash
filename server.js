@@ -521,8 +521,7 @@ function cardOfRun(run) {
 }
 /** Types the last 60 lines of a failed check into the session (A7): a live hosted task, or a Claude background job. */
 async function sendFailure(c, run) {
-	const lead = `The automatic check \`${run.cmd.split('\n')[0]}\` failed. Fix it, then report again with result:`;
-	const body = automations.lastLines(run.id, 60);
+	const { lead, body } = automations.failureMessage(run.cmd, automations.lastLines(run.id, 60));
 	if (c.hosted && c.hosted.alive) return (await hosted.type(c.hosted.name, `${lead}\n\n${body}`)) ? 'hosted' : false;
 	if (c.jobId) return typeIntoSession(c.jobId, { lead, body }).then(() => 'claude');
 	return false;

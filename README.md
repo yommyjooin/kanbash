@@ -541,7 +541,7 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | 13 | No tool takes the caller's identity as an argument | `lib/mcp.js` | — |
 | 14 | The first message between two sessions waits for your Allow; messages are rate-limited | `lib/messages.js` | Held / tool error |
 | 15 | One start at a time per task. A second pane that starts the same task gets a message and starts nothing | `server.js` `lockStart` | — |
-| 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys | `lib/panes.js` `cleanTyped` | — |
+| 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys. It arrives in a fenced block, marked as data from the repository (ADR 0004 A7) | `lib/panes.js` `cleanTyped`, `lib/automations.js` `failureMessage` | — |
 | 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `server.js` | 400 `bad-title` |
 | 18 | Windows: an agent CLI that is a `.cmd` shim runs through `cmd.exe` with every argument quoted. An argument that holds `" & \| < > ^ % !` or a line break is refused, with an error in the pane | `lib/platform.js` `cmdLine` | The task does not start |
 
@@ -628,7 +628,7 @@ Safety rules:
 What happens after a check:
 
 - Pass: a green "✓ check" chip. When the template names a reviewer, the board asks it once for this `result:` line, as the Ask button does. The review card waits in Backlog.
-- Fail: a red "✗ check" chip. When the template says so, the board types the last 60 lines into the session. This works for a live hosted task and for a Claude background session.
+- Fail: a red "✗ check" chip. When the template says so, the board types the last 60 lines into the session. A lead line says that the output comes from the repository and is data, not instructions; the output follows in a fenced block. This works for a live hosted task and for a Claude background session.
 
 A failed start command asks: start the agent anyway, or stop. A failed cleanup command never stops the removal.
 
