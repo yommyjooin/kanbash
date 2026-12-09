@@ -2002,6 +2002,7 @@ function closePane(id) {
 	const p = panes.get(id);
 	if (!p) return;
 	disconnect(p);
+	if (p.resizer) p.resizer.disconnect();
 	if (p.term) p.term.dispose();
 	panes.delete(id);
 	layout = replaceNode(layout, id, () => null);
@@ -2492,7 +2493,7 @@ function ensureTerm(p) {
 		cursorBlink: true,
 		allowProposedApi: true,
 		scrollback: 8000,
-		theme: { background: '#0f0f10' },
+		theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim() || '#0f0f10' },
 	});
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
@@ -2502,8 +2503,9 @@ function ensureTerm(p) {
 	term.onResize(({ cols, rows }) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'resize', cols, rows })));
 	term.attachCustomKeyEventHandler((e) => termKeys(e, p, send));
 	term.textarea.addEventListener('focus', () => focusPane(p.id, false));
-	new ResizeObserver(() => requestAnimationFrame(() => fitPane(p))).observe($('.pane-term', p.el));
-	Object.assign(p, { term, fit });
+	const resizer = new ResizeObserver(() => requestAnimationFrame(() => fitPane(p)));
+	resizer.observe($('.pane-term', p.el));
+	Object.assign(p, { term, fit, resizer });
 }
 
 // Panel shortcuts use ⌘ on macOS and Ctrl elsewhere (⌘⌥ / Ctrl+Alt + arrows to move focus).
@@ -3284,6 +3286,7 @@ function probeTerminals(ms = 500) {
 function dropLocalPanes() {
 	for (const p of panes.values()) {
 		disconnect(p);
+		if (p.resizer) p.resizer.disconnect();
 		if (p.term) p.term.dispose();
 	}
 	panes.clear();

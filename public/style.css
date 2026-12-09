@@ -17,7 +17,23 @@
 	--done-bg: #ecf8f0;
 	--failed: #b91c1c;
 	--failed-bg: #fdeeee;
+	/* Terminal chrome: dark in both colour schemes, so no dark-mode override */
 	--term-bg: #0f0f10;
+	--term-fg: #ececee;
+	--term-fg-bright: #ffffff;
+	--term-fg-2: #c9c9cf;
+	--term-fg-3: #a1a1aa;
+	--term-fg-muted: #7c7c85;
+	--term-ink: #111111;
+	--term-head: #1b1b1e;
+	--term-head-focus: #26262b;
+	--term-line: #2a2a2e;
+	--term-hover: #3a3a40;
+	--term-edge: #55555c;
+	--term-focus: #6b6b73;
+	--term-overlay: rgba(15, 15, 16, 0.9);
+	--term-drop: rgba(122, 162, 255, 0.22);
+	--term-drop-edge: rgba(122, 162, 255, 0.8);
 	/* One colour per agent: office characters (Phase G) and agent marks */
 	--agent-claude: #c2410c;
 	--agent-codex: #0f766e;
@@ -778,7 +794,7 @@ textarea {
 .layout-root.empty::after {
 	content: '카드를 클릭하거나 여기로 끌어오세요';
 	margin: auto;
-	color: #7c7c85;
+	color: var(--term-fg-muted);
 }
 
 /* split tree */
@@ -798,7 +814,7 @@ textarea {
 }
 .divider {
 	flex: 0 0 4px;
-	background: #2a2a2e;
+	background: var(--term-line);
 	cursor: col-resize;
 }
 .split.split-col > .divider {
@@ -806,7 +822,7 @@ textarea {
 }
 .divider:hover,
 .divider.dragging {
-	background: #6b6b73;
+	background: var(--term-focus);
 }
 
 /* pane */
@@ -821,7 +837,7 @@ textarea {
 	position: relative;
 }
 .pane.focused {
-	border-color: #6b6b73;
+	border-color: var(--term-focus);
 }
 .layout-root.has-max .pane:not(.maxed) {
 	display: none;
@@ -836,16 +852,16 @@ textarea {
 	gap: 6px;
 	height: 28px;
 	padding: 0 6px 0 8px;
-	background: #1b1b1e;
-	color: #c9c9cf;
+	background: var(--term-head);
+	color: var(--term-fg-2);
 	font-size: 12px;
 	flex: 0 0 auto;
 	cursor: default;
 	user-select: none;
 }
 .pane.focused .pane-head {
-	background: #26262b;
-	color: #fff;
+	background: var(--term-head-focus);
+	color: var(--term-fg-bright);
 }
 .pane-title {
 	overflow: hidden;
@@ -866,14 +882,14 @@ textarea {
 	border: 0;
 	border-radius: 4px;
 	background: none;
-	color: #a1a1aa;
+	color: var(--term-fg-3);
 	cursor: pointer;
 	font-size: 13px;
 	line-height: 1;
 }
 .pane-btn:hover {
-	background: #3a3a40;
-	color: #fff;
+	background: var(--term-hover);
+	color: var(--term-fg-bright);
 }
 .pane-body {
 	position: relative;
@@ -887,8 +903,8 @@ textarea {
 .pane-overlay {
 	position: absolute;
 	inset: 0;
-	background: rgba(15, 15, 16, 0.9);
-	color: #ececee;
+	background: var(--term-overlay);
+	color: var(--term-fg);
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -908,14 +924,14 @@ textarea {
 	padding: 8px 12px;
 }
 .pane-overlay .btn {
-	background: #ececee;
-	color: #111;
-	border-color: #ececee;
+	background: var(--term-fg);
+	color: var(--term-ink);
+	border-color: var(--term-fg);
 }
 .pane-overlay .btn.ghost {
 	background: none;
-	color: #ececee;
-	border-color: #55555c;
+	color: var(--term-fg);
+	border-color: var(--term-edge);
 }
 .picker {
 	width: min(420px, 100%);
@@ -925,9 +941,9 @@ textarea {
 	text-align: left;
 }
 .picker input {
-	background: #1b1b1e;
-	border-color: #3a3a40;
-	color: #ececee;
+	background: var(--term-head);
+	border-color: var(--term-hover);
+	color: var(--term-fg);
 	min-width: 0;
 }
 .picker-list {
@@ -941,7 +957,7 @@ textarea {
 	text-align: left;
 	border: 0;
 	background: none;
-	color: #ececee;
+	color: var(--term-fg);
 	padding: 6px 8px;
 	border-radius: 4px;
 	cursor: pointer;
@@ -950,12 +966,12 @@ textarea {
 	align-items: center;
 }
 .picker-item:hover {
-	background: #2a2a2e;
+	background: var(--term-line);
 }
 .drop-indicator {
 	position: absolute;
-	background: rgba(122, 162, 255, 0.22);
-	border: 2px solid rgba(122, 162, 255, 0.8);
+	background: var(--term-drop);
+	border: 2px solid var(--term-drop-edge);
 	pointer-events: none;
 	z-index: 5;
 	border-radius: 4px;
@@ -1395,92 +1411,42 @@ table.list td:nth-child(2) {
 
 /* The ⚙ glyph renders small at 13px: give the settings button a larger glyph, same 32px box as the toolbar */
 #btnSettings {
-	font-size: 19px;
-	line-height: 1;
-	color: var(--fg-2);
-}
-#btnSettings:hover {
-	color: var(--fg);
-}
-
-/* Terminal window (?view=terminals): only the terminal panel, full window */
-.popout-only {
-	display: none !important;
-}
-body.popout .popout-only {
-	display: inline-flex !important;
-}
-body.popout .board-only,
-body.popout .topbar,
-body.popout .board-area,
-body.popout #panelSplitter,
-body.popout .error-bar {
-	display: none !important;
-}
-body.popout .term-panel {
-	flex: 1 1 auto !important;
-	border: 0;
-}
-
-/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
-.topbar > * {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-.topbar #filter {
-	flex: 0 1 220px;
-	min-width: 110px;
-}
-#btnSettings {
-	font-size: 19px;
-	line-height: 1;
-	color: var(--fg-2);
-}
-#btnSettings:hover {
-	color: var(--fg);
-}
-
-/* Terminal window (?view=terminals): only the terminal panel, full window */
-.popout-only {
-	display: none !important;
-}
-body.popout .popout-only {
-	display: inline-flex !important;
-}
-body.popout .board-only,
-body.popout .topbar,
-body.popout .board-area,
-body.popout #panelSplitter,
-body.popout .error-bar {
-	display: none !important;
-}
-body.popout .term-panel {
-	flex: 1 1 auto !important;
-	border: 0;
-}
-
-/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
-.topbar > * {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-.topbar #filter {
-	flex: 0 1 220px;
-	min-width: 110px;
-}
-.topbar #updated {
-	flex-shrink: 1;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-@media (max-width: 1360px) {
-	.topbar #updated {
-		display: none;
-	}
-}
-#btnSettings {
 	width: 32px;
+	font-size: 19px;
+	line-height: 1;
+	color: var(--fg-2);
+}
+#btnSettings:hover {
+	color: var(--fg);
+}
+
+/* Terminal window (?view=terminals): only the terminal panel, full window */
+.popout-only {
+	display: none !important;
+}
+body.popout .popout-only {
+	display: inline-flex !important;
+}
+body.popout .board-only,
+body.popout .topbar,
+body.popout .board-area,
+body.popout #panelSplitter,
+body.popout .error-bar {
+	display: none !important;
+}
+body.popout .term-panel {
+	flex: 1 1 auto !important;
+	border: 0;
+}
+
+/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
+.topbar > * {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+.topbar #filter {
+	flex: 0 1 220px;
+	min-width: 110px;
 }
 .settings .seg {
 	align-self: flex-start;
@@ -2204,8 +2170,8 @@ body.resizing {
 	width: auto;
 	padding: 0 8px;
 	font-size: 12px;
-	border: 1px solid #55555c;
-	color: #ececee;
+	border: 1px solid var(--term-edge);
+	color: var(--term-fg);
 }
 
 /* ---------- Phase G2: office view (a walkable office; public/office.js) ---------- */
@@ -2427,7 +2393,7 @@ body.resizing {
 }
 .pane-head :focus-visible,
 .pane-overlay :focus-visible {
-	outline-color: #ececee;
+	outline-color: var(--term-fg);
 	outline-offset: -1px;
 }
 .card:focus-visible {
