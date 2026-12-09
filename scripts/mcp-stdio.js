@@ -45,7 +45,8 @@ function forward(msg) {
 				port,
 				method: 'POST',
 				path: '/mcp',
-				timeout: 30000, // longer than the board's slowest path (a rebuild waits up to 20 s for `claude agents`)
+				// Longer than the board's slowest path (a rebuild waits up to 20 s for `claude agents`); tests shorten it.
+				timeout: Number(process.env.CLAUDE_BOARD_MCP_TIMEOUT_MS) || 30000,
 				headers: {
 					Host: `127.0.0.1:${port}`,
 					Authorization: `Bearer ${token}`,
@@ -71,8 +72,12 @@ function forward(msg) {
 				});
 			},
 		);
-		req.on('timeout', () => req.destroy(new Error('timeout')));
-		req.on('error', () => resolve(failure(msg, 'Kanbash is not running. Start the board and try again.', 'board-down')));
+		let slow = false;
+		req.on('timeout', () => ((slow = true), req.destroy(new Error('timeout'))));
+		// A board that took the request but did not answer in time runs: it is busy, not down (CR-38).
+		req.on('error', () =>
+			resolve(slow ? failure(msg, 'Kanbash did not answer in time. It may be busy; try again in a moment.', 'board-slow') : failure(msg, 'Kanbash is not running. Start the board and try again.', 'board-down')),
+		);
 		req.end(body);
 	});
 }

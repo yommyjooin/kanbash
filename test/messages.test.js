@@ -288,6 +288,14 @@ test('stdio shim: answers MCP itself, forwards tool calls with the derived ident
 	out = await shim(['codex', '--dir', empty], {}, lines, 3);
 	assert.equal(out[0].result.serverInfo.name, 'kanbash');
 	assert.equal(out[2].result.structuredContent.code, 'board-down');
+
+	// CR-38: a board that takes the call but does not answer in time is slow, not down.
+	const stalled = require('net').createServer(() => {});
+	await new Promise((r) => stalled.listen(0, '127.0.0.1', r));
+	t.after(() => stalled.close());
+	fs.writeFileSync(path.join(empty, 'port'), `${stalled.address().port}\n`);
+	out = await shim(['codex', '--dir', empty], { CLAUDE_BOARD_MCP_TIMEOUT_MS: '300' }, [lines[3]], 1);
+	assert.equal(out[0].result.structuredContent.code, 'board-slow');
 });
 
 test('Connect messages: the agent CLI writes its own config on the click; no token in the command (D1, S4)', { skip }, async (t) => {
