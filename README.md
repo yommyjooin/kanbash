@@ -129,6 +129,36 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 
 The filters apply to the Office view too and are saved in the browser.
 
+### Office view
+
+Top bar → Office shows the same cards as a walkable office. The board stays the default view.
+
+| Place | What is there |
+| --- | --- |
+| Your desk (bottom centre) | Your character ("You"), the In Review tray and the visitor queue |
+| Pods | One per repository. A desk per session (at most 8, then "+N"). The whiteboard shows counts and backlog cards |
+| Lounge | Done · Stopped sessions, the 16 newest |
+| Coffee corner | Idle sessions go there now and then |
+| Kiosk | New task |
+
+| Key or action | What it does |
+| --- | --- |
+| Click the office | Gives it the keys. Board shortcuts and terminals are not affected |
+| Arrows or WASD | Move. Shift moves faster |
+| Click the floor or the minimap | Walk there |
+| Click a character | Walk to it and show its card |
+| Double-click a character | Open its terminal |
+| Tab, Shift+Tab | Walk to the next character, nearest first |
+| X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
+| I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
+| Esc | Close the card |
+
+- A session waiting for you walks to your desk. Its bubble shows the question (`?`), the approval (`!`) or the result (`✓`).
+- A working session shows its latest line for 6 seconds, then "…".
+- A message between two sessions makes the sender walk to the receiver and say it.
+- "Reduce motion" turns off walking and animation. Dark mode is an evening office.
+- Everything is drawn in code. There are no image files and no network requests.
+
 ### Stale signals and long Done lists
 
 | Where | Signal |

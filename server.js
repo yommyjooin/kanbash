@@ -85,6 +85,7 @@ const STATIC = {
 	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
 	'/app.js': [path.join(PUBLIC, 'app.js'), 'text/javascript'],
 	'/i18n.js': [path.join(PUBLIC, 'i18n.js'), 'text/javascript'],
+	'/office-world.js': [path.join(PUBLIC, 'office-world.js'), 'text/javascript'],
 	'/office.js': [path.join(PUBLIC, 'office.js'), 'text/javascript'],
 	'/style.css': [path.join(PUBLIC, 'style.css'), 'text/css'],
 	'/vendor/xterm.js': [path.join(MODULES, '@xterm/xterm/lib/xterm.js'), 'text/javascript'],

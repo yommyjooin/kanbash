@@ -59,11 +59,25 @@
 					<span class="muted small" id="filterCount" role="status"></span>
 				</div>
 				<main class="board" id="board"></main>
-				<!-- Phase G: the same cards as a small office (public/office.js) -->
-				<section class="office" id="office" hidden>
+				<!-- Phase G2: the same cards as a walkable office (public/office-world.js, public/office.js) -->
+				<section class="office" id="office" tabindex="0" hidden data-i18n-aria-label="office.label" aria-label="오피스: 방향키로 움직입니다">
 					<canvas aria-hidden="true"></canvas>
 					<ul class="office-list sr-only" data-i18n-aria-label="office.listLabel" aria-label="세션 목록"></ul>
-					<div class="office-tip" hidden></div>
+					<div class="office-hud office-counts" id="officeCounts"></div>
+					<div class="office-hud office-map">
+						<canvas id="officeMap" data-i18n-title="office.mapTip" title="지도: 클릭한 곳으로 걸어갑니다"></canvas>
+						<div class="office-map-btns">
+							<button type="button" class="btn small icon" id="officeZoomOut" data-i18n-title="office.zoomOut" title="축소" data-i18n-aria-label="office.zoomOut" aria-label="축소">−</button>
+							<span class="small muted zoom" id="officeZoom">100%</span>
+							<button type="button" class="btn small icon" id="officeZoomIn" data-i18n-title="office.zoomIn" title="확대" data-i18n-aria-label="office.zoomIn" aria-label="확대">+</button>
+							<span class="spacer"></span>
+							<button type="button" class="btn small" id="officeCenter" data-i18n="office.center">내 위치로</button>
+						</div>
+					</div>
+					<div class="office-hud office-help" id="officeHelp"></div>
+					<div class="office-peek" id="officePeek" hidden></div>
+					<button type="button" class="office-edge" id="officeEdge" hidden></button>
+					<div class="sr-only" id="officeLive" role="status" aria-live="polite"></div>
 				</section>
 
 				<!-- Card details: covers the board only, never the terminals -->
@@ -386,6 +400,7 @@
 		<script src="/vendor/addon-fit.js"></script>
 		<script src="/i18n.js"></script>
 		<script src="/app.js"></script>
+		<script src="/office-world.js"></script>
 		<script src="/office.js"></script>
 	</body>
 </html>
