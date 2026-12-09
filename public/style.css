@@ -2877,6 +2877,13 @@ details.adv > summary:focus-visible {
 .tpl-purpose {
 	margin: -6px 0 10px;
 }
+/* T3: the line that says what a template sets */
+.tpl-sum {
+	color: var(--fg-2);
+}
+.tpl-auto {
+	font-size: 11px;
+}
 .save-tpl {
 	margin-right: auto;
 	align-self: center;

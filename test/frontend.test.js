@@ -409,3 +409,15 @@ test('Save as template: one dialog with labelled fields, Update for a chosen tem
 	assert.match(read('index.html'), /<label class="ask-label" id="askLabel"/, 'askDialog shows its label');
 	for (const lang of ['ko', 'en']) for (const k of ['tpl.saveName', 'tpl.savePurpose', 'tpl.saveNew', 'tpl.saveUpdate', 'tpl.saveGoal', 'tpl.updated']) assert.ok(i18nFns(lang).I18N[lang][k], `${lang} ${k}`);
 });
+
+test('templateSummary: one line with agent, mode, labels, check and reviewer (T3, UX19)', () => {
+	const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
+	const make = (lang) => sandbox('app.js', ['templateSummary'], { t: i18nFns(lang).t, agentLabel: (id) => AGENT_LABELS[id] || id }).__fns.templateSummary;
+	const tpl = { agent: 'claude', readOnly: false, labels: ['ui'], automation: { check: 'npm test\nnpm run lint', review: 'codex' } };
+	assert.equal(make('ko')(tpl), 'Claude · 편집 · 라벨: ui · 검사: npm test · 리뷰: Codex');
+	assert.equal(make('en')(tpl), 'Claude · Edit · Labels: ui · Check: npm test · Review: Codex');
+	assert.equal(make('en')({ agent: null, readOnly: true, labels: [], automation: null }), 'Read-only');
+	assert.equal(make('en')({ agent: null, readOnly: null, labels: [], automation: null }), '', 'a template that sets none of these shows no line');
+	assert.match(make('en')({ automation: { check: 'x'.repeat(60) } }), /^Check: x{39}…$/);
+	assert.match(fnSource('app.js', 'renderTemplates'), /templateSummary\(x\)/, 'the Settings list shows it too');
+});

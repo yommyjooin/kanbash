@@ -4848,12 +4848,33 @@ function tplForgetChoice() {
 	tplTouched.clear();
 	renderTplChips();
 }
+/** T3: what a template sets, in one line ("Claude · 편집 · 검사: npm test · 리뷰: Codex"); '' when it sets nothing shown here. */
+function templateSummary(x) {
+	const a = x.automation || {};
+	const check = a.check ? a.check.split('\n')[0].trim() : '';
+	return [
+		x.agent && agentLabel(x.agent),
+		x.readOnly === true ? t('newTask.modeRead') : x.readOnly === false ? t('newTask.modeEdit') : '',
+		x.labels && x.labels.length && t('tpl.sumLabels', { list: x.labels.join(', ') }),
+		check && t('tpl.sumCheck', { cmd: check.length > 40 ? check.slice(0, 39) + '…' : check }),
+		a.review && t('tpl.sumReview', { agent: agentLabel(a.review) }),
+	]
+		.filter(Boolean)
+		.join(' · ');
+}
 function renderTplChips() {
 	const items = [{ id: null, name: t('tpl.none') }, ...templates];
-	$('#tplChips').innerHTML = items.map((x) => `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}">${esc(x.name)}</button>`).join('');
+	// UX19: a chip whose template runs an automation says so in its tooltip; the chosen one shows the full line below.
+	$('#tplChips').innerHTML = items
+		.map((x) => {
+			const sum = x.id ? templateSummary(x) : '';
+			return `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}"${sum ? ` title="${esc(sum)}"` : ''}>${esc(x.name)}${x.automation ? ` <span class="tpl-auto" aria-hidden="true">⚙</span><span class="sr-only">${esc(t('tpl.hasAuto'))}</span>` : ''}</button>`;
+		})
+		.join('');
 	const cur = templates.find((x) => x.id === tplChosen);
-	$('#tplPurpose').textContent = cur ? cur.purpose : '';
-	$('#tplPurpose').hidden = !(cur && cur.purpose);
+	const sum = cur ? templateSummary(cur) : '';
+	$('#tplPurpose').innerHTML = cur ? [cur.purpose, sum].filter(Boolean).map((line, i) => `<div${i || !cur.purpose ? ' class="tpl-sum"' : ''}>${esc(line)}</div>`).join('') : '';
+	$('#tplPurpose').hidden = !(cur && (cur.purpose || sum));
 }
 $('#tplChips').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tpl]');
@@ -4938,7 +4959,7 @@ function renderTemplates() {
 	box.innerHTML = `<div class="tpl-top"><button type="button" class="btn primary small" data-tpl-new>${esc(t('tplset.new'))}</button></div><ul class="tpl-list clean">${templates
 		.map(
 			(x) =>
-				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
+				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}${templateSummary(x) ? `<div class="muted small tpl-sum">${esc(templateSummary(x))}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
 		)
 		.join('')}</ul>`;
 }
