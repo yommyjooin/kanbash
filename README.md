@@ -392,7 +392,7 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`. Suggestions come from Codex's own model list. Hidden for opencode |
 | The card | One card: the task joins the agent session it started. Closing the pane only detaches |
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
-| Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
+| Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns. If the check fails, the pane shows the error and a Reconnect button; it never continues unasked |
 
 **Drawer actions.** The drawer shows one main button for the card's state: **Mark reviewed** (In Review), **Start…** (not started) or **Open terminal**. It shows at most two more: **Open terminal** and **Ask for a review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
 
@@ -699,6 +699,6 @@ The zip holds the committed files only (`git archive HEAD`): no `node_modules`, 
 
 - An interactive session running in another terminal window cannot be mirrored. Its card shows status, transcript data and the copy option.
 - Hangul in the terminal shows small gaps when no Korean monospace font (e.g. D2Coding) is installed.
-- Status refreshes every 4 s by polling.
+- Status refreshes every 4 s by polling while the page is visible. A hidden tab waits for hook events, or polls every 30 s when notifications are on. It refreshes at once when it shows again.
 - Windows: untested. node-pty and the claude CLI paths are handled, but whether Claude Code's background sessions (`--bg`, `attach`, `agents`) behave the same there is unknown.
 - Linux: tested in a container (install, start, terminals). Session-to-session messages rely on Claude Code's own sockets, which were observed on macOS only.

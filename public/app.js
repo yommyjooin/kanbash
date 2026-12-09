@@ -110,6 +110,11 @@ async function refresh() {
 			detailJob = c.jobId || detailJob;
 			renderDrawerHead(c);
 			syncAutoSec(c);
+			// The open Changes tab follows the session (CR-47); one git read at a time, at most every CHANGES_TTL.
+			if (activeTab === 'changes' && !$('#drawer').hidden && !changesPolling && Date.now() - changesView.at >= CHANGES_TTL) {
+				changesPolling = true;
+				renderChanges(c).finally(() => (changesPolling = false));
+			}
 		}
 	}
 	if (firstLoad) {
@@ -466,7 +471,10 @@ function labelInput(el, { value = [], onChange = () => {}, label = '' } = {}) {
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
-		.map((l) => `<span class="chip label ${labelFilter.some((x) => lc(x) === lc(l)) ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.map((l) => {
+			const on = labelFilter.some((x) => lc(x) === lc(l));
+			return `<button type="button" class="chip label ${on ? 'on' : ''}" data-label="${esc(l)}" aria-pressed="${on}" title="${esc(t('label.chipTip'))}">${esc(l)}</button>`;
+		})
 		.join('')}</div>`;
 }
 
@@ -555,7 +563,9 @@ async function archiveDoneOlder() {
 		toast(tn('bulk.archived', r.archived), {
 			label: t('bulk.undo'),
 			run: async () => {
-				await Promise.all(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' }).catch(() => {})));
+				const res = await Promise.allSettled(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' })));
+				const failed = res.filter((x) => x.status === 'rejected').length;
+				if (failed) toast(tn('bulk.undoFailed', failed));
 				refresh();
 			},
 		});
@@ -584,8 +594,11 @@ function renderBoard() {
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
-	// The board redraws on every refresh: a card the keyboard sits on keeps its focus.
-	const focusedKey = document.activeElement && document.activeElement.classList.contains('card') && el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+	// The board redraws on every refresh: a card the keyboard sits on, or a button in it, keeps its focus.
+	const act = document.activeElement;
+	const inCard = act && el.contains(act) ? act.closest('.card') : null;
+	const focusedKey = inCard ? inCard.dataset.key : null;
+	const focusedAt = inCard && act !== inCard ? [...inCard.querySelectorAll('button, a[href]')].indexOf(act) : -1;
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
@@ -606,7 +619,7 @@ function renderBoard() {
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
 	if (focusedKey) {
 		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
-		if (again) again.focus({ preventScroll: true });
+		if (again) ((focusedAt >= 0 && again.querySelectorAll('button, a[href]')[focusedAt]) || again).focus({ preventScroll: true });
 	}
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
@@ -640,9 +653,9 @@ function subsHtml(c) {
 	if (!s || !s.total) return '';
 	const rows = s.active
 		.map(
-			(a) => `<div class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
+			(a) => `<button type="button" class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
 			<span class="dot ${a.status}"></span><span class="type">${esc(a.type)}</span><span class="desc">${a.worktree ? '⑂ ' : ''}${esc(a.description)}</span>
-			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></div>`,
+			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></button>`,
 		)
 		.join('');
 	const parts = [];
@@ -650,7 +663,7 @@ function subsHtml(c) {
 	if (s.failed) parts.push(`<span class="fail">${esc(t('card.subFail', { n: s.failed }))}</span>`);
 	if (s.stopped) parts.push(`<span>${esc(t('card.subStop', { n: s.stopped }))}</span>`);
 	parts.push(`<span>${esc(t('card.subDone', { n: s.done }))}</span>`);
-	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
+	return `<div class="subs">${rows}<button type="button" class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></button></div>`;
 }
 
 /** ✓ after "Mark reviewed", until the session does anything new. */
@@ -728,7 +741,7 @@ function diffstatHtml(c) {
 	const tip = multi
 		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${tn('changes.files', r.files)}`).join('\n')
 		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</span>`;
+	return `<button type="button" class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</button>`;
 }
 
 // ---------- base branch (plan changes-view P7) ----------
@@ -944,12 +957,12 @@ async function showRunLog(id, title) {
 	}
 	$('#logTitle').textContent = title || t('auto.log');
 	$('#logText').textContent = text || t('auto.emptyLog');
-	$('#logModal').hidden = false;
+	openModal($('#logModal'));
 	$('#logText').scrollTop = $('#logText').scrollHeight;
 	$('#logClose').focus();
 }
-$('#logClose').addEventListener('click', () => ($('#logModal').hidden = true));
-$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && ($('#logModal').hidden = true));
+$('#logClose').addEventListener('click', () => closeModal($('#logModal')));
+$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && closeModal($('#logModal')));
 // One handler for the drawer, In Review and Settings: the user's OK, the log, Run again.
 document.addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-autodec], [data-runlog], [data-rerun]');
@@ -983,7 +996,7 @@ function cardHtml(c, inPane) {
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
 		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
@@ -1107,7 +1120,7 @@ let drawerLabels = null;
 let drawerLabelsKey = null;
 let labelPending = null; // { key, seq } while a change waits for its save or is being saved
 let labelSeq = 0;
-let labelTimer = null;
+const labelTimers = new Map(); // per card key: a change on another card must not cancel this card's save (CR-51)
 function syncDrawerLabels(c) {
 	if (!drawerLabels) drawerLabels = labelInput($('#dLabels'), { onChange: queueLabelSave, label: t('label.title') });
 	// The poll must not reset what the user is typing or what is still being saved.
@@ -1121,8 +1134,9 @@ function queueLabelSave(list) {
 	const key = drawerLabelsKey;
 	const seq = ++labelSeq;
 	labelPending = { key, seq };
-	clearTimeout(labelTimer);
-	labelTimer = setTimeout(async () => {
+	clearTimeout(labelTimers.get(key));
+	labelTimers.set(key, setTimeout(async () => {
+		labelTimers.delete(key);
 		const c = cardByKey(key);
 		try {
 			const r = await api(`/api/cards/${encodeURIComponent(key)}/labels`, { method: 'PUT', body: { labels: list } });
@@ -1134,7 +1148,7 @@ function queueLabelSave(list) {
 			if (labelPending && labelPending.seq === seq) labelPending = null;
 			if (c && drawerLabelsKey === key) drawerLabels.set(c.labels || []); // show what the board really has
 		}
-	}, 300);
+	}, 300));
 }
 
 // ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
@@ -1210,7 +1224,7 @@ async function drawerAct(act) {
 				title: t('ask.title'),
 				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
 				body: t('ask.prompt'),
-				choices: picks.map((id) => ({ value: id, label: AGENT_LABEL[id] })),
+				choices: picks.map((id) => ({ value: id, label: AGENT_LABELS[id] })),
 				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
 				choicesLabel: t('ask.reviewer'),
 				confirm: t('ask.send'),
@@ -1279,6 +1293,49 @@ async function removeSession(c) {
 	}
 }
 
+// ---------- modal dialogs: focus trap, Esc and focus return (CR-44) ----------
+const modalStack = []; // open modals, the top one last: only the top one takes Tab and Esc
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
+/**
+ * Shows a .modal-backdrop as a modal dialog. Tab stays inside it; Esc calls onEscape (default: closeModal);
+ * onKey sees the other keys first. closeModal returns the focus to the element that had it before.
+ */
+function openModal(el, { onEscape, onKey } = {}) {
+	if (modalStack.some((m) => m.el === el)) return;
+	const entry = { el, opener: document.activeElement };
+	entry.keys = (e) => {
+		if (modalStack[modalStack.length - 1] !== entry || e.isComposing) return;
+		if (e.key === 'Escape') {
+			// An open label list closes first (labelInput handles that Esc).
+			if (document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return;
+			e.preventDefault();
+			e.stopPropagation();
+			return onEscape ? onEscape() : closeModal(el);
+		}
+		if (onKey && onKey(e)) return;
+		if (e.key !== 'Tab') return;
+		const items = [...el.querySelectorAll(FOCUSABLE)].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
+		if (!items.length) return;
+		const at = items.indexOf(document.activeElement);
+		const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+		e.preventDefault();
+		items[next].focus();
+	};
+	// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
+	document.addEventListener('keydown', entry.keys, true);
+	modalStack.push(entry);
+	el.hidden = false;
+}
+function closeModal(el) {
+	el.hidden = true;
+	const at = modalStack.findIndex((m) => m.el === el);
+	if (at < 0) return;
+	const [entry] = modalStack.splice(at, 1);
+	document.removeEventListener('keydown', entry.keys, true);
+	// The opener may be gone by now (a re-rendered list).
+	if (entry.opener && entry.opener.isConnected && entry.opener.focus) entry.opener.focus();
+}
+
 // ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
 let dialogQueue = Promise.resolve();
 /**
@@ -1295,7 +1352,6 @@ function askDialog(opts) {
 		new Promise((resolve) => {
 			const m = $('#askModal');
 			const form = $('#askForm');
-			const opener = document.activeElement;
 			const input = opts.input && (opts.input.multiline ? $('#askMulti') : $('#askText'));
 			const required = !opts.input || opts.input.required !== false;
 			$('#askTitle').textContent = opts.title || t('dlg.confirmTitle');
@@ -1336,13 +1392,10 @@ function askDialog(opts) {
 			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
 			sync();
 			const done = (v) => {
-				m.hidden = true;
 				form.removeEventListener('submit', onSubmit);
 				cancel.removeEventListener('click', onCancel);
-				document.removeEventListener('keydown', onKey, true);
 				if (input) input.removeEventListener('input', sync);
-				// A confirm that destroys something gets no default focus on its confirm button; the opener may be gone by now.
-				if (opener && opener.isConnected && opener.focus) opener.focus();
+				closeModal(m);
 				resolve(v);
 			};
 			const onSubmit = (e) => {
@@ -1354,31 +1407,19 @@ function askDialog(opts) {
 				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
 			};
 			const onCancel = () => done(null);
-			// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
 			const onKey = (e) => {
-				if (e.key === 'Escape') {
-					e.preventDefault();
-					e.stopPropagation();
-					return onCancel();
-				}
 				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target === input) {
 					e.preventDefault();
-					return form.requestSubmit();
+					form.requestSubmit();
+					return true;
 				}
-				if (e.key !== 'Tab') return;
-				const items = [...form.querySelectorAll('input, textarea, button')].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
-				if (!items.length) return;
-				const at = items.indexOf(document.activeElement);
-				const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
-				e.preventDefault();
-				items[next].focus();
 			};
 			form.addEventListener('submit', onSubmit);
 			cancel.addEventListener('click', onCancel);
-			document.addEventListener('keydown', onKey, true);
 			if (input) input.addEventListener('input', sync);
-			m.hidden = false;
+			openModal(m, { onEscape: onCancel, onKey });
 			if (input) input.focus();
+			// A confirm that destroys something gets no default focus on its confirm button.
 			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
 			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
 		});
@@ -1421,8 +1462,9 @@ function showTab(tab) {
 	if (tab === 'changes') renderChanges(c);
 }
 
-// Changes tab (plan changes-view P1). Board polls re-render the tab; git is asked again only after CHANGES_TTL.
+// Changes tab (plan changes-view P1). Board polls re-read the open tab, but only after CHANGES_TTL.
 const CHANGES_TTL = 10000;
+let changesPolling = false;
 let changesMode = store.get('cb_changes_mode', 'branch');
 let changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
 async function renderChanges(c, force) {
@@ -1699,9 +1741,14 @@ function renderSpec(c, draft, quiet) {
 		};
 	if ($('#specCopy'))
 		$('#specCopy').onclick = async () => {
-			await save().catch(() => {});
-			await navigator.clipboard.writeText(specMessage(formSpec()));
-			$('#specMsg').textContent = t('spec.copied');
+			// The copy still helps when the save fails, but the user must see that the board kept the old spec (CR-49).
+			const saveErr = await save().then(() => null, (e) => e);
+			try {
+				await navigator.clipboard.writeText(specMessage(formSpec()));
+			} catch (e) {
+				return ($('#specMsg').textContent = t('spec.copyFail', { msg: e.message }));
+			}
+			$('#specMsg').textContent = saveErr ? t('spec.copiedNotSaved', { msg: saveErr.message }) : t('spec.copied');
 		};
 	const dr = $('#specDraft');
 	if (dr)
@@ -2002,6 +2049,7 @@ function closePane(id) {
 	const p = panes.get(id);
 	if (!p) return;
 	disconnect(p);
+	if (p.resizer) p.resizer.disconnect();
 	if (p.term) p.term.dispose();
 	panes.delete(id);
 	layout = replaceNode(layout, id, () => null);
@@ -2492,7 +2540,7 @@ function ensureTerm(p) {
 		cursorBlink: true,
 		allowProposedApi: true,
 		scrollback: 8000,
-		theme: { background: '#0f0f10' },
+		theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim() || '#0f0f10' },
 	});
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
@@ -2502,8 +2550,9 @@ function ensureTerm(p) {
 	term.onResize(({ cols, rows }) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'resize', cols, rows })));
 	term.attachCustomKeyEventHandler((e) => termKeys(e, p, send));
 	term.textarea.addEventListener('focus', () => focusPane(p.id, false));
-	new ResizeObserver(() => requestAnimationFrame(() => fitPane(p))).observe($('.pane-term', p.el));
-	Object.assign(p, { term, fit });
+	const resizer = new ResizeObserver(() => requestAnimationFrame(() => fitPane(p)));
+	resizer.observe($('.pane-term', p.el));
+	Object.assign(p, { term, fit, resizer });
 }
 
 // Panel shortcuts use ⌘ on macOS and Ctrl elsewhere (⌘⌥ / Ctrl+Alt + arrows to move focus).
@@ -2700,7 +2749,59 @@ function disconnect(p) {
 	}
 }
 
-function connectPane(p, restoring, confirmed) {
+/**
+ * The confirms before a card session opens, in order: a second Codex writer, an observed session open elsewhere, an
+ * agent's proposed task. Returns { force, proposed }, or null after it drew the pane's stop or error overlay.
+ */
+async function preflight(p, c, mode) {
+	const opts = () => terminalOptions(cardByKey(p.key));
+	const stop = () => (overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label), null);
+	let force = false;
+	let proposed = false;
+	if (!c) return { force, proposed };
+	// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
+	if (mode === 'resume' && c.agent === 'codex') {
+		let r;
+		try {
+			r = await api(`/api/cards/${encodeURIComponent(c.key)}/writer`);
+		} catch (err) {
+			// Fail closed (CR-42): a failed check never becomes force=1; Reconnect runs the check again.
+			overlay(p, () => t('pane.writerCheckFailed', { msg: err.message }), () => t('pane.reconnect'));
+			return null;
+		}
+		if (r.writer) {
+			const ok = await askDialog({
+				title: t('pane.observedTitle'),
+				body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
+				confirm: t('pane.observedOpen'),
+				danger: true,
+			});
+			if (!ok) return stop();
+			force = true;
+		}
+	}
+	// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
+	if (mode === 'resume' && observedUi(c)) {
+		const ok = await askDialog({
+			title: t('pane.observedTitle'),
+			body: t('pane.observedWriters'),
+			confirm: t('pane.observedOpen'),
+			remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
+		});
+		if (!ok) return stop();
+	}
+	// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
+	if (mode === 'start' && c.proposedBy) {
+		const sp = c.spec || {};
+		const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+		const ok = await askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') });
+		if (!ok) return stop();
+		proposed = true;
+	}
+	return { force, proposed };
+}
+
+async function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'empty') return showPicker(p);
 	if (p.kind === 'changes') {
 		overlay(p, null);
@@ -2716,62 +2817,11 @@ function connectPane(p, restoring, confirmed) {
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 		mode = p.trustStep ? 'trust' : o.mode;
-		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
-		if (mode === 'resume' && c && c.agent === 'codex') {
-			if (p.writerChecked !== c.key) {
-				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then(
-						(r) =>
-							r.writer &&
-							askDialog({
-								title: t('pane.observedTitle'),
-								body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
-								confirm: t('pane.observedOpen'),
-								danger: true,
-							}).then((ok) => !ok),
-					)
-					.then((stop) => {
-						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-						p.writerChecked = c.key;
-						connectPane(p, restoring, true);
-					}, () => ((p.writerChecked = c.key), connectPane(p, restoring, true)));
-				return;
-			}
-			p.writerChecked = null;
-			force = true;
-		}
-		// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
-		if (mode === 'resume' && c && observedUi(c)) {
-			if (p.observedChecked !== c.key) {
-				askDialog({
-					title: t('pane.observedTitle'),
-					body: t('pane.observedWriters'),
-					confirm: t('pane.observedOpen'),
-					remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
-				}).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.observedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.observedChecked = null;
-		}
-		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
-		if (mode === 'start' && c && c.proposedBy) {
-			if (p.proposedChecked !== c.key) {
-				const sp = c.spec || {};
-				const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
-				askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') }).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.proposedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.proposedChecked = null;
-			proposed = true;
-		}
+		// A newer connect, or a closed pane, wins over a confirm still open from this one.
+		const seq = (p.connectSeq = (p.connectSeq || 0) + 1);
+		const pre = await preflight(p, c, mode);
+		if (!pre || p.connectSeq !== seq || panes.get(p.id) !== p) return;
+		({ force, proposed } = pre);
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -3284,6 +3334,7 @@ function probeTerminals(ms = 500) {
 function dropLocalPanes() {
 	for (const p of panes.values()) {
 		disconnect(p);
+		if (p.resizer) p.resizer.disconnect();
 		if (p.term) p.term.dispose();
 	}
 	panes.clear();
@@ -3437,6 +3488,7 @@ document.addEventListener(
 	'keydown',
 	(e) => {
 		if (!$('#askModal').hidden) return; // askDialog has its own key handling
+		if (e.key === 'Escape' && modalStack.length) return; // the open modal closes first (openModal)
 		const k = isPanelKey(e);
 		if (k === 'toggle') {
 			e.preventDefault();
@@ -3461,7 +3513,6 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleChangesPane();
 		}
-		if (e.key === 'Escape' && !$('#logModal').hidden) return ($('#logModal').hidden = true);
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
 		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
@@ -3469,7 +3520,7 @@ document.addEventListener(
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -3501,6 +3552,10 @@ document.addEventListener('keydown', (e) => {
 // =====================================================================================
 // Inbox, comms, help
 // =====================================================================================
+let inboxHtml = '';
+let inboxComposing = false;
+$('#inboxList').addEventListener('compositionstart', () => (inboxComposing = true));
+$('#inboxList').addEventListener('compositionend', () => (inboxComposing = false));
 function renderInbox() {
 	const items = board.inbox || [];
 	const badge = $('#inboxCount');
@@ -3522,9 +3577,6 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
-	// The list re-renders on every refresh: keep a half-typed answer and its focus (Phase 4 ask_user).
-	const typed = new Map([...$('#inboxList').querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
-	const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.answerText : null;
 	const acts = (i) =>
 		i.run
 			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
@@ -3535,7 +3587,7 @@ function renderInbox() {
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
 			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
 				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
-	$('#inboxList').innerHTML =
+	const html =
 		items
 			.map(
 				(i) => `<div class="inbox-item">
@@ -3546,9 +3598,14 @@ function renderInbox() {
 		</div>`,
 			)
 			.join('') || `<div class="empty">${esc(t('inbox.empty'))}</div>`;
-	for (const x of $('#inboxList').querySelectorAll('textarea[data-answer-text]')) {
-		x.value = typed.get(x.dataset.answerText) || '';
-		if (x.dataset.answerText === focused) x.focus();
+	const list = $('#inboxList');
+	// A rebuild under the user's typing moves the caret and breaks Korean IME composition (CR-41): wait until they leave the box.
+	const typing = inboxComposing || (document.activeElement && list.contains(document.activeElement) && document.activeElement.matches('textarea'));
+	if (html !== inboxHtml && !typing) {
+		// Keep a half-typed answer across the rebuild (Phase 4 ask_user).
+		const typed = new Map([...list.querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
+		list.innerHTML = inboxHtml = html;
+		for (const x of list.querySelectorAll('textarea[data-answer-text]')) x.value = typed.get(x.dataset.answerText) || '';
 	}
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
@@ -3557,7 +3614,11 @@ $('#inboxList').addEventListener('click', async (e) => {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
-		await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		try {
+			await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		} catch (err) {
+			toast(err.message);
+		}
 		refresh();
 	} else if (e.target.dataset.allow || e.target.dataset.block || e.target.dataset.answer) {
 		// Phase 4: the user's side of agent messages. An answer goes to the asking session only.
@@ -3801,6 +3862,25 @@ function renderHooks() {
 		})
 		.join('') + `<div class="muted small">${esc(t('hook.agentsNote'))}</div>`;
 }
+/** Two-click buttons (D1, W9): the first click arms one; it disarms after ARM_MS or when it loses the focus (CR-48). */
+const ARM_MS = 4000;
+function arm(b, label, danger) {
+	const before = { text: b.textContent, danger: b.classList.contains('danger') };
+	b.dataset.armed = '1';
+	b.textContent = label;
+	if (danger) b.classList.add('danger');
+	const disarm = () => {
+		clearTimeout(timer);
+		b.removeEventListener('blur', disarm);
+		// A button that runs now, or a list drawn again, has nothing to restore.
+		if (!b.isConnected || b.disabled || !b.dataset.armed) return;
+		delete b.dataset.armed;
+		b.textContent = before.text;
+		b.classList.toggle('danger', before.danger);
+	};
+	const timer = setTimeout(disarm, ARM_MS);
+	b.addEventListener('blur', disarm);
+}
 $('#setHooks').addEventListener('click', async (e) => {
 	const show = e.target.closest('[data-hook-show]');
 	if (show) {
@@ -3815,8 +3895,8 @@ $('#setHooks').addEventListener('click', async (e) => {
 		hookOpen.add(b.dataset.hook);
 		renderHooks();
 		const again = $(`#setHooks [data-hook="${b.dataset.hook}"]`);
-		again.dataset.armed = '1';
-		again.textContent = t('hook.confirm');
+		again.focus(); // the redraw replaced the clicked button
+		arm(again, t('hook.confirm'));
 		return;
 	}
 	b.disabled = true;
@@ -3859,11 +3939,7 @@ $('#setMcp').addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-mcp]');
 	if (!b) return;
 	// D1: the first click arms the button (the command is shown above); the second runs the agent's CLI.
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.textContent = t('hook.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t('hook.confirm'));
 	b.disabled = true;
 	try {
 		await api('/api/mcpconfig', { method: 'POST', body: { agent: b.dataset.mcp, action: b.dataset.action } });
@@ -3910,12 +3986,7 @@ $('#setWorktrees').addEventListener('click', async (e) => {
 	// Two clicks: the first arms the button, the second removes (W9: never by itself, never by one stray click).
 	const b = e.target.closest('[data-wt]');
 	if (!b) return;
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.classList.add('danger');
-		b.textContent = t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm'), true);
 	b.disabled = true;
 	try {
 		await api('/api/worktrees/remove', { method: 'POST', body: { repo: b.dataset.repo, path: b.dataset.wt, confirm: !!b.dataset.confirm, ignoredOk: !!b.dataset.ignoredOk } });
@@ -4171,6 +4242,14 @@ window.addEventListener('langchange', () => {
 	renderHelp();
 	renderSettings();
 	renderSettingsFrame();
+	// Settings sections drawn from data already loaded (CR-50); each renderer needs its data.
+	renderAppSettings();
+	if (hostsData) renderHosts();
+	if (agentsData) renderAgents();
+	if (hookData) renderHooks();
+	if (mcpData) renderMcp();
+	if (wtData) renderWorktrees();
+	if (autoData) renderAutomations(), renderScripts();
 	renderTemplates();
 	renderTplChips();
 	renderAgentsMenu();
@@ -4331,7 +4410,7 @@ function openConverse(fromKey, toKey, text) {
 	$('#cvTo').value = (list.find((c) => c.key === toKey && c.key !== from.key) || list.find((c) => c.key !== from.key) || list[0]).key;
 	$('#converseForm').message.value = text || '';
 	$('#cvError').textContent = '';
-	$('#converseModal').hidden = false;
+	openModal($('#converseModal'));
 	syncConverse();
 	setTimeout(() => $('#converseForm').message.focus(), 0);
 }
@@ -4396,7 +4475,7 @@ $('#converseForm').addEventListener('submit', async (e) => {
 			await api('/api/converse', { method: 'POST', body });
 			toast(t('converse.sentToast'));
 		}
-		$('#converseModal').hidden = true;
+		closeModal($('#converseModal'));
 	} catch (err) {
 		$('#cvError').textContent = err.message;
 	} finally {
@@ -4496,7 +4575,6 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
-const AGENT_LABEL = AGENT_LABELS;
 /** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
 function openAndStart(key) {
 	if (popped) return toTerminals({ type: 'open', key, start: true });
@@ -4789,10 +4867,15 @@ $('#setTemplates').addEventListener('click', async (e) => {
 			if (bad) return;
 			const automation = d.check.trim() || d.review ? { check: d.check, sendFailures: d.sendFailures, review: d.review || null } : null;
 			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null, automation };
+			// A second click before the answer would create the template twice (CR-43).
+			const btn = q('data-ted-save');
+			btn.disabled = true;
 			try {
 				await api(tplEdit.id ? `/api/templates/${encodeURIComponent(tplEdit.id)}` : '/api/templates', { method: tplEdit.id ? 'PUT' : 'POST', body });
 			} catch (err) {
 				return ($('#tedError').textContent = err.message);
+			} finally {
+				btn.disabled = false;
 			}
 			tplEdit = null;
 			toast(t('tplset.saved'));
@@ -4875,7 +4958,7 @@ function syncAgent() {
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
-	$('#newModal').hidden = false;
+	openModal($('#newModal'));
 	$('#newError').textContent = '';
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
@@ -4912,6 +4995,9 @@ $('#newForm').addEventListener('submit', async (e) => {
 	if (!body.worktree) delete body.submodules;
 	if (body.agent !== 'claude') body.permissionMode = '';
 	if (tplChosen) body.templateId = tplChosen; // its review automation follows the card (ADR 0004 A7)
+	// A second click before the answer would add the card twice (CR-43).
+	const submits = [...e.target.querySelectorAll('button[type="submit"]')];
+	for (const b of submits) b.disabled = true;
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
@@ -4922,7 +5008,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 		$('#newAdv').open = false;
 		syncFindRepo();
 		syncAgent();
-		$('#newModal').hidden = true;
+		closeModal($('#newModal'));
 		await refresh();
 		const key = 'card:' + card.id;
 		if (startNow) openAndStart(key);
@@ -4930,16 +5016,28 @@ $('#newForm').addEventListener('submit', async (e) => {
 		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
 		$('#newError').textContent = err.message;
+	} finally {
+		for (const b of submits) b.disabled = false;
 	}
 });
 
-document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => ($('#' + b.dataset.close).hidden = true)));
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal($('#' + b.dataset.close))));
 
 setLang(LANG);
 applyPanel();
 refresh();
 loadTemplates();
-setInterval(refresh, POLL_MS);
+// Hidden tabs skip the poll (CR-19); hook events still refresh them over the stream below. With notifications on, a
+// hidden tab still polls every HIDDEN_POLL_MS, so a new In Review item still notifies without hooks.
+const HIDDEN_POLL_MS = 30000;
+let lastPoll = 0;
+function pollTick() {
+	if (document.hidden && !(notifyOn && Date.now() - lastPoll >= HIDDEN_POLL_MS)) return;
+	lastPoll = Date.now();
+	refresh();
+}
+setInterval(pollTick, POLL_MS);
+document.addEventListener('visibilitychange', () => document.hidden || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
 if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
 
