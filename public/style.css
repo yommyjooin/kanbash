@@ -2924,3 +2924,50 @@ details.adv > summary:focus-visible {
 .ted-foot {
 	gap: 8px;
 }
+
+/* Automations (ADR 0004): run tables, the log dialog, the template block */
+.auto-acts {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+.auto-runs td .mono {
+	word-break: break-all;
+}
+.auto-runs td:nth-child(3),
+.auto-runs td:nth-child(4) {
+	white-space: nowrap;
+}
+.auto-cmd {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: calc(100% - 90px);
+}
+.script-head b {
+	flex: none;
+}
+.script-head .mono {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.log-pre.pre {
+	max-height: 70vh;
+	min-height: 120px;
+}
+.ted-auto {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border);
+}
+.ted-auto label {
+	margin-bottom: 0;
+}
+.ted-auto p {
+	margin: 0;
+}

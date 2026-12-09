@@ -52,8 +52,9 @@ Settings has two panes. The left list holds the groups. The sections of the chos
 | --- | --- |
 | General | Language, Layout, Changes view, Editor |
 | Agents | Agents, Connect status, Connect messages |
-| Repositories and worktrees | Repository folders, Worktrees |
+| Repositories and worktrees | Repository folders, Worktrees, Repository commands |
 | Templates | Task templates |
+| Automations | The on/off switch, allowed commands, last runs |
 | App and data | Install as app, Hosting, Board data folder |
 
 The search box at the top filters all groups by section title and help text, in both languages. While you search, the right pane shows each matching section with its group name. Esc clears the search. Below 900 px the group list becomes a row above the sections. Arrow keys move between groups. Enter opens one.
@@ -566,6 +567,51 @@ A template holds: name, purpose, agent, mode, labels, goal, the four lists (Done
 | POST | `/api/templates/:id/reset?lang=` | Reset a built-in template. 400 `not-built-in` otherwise |
 
 Bad input gives 400 `bad-template`: no name, name over 40 characters, a list over 30 lines, a line over 300 characters, or bad labels.
+
+A template can also hold an automation (see Automations): a check command, "send failures to the agent", and a reviewer. A card made from a template keeps the template id.
+
+## Automations
+
+The board can run your own commands at three moments of a task. Design and rules: `docs/adr/0004-automations-on-state-changes.md`.
+
+| When | Command | Where it is set | Where it runs | Time limit |
+| --- | --- | --- | --- | --- |
+| Start: the worktree exists, the agent has not started | Repository start command | Settings → Repositories and worktrees → Repository commands | The task's terminal pane, before the agent | 10 min |
+| In Review: the task reports a new `result:` line | Template check command | Settings → Templates → Edit | The task's worktree, else its folder | 15 min |
+| Remove: before the worktree is deleted | Repository cleanup command | Settings → Repositories and worktrees → Repository commands | The task's worktree | 2 min |
+
+Safety rules:
+
+1. Commands come only from the board data. The board never reads a command from a file in a repository.
+2. Automations are off by default. One switch turns all of them on or off: Settings → Automations.
+3. A command runs by itself only when you allowed its exact text. A new or changed text asks first: Allow once, Always allow or Skip.
+4. The start command asks in the pane. A check asks on the card, in the drawer and in In Review. A cleanup command that is not allowed is skipped, and Remove says so.
+5. A command runs with your login shell and environment. At the time limit the board stops the command and its child processes.
+6. Output goes to `<data folder>/runs/<run id>.log` (owner-only, at most 1 MB, the end is kept). The board keeps the last 200 runs.
+7. One command runs at a time per task and moment.
+
+What happens after a check:
+
+- Pass: a green "✓ check" chip. When the template names a reviewer, the board asks it once for this `result:` line, as the Ask button does. The review card waits in Backlog.
+- Fail: a red "✗ check" chip. When the template says so, the board types the last 60 lines into the session. This works for a live hosted task and for a Claude background session.
+
+A failed start command asks: start the agent anyway, or stop. A failed cleanup command never stops the removal.
+
+To turn it on:
+
+1. Open Settings → Automations and turn on automations.
+2. Add a start or cleanup command in Settings → Repositories and worktrees, or a check in a template.
+3. Start a task. Allow the command when the board asks.
+
+The drawer's Overview tab lists the runs of the task: when, command, state, time, View log and Run again.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| GET | `/api/automations` | — | `{ enabled, repos, allowed, texts, known, runs }` |
+| PUT | `/api/automations` | `{ enabled }`, `{ repo, start, cleanup }` or `{ forget: sha }` | 200; 400 `bad-command` (over 2000 characters or a NUL) |
+| POST | `/api/cards/:key/automation` | `{ run, decision: once \| always \| skip }` | 200; 404 `no-run`; 409 `not-waiting` |
+| GET | `/api/runs/:id/log` | — | Text, the last 64 KB; 404 |
+| POST | `/api/cards/:key/automation/rerun` | `{ trigger: review \| start }` | 201 `{ run }` |
 
 ## New task form
 

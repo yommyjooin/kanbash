@@ -224,10 +224,26 @@
 						<div id="setWorktrees"></div>
 						<div class="row-end"><button type="button" class="btn small" id="setWtFresh" data-i18n="inv.refresh">다시 읽기</button></div>
 					</section>
+					<section data-group="repos" data-sec="scripts">
+						<h3 data-i18n="auto.scriptsTitle">저장소 명령</h3>
+						<p class="muted small" data-i18n="auto.scriptsHelp"></p>
+						<div id="setScripts"></div>
+					</section>
 					<section data-group="templates" data-sec="templates">
 						<h3 data-i18n="tplset.title">템플릿</h3>
 						<p class="muted small" data-i18n="tplset.help"></p>
 						<div id="setTemplates"></div>
+					</section>
+					<section data-group="automations" data-sec="automations">
+						<h3 data-i18n="auto.title">자동 실행</h3>
+						<p class="muted small" data-i18n="auto.help"></p>
+						<label class="toggle"><input type="checkbox" id="setAutoOn" /> <span data-i18n="auto.on">자동 실행 켜기</span></label>
+						<div class="notice" data-i18n="auto.warn"></div>
+						<h4 data-i18n="auto.allowed">허용한 명령</h4>
+						<p class="muted small" data-i18n="auto.allowedHelp"></p>
+						<div id="setAllowed"></div>
+						<h4 data-i18n="auto.runs">최근 실행</h4>
+						<div id="setRuns"></div>
 					</section>
 					<section data-group="app" data-sec="app">
 						<h3 data-i18n="app.title">앱으로 설치</h3>
@@ -401,6 +417,14 @@
 					<button type="submit" class="btn primary h10" id="askOk"></button>
 				</div>
 			</form>
+		</div>
+
+		<!-- The log of one automation run (ADR 0004 A5): its last 64 KB -->
+		<div class="modal-backdrop dlg-backdrop" id="logModal" hidden>
+			<div class="modal log-modal" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+				<div class="modal-head"><div class="title" id="logTitle"></div><button type="button" class="btn icon" id="logClose" data-i18n-aria-label="misc.close" aria-label="Close">✕</button></div>
+				<pre class="pre log-pre" id="logText"></pre>
+			</div>
 		</div>
 
 		<!-- Menu of one pane's secondary actions (opened by the pane head's ⋯) -->

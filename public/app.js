@@ -109,6 +109,7 @@ async function refresh() {
 			detailKey = c.key;
 			detailJob = c.jobId || detailJob;
 			renderDrawerHead(c);
+			syncAutoSec(c);
 		}
 	}
 	if (firstLoad) {
@@ -878,6 +879,97 @@ function kindLabel(c) {
 	if (observedUi(c)) return t('origin.cli');
 	return I18N.ko['kind.' + c.kind] ? t('kind.' + c.kind) : c.kind;
 }
+// ---------- automations (ADR 0004): chip, drawer section, log, the user's OK ----------
+const autoTrig = (r) => t('auto.trig.' + r.trigger);
+/** The chip next to the state chip: ⚙ running, ✓ passed, ✗ failed, ⏸ waiting for the user's OK, or "off". */
+function autoChip(c) {
+	const r = c.auto;
+	if (!r) return '';
+	const tip = r.cmd ? `${autoTrig(r)}: ${r.cmd}` : autoTrig(r);
+	if (r.state === 'running') return `<span class="chip working" title="${esc(tip)}">⚙ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'waiting') return `<span class="chip needs" title="${esc(tip)}">⏸ ${esc(t('auto.waiting'))}</span>`;
+	if (r.state === 'ok' && r.cmd) return `<span class="chip done" title="${esc(tip)}">✓ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'fail' || r.state === 'timeout') return `<span class="chip failed" title="${esc(tip)}">✗ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'skipped' && r.note === 'off') return `<span class="chip" title="${esc(t('auto.offTip'))}">${esc(t('auto.off'))}</span>`;
+	return '';
+}
+const AUTO_CHIP = { running: 'working', waiting: 'needs', ok: 'done', fail: 'failed', timeout: 'failed', skipped: '' };
+function autoStateChip(r) {
+	const label = r.state === 'skipped' && r.note === 'off' ? t('auto.off') : t('auto.state.' + r.state);
+	return `<span class="chip ${AUTO_CHIP[r.state] || ''}">${esc(label)}</span>`;
+}
+function autoSpan(r) {
+	if (!r.startedAt) return '—';
+	const ms = Date.parse(r.endedAt || new Date().toISOString()) - Date.parse(r.startedAt);
+	return ms < 60000 ? t('auto.sec', { n: Math.max(0, Math.round(ms / 1000)) }) : t('auto.min', { n: Math.round(ms / 60000) });
+}
+/** The buttons of a run: the user's OK when it waits, its log once it ran, Run again for a check or a start command. */
+function autoActs(key, r, small = true) {
+	const b = (attrs, label, primary) => `<button type="button" class="btn${small ? ' small' : ''}${primary ? ' primary' : ''}" data-key="${esc(key)}" data-run="${esc(r.id)}" ${attrs}>${esc(label)}</button>`;
+	if (r.state === 'waiting') return b('data-autodec="once"', t('auto.once'), true) + b('data-autodec="always"', t('auto.always')) + b('data-autodec="skip"', t('auto.skip'));
+	const out = [];
+	if (r.startedAt) out.push(b('data-runlog="1"', t('auto.viewLog')));
+	if (r.cmd && r.state !== 'running' && (r.trigger === 'review' || r.trigger === 'start')) out.push(b(`data-rerun="${r.trigger}"`, t('auto.rerun')));
+	return out.join('');
+}
+function autoSecHtml(c) {
+	const runs = c.autoRuns || [];
+	if (!runs.length) return '<div id="ovAuto"></div>';
+	const cmd = (r) => (r.cmd ? `<span class="mono">${esc(r.cmd)}</span>` : r.ask ? esc(t('auto.asked', { agent: agentLabel(r.ask.agent) })) : '—');
+	return `<div class="sec" id="ovAuto"><h3>${esc(t('auto.secTitle'))}</h3><table class="list auto-runs"><tr><th>${esc(t('auto.thTrigger'))}</th><th>${esc(t('auto.thCommand'))}</th><th>${esc(t('drawer.status'))}</th><th>${esc(t('auto.thTime'))}</th><th></th></tr>${runs
+		.map(
+			(r) =>
+				`<tr><td>${esc(autoTrig(r))}</td><td>${cmd(r)}${r.sent && r.sent !== 'no-session' ? `<div class="muted small">${esc(t('auto.sent'))}</div>` : r.sent === 'no-session' ? `<div class="muted small">${esc(t('auto.notSent'))}</div>` : ''}</td><td>${autoStateChip(r)}${r.exit !== null && r.exit !== undefined && r.state === 'fail' ? ` <span class="muted small">exit ${esc(String(r.exit))}</span>` : ''}</td><td title="${esc(r.at ? new Date(r.at).toLocaleString(LANG) : '')}">${esc(autoSpan(r))}</td><td><div class="auto-acts">${autoActs(c.key, r)}</div></td></tr>`,
+		)
+		.join('')}</table></div>`;
+}
+/** Board polls keep the drawer's Automations section current; the rest of the Overview stays as it was drawn. */
+function syncAutoSec(c) {
+	const el = $('#ovAuto');
+	if (!el || activeTab !== 'overview') return;
+	const html = autoSecHtml(c);
+	if (el.dataset.html !== html) {
+		el.outerHTML = html;
+		$('#ovAuto').dataset.html = html;
+	}
+}
+async function showRunLog(id, title) {
+	let text;
+	try {
+		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`);
+		if (!res.ok) throw new Error(t('auto.noLog'));
+		text = await res.text();
+	} catch (err) {
+		return toast(err.message);
+	}
+	$('#logTitle').textContent = title || t('auto.log');
+	$('#logText').textContent = text || t('auto.emptyLog');
+	$('#logModal').hidden = false;
+	$('#logText').scrollTop = $('#logText').scrollHeight;
+	$('#logClose').focus();
+}
+$('#logClose').addEventListener('click', () => ($('#logModal').hidden = true));
+$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && ($('#logModal').hidden = true));
+// One handler for the drawer, In Review and Settings: the user's OK, the log, Run again.
+document.addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-autodec], [data-runlog], [data-rerun]');
+	if (!b) return;
+	const key = b.dataset.key;
+	if (b.dataset.runlog) {
+		const r = (cardByKey(key) && (cardByKey(key).autoRuns || []).find((x) => x.id === b.dataset.run)) || (autoData && autoData.runs.find((x) => x.id === b.dataset.run));
+		return showRunLog(b.dataset.run, r ? `${autoTrig(r)} · ${r.cmd.split('\n')[0]}` : '');
+	}
+	b.disabled = true;
+	try {
+		if (b.dataset.autodec) await api(`/api/cards/${encodeURIComponent(key)}/automation`, { method: 'POST', body: { run: b.dataset.run, decision: b.dataset.autodec } });
+		else await api(`/api/cards/${encodeURIComponent(key)}/automation/rerun`, { method: 'POST', body: { trigger: b.dataset.rerun } });
+	} catch (err) {
+		toast(err.message);
+	}
+	b.disabled = false;
+	refresh();
+});
+
 function cardHtml(c, inPane) {
 	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
 	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
@@ -893,7 +985,7 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
@@ -1452,6 +1544,7 @@ function renderOverview(c) {
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
+		${autoSecHtml(c)}
 		<div class="sec"><h3>${esc(t('drawer.doing'))}</h3><div>${esc(s.doing || c.detail || c.lastPrompt || '—')}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
@@ -2539,6 +2632,27 @@ function overlay(p, text, buttonLabel, bottom) {
 	p.redrawOverlay = draw;
 }
 
+/** ADR 0004 A6: a question from the start path (allow the start command; go on after it failed), under the output. */
+const PANE_CHOICES = { allow: [['once', 'auto.once'], ['always', 'auto.always'], ['skip', 'auto.skip']], failed: [['start', 'auto.startAnyway'], ['stop', 'auto.stop']] };
+function paneChoice(p, sock, msg) {
+	const opts = PANE_CHOICES[msg.kind];
+	if (!opts) return;
+	const ov = $('.pane-overlay', p.el);
+	ov.classList.add('bottom');
+	ov.hidden = false;
+	ov.onclick = (e) => {
+		const b = e.target.closest('[data-choice]');
+		if (!b) return;
+		if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'choice', id: msg.id, value: b.dataset.choice }));
+		overlay(p, null);
+		p.term.focus();
+	};
+	const draw = () => (ov.innerHTML = `<div>${esc(t(msg.kind === 'allow' ? 'auto.paneAllow' : 'auto.paneFailed'))}</div>${opts.map(([v, k], i) => `<button type="button" class="btn${i ? ' ghost' : ''}" data-choice="${v}">${esc(t(k))}</button>`).join('')}`);
+	draw();
+	p.redrawOverlay = draw;
+	$('[data-choice]', ov).focus();
+}
+
 function disconnect(p) {
 	if (p.ws) {
 		p.ws.onclose = null;
@@ -2654,6 +2768,7 @@ function connectPane(p, restoring, confirmed) {
 			}
 		}
 		else if (msg.type === 'job') p.jobId = msg.id;
+		else if (msg.type === 'choice') paneChoice(p, sock, msg);
 		else if (msg.type === 'exit') (p.exitCode = msg.code), p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
 	};
 	sock.onclose = () => {
@@ -3297,6 +3412,7 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleChangesPane();
 		}
+		if (e.key === 'Escape' && !$('#logModal').hidden) return ($('#logModal').hidden = true);
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
 		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
@@ -3361,7 +3477,9 @@ function renderInbox() {
 	const typed = new Map([...$('#inboxList').querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
 	const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.answerText : null;
 	const acts = (i) =>
-		i.msg && i.kind === 'ask'
+		i.run
+			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
+			: i.msg && i.kind === 'ask'
 			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
 			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
 			: i.msg
@@ -3374,7 +3492,7 @@ function renderInbox() {
 				(i) => `<div class="inbox-item">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
 			<div class="muted small mono">${esc(short(i.cwd))}</div>
-			<div class="text">${esc(i.text)}</div>
+			<div class="text${i.run ? ' mono' : ''}">${esc(i.text)}</div>
 			${acts(i)}
 		</div>`,
 			)
@@ -3422,6 +3540,7 @@ const SET_GROUPS = [
 	{ id: 'agents', key: 'settings.g.agents' },
 	{ id: 'repos', key: 'settings.g.repos' },
 	{ id: 'templates', key: 'settings.g.templates' },
+	{ id: 'automations', key: 'settings.g.automations' },
 	{ id: 'app', key: 'settings.g.app' },
 ];
 let setGroup = (SET_GROUPS.find((g) => g.id === store.get('cb_set_group', '')) || SET_GROUPS[0]).id;
@@ -3761,6 +3880,82 @@ $('#setWorktrees').addEventListener('click', async (e) => {
 });
 $('#setWtFresh').addEventListener('click', loadWorktrees);
 
+// ---------- Settings → Automations, and the repository commands (ADR 0004) ----------
+let autoData = null;
+async function loadAutomations() {
+	try {
+		autoData = await api('/api/automations');
+		renderAutomations();
+		renderScripts();
+	} catch (e) {
+		$('#setRuns').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function renderAutomations() {
+	const d = autoData;
+	if (!d) return;
+	$('#setAutoOn').checked = d.enabled;
+	$('#setAllowed').innerHTML = d.allowed.length
+		? d.allowed.map((h) => `<div class="wt-row"><span class="${d.texts[h] ? 'mono small' : 'muted small'} auto-cmd">${esc(d.texts[h] || t('auto.gone', { sha: h.slice(0, 12) }))}</span><span class="spacer"></span><button type="button" class="btn small" data-forget="${esc(h)}">${esc(t('auto.forget'))}</button></div>`).join('')
+		: `<div class="muted small">${esc(t('auto.noneAllowed'))}</div>`;
+	$('#setRuns').innerHTML = d.runs.length
+		? `<table class="list auto-runs"><tr><th>${esc(t('auto.thTask'))}</th><th>${esc(t('auto.thTrigger'))}</th><th>${esc(t('drawer.status'))}</th><th>${esc(t('auto.thTime'))}</th><th></th></tr>${d.runs
+				.map((r) => `<tr><td title="${esc(r.cmd)}">${esc(r.name)}</td><td>${esc(autoTrig(r))}</td><td>${autoStateChip(r)}</td><td>${esc(ago(r.at))}</td><td><div class="auto-acts">${r.startedAt ? `<button type="button" class="btn small" data-key="${esc(r.cardKey)}" data-run="${esc(r.id)}" data-runlog="1">${esc(t('auto.viewLog'))}</button>` : ''}</div></td></tr>`)
+				.join('')}</table>`
+		: `<div class="muted small">${esc(t('auto.noRuns'))}</div>`;
+}
+function renderScripts() {
+	const d = autoData;
+	if (!d) return;
+	const roots = [...new Set([...d.known, ...Object.keys(d.repos)])];
+	if (!roots.length) return ($('#setScripts').innerHTML = `<div class="muted small">${esc(t('auto.noRepos'))}</div>`);
+	const got = (root) => d.repos[root] || { start: '', cleanup: '' };
+	$('#setScripts').innerHTML = roots
+		.map(
+			(root, i) => `<div class="agent-row" data-sroot="${esc(root)}"><div class="host-head script-head"><b>${esc(base(root))}</b><span class="muted small mono" title="${esc(root)}">${esc(short(root))}</span></div>
+			<label><span>${esc(t('auto.start'))}</span><textarea class="mono" rows="2" spellcheck="false" maxlength="2000" data-skind="start" placeholder="${esc(t('auto.startPh'))}" id="sstart${i}">${esc(got(root).start)}</textarea></label>
+			<label><span>${esc(t('auto.cleanup'))}</span><textarea class="mono" rows="2" spellcheck="false" maxlength="2000" data-skind="cleanup" placeholder="${esc(t('auto.cleanupPh'))}">${esc(got(root).cleanup)}</textarea></label>
+			<div class="row-between"><span class="form-error small" data-serr></span><button type="button" class="btn primary small" data-ssave="1">${esc(t('settings.save'))}</button></div></div>`,
+		)
+		.join('');
+}
+$('#setScripts').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-ssave]');
+	if (!b) return;
+	const row = b.closest('[data-sroot]');
+	const v = (k) => row.querySelector(`[data-skind="${k}"]`).value;
+	b.disabled = true;
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { repo: row.dataset.sroot, start: v('start'), cleanup: v('cleanup') } });
+		row.querySelector('[data-serr]').textContent = '';
+		toast(t('auto.scriptsSaved'));
+		renderAutomations();
+	} catch (err) {
+		row.querySelector('[data-serr]').textContent = err.message;
+	}
+	b.disabled = false;
+});
+$('#setAutoOn').addEventListener('change', async (e) => {
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { enabled: e.target.checked } });
+		renderAutomations();
+		refresh();
+	} catch (err) {
+		toast(err.message);
+		e.target.checked = !e.target.checked;
+	}
+});
+$('#setAllowed').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-forget]');
+	if (!b) return;
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { forget: b.dataset.forget } });
+		renderAutomations();
+	} catch (err) {
+		toast(err.message);
+	}
+});
+
 async function loadAgents(fresh) {
 	try {
 		agentsData = await api('/api/agents' + (fresh ? '?fresh=1' : ''));
@@ -3859,6 +4054,7 @@ $('#btnSettings').addEventListener('click', () => {
 		loadTemplates();
 		renderAppSettings();
 		loadWorktrees();
+		loadAutomations();
 		loadHooks();
 		loadMcp();
 		loadSettings();
@@ -4457,7 +4653,8 @@ function renderTemplates() {
 /** Editor values as the form holds them: lists as text, tri-state choices as '' / value. */
 function tplDraft(id) {
 	const x = templates.find((y) => y.id === id) || {};
-	return { name: x.name || '', purpose: x.purpose || '', agent: x.agent || '', mode: x.readOnly == null ? '' : x.readOnly ? 'readonly' : 'edit', worktree: x.worktree == null ? '' : x.worktree ? 'on' : 'off', labels: x.labels || [], goal: x.goal || '', dos: (x.dos || []).join('\n'), donts: (x.donts || []).join('\n'), done: (x.done || []).join('\n'), verify: (x.verify || []).join('\n'), base: x.base || '' };
+	const a = x.automation || {};
+	return { name: x.name || '', purpose: x.purpose || '', agent: x.agent || '', mode: x.readOnly == null ? '' : x.readOnly ? 'readonly' : 'edit', worktree: x.worktree == null ? '' : x.worktree ? 'on' : 'off', labels: x.labels || [], goal: x.goal || '', dos: (x.dos || []).join('\n'), donts: (x.donts || []).join('\n'), done: (x.done || []).join('\n'), verify: (x.verify || []).join('\n'), base: x.base || '', check: a.check || '', sendFailures: !!a.sendFailures, review: a.review || '' };
 }
 let tedLabels = null;
 function drawTplEditor(d) {
@@ -4478,8 +4675,13 @@ function drawTplEditor(d) {
 		${list('done', 'spec.done')}
 		<div class="grid2">${list('dos', 'spec.dos')}${list('donts', 'spec.donts')}</div>
 		${list('verify', 'spec.verify')}
-		<!-- E3 (ADR 0004): "Automations on In Review" goes here. It reads and writes template.automation (null today). -->
-		<div id="tedAutomation"></div>
+		<div id="tedAutomation" class="ted-auto">
+			<div class="ted-title">${esc(t('auto.tplTitle'))}</div>
+			<p class="muted small">${esc(t('auto.tplHelp'))}</p>
+			<label><span>${esc(t('auto.check'))}</span> <textarea id="tedCheck" class="mono" rows="2" spellcheck="false" maxlength="2000" placeholder="${esc(t('auto.checkPh'))}">${esc(d.check)}</textarea></label>
+			<label class="toggle"><input type="checkbox" id="tedSend"${d.sendFailures ? ' checked' : ''} /> <span>${esc(t('auto.sendFailures'))}</span></label>
+			<label><span>${esc(t('auto.review'))}</span> <select class="input h10" id="tedReview">${opt('', t('auto.reviewNone'), d.review)}${opt('claude', agentLabel('claude'), d.review)}${opt('codex', agentLabel('codex'), d.review)}</select></label>
+		</div>
 		<div class="form-error" id="tedError"></div>
 		<div class="row-end ted-foot"><button type="button" class="btn h10" data-ted-cancel>${esc(t('misc.cancel'))}</button><button type="button" class="btn primary h10" data-ted-save>${esc(t('settings.save'))}</button></div>
 	</div>`;
@@ -4487,7 +4689,7 @@ function drawTplEditor(d) {
 }
 function readTplEditor() {
 	const v = (id) => $('#' + id).value;
-	return { name: v('tedName'), purpose: v('tedPurpose'), agent: v('tedAgent'), mode: v('tedMode'), worktree: v('tedWorktree'), labels: tedLabels.flush(), goal: v('ted-goal'), dos: v('ted-dos'), donts: v('ted-donts'), done: v('ted-done'), verify: v('ted-verify'), base: v('tedBase').trim() };
+	return { name: v('tedName'), purpose: v('tedPurpose'), agent: v('tedAgent'), mode: v('tedMode'), worktree: v('tedWorktree'), labels: tedLabels.flush(), goal: v('ted-goal'), dos: v('ted-dos'), donts: v('ted-donts'), done: v('ted-done'), verify: v('ted-verify'), base: v('tedBase').trim(), check: v('tedCheck'), sendFailures: $('#tedSend').checked, review: v('tedReview') };
 }
 /** The server's checks, with messages in the interface language. Returns '' when the draft is fine. */
 function checkTplDraft(d) {
@@ -4503,6 +4705,7 @@ function checkTplDraft(d) {
 		if (lines.some((x) => x.length > TPL_MAX.line)) return t('tplset.err.line', { field, n: TPL_MAX.line });
 	}
 	if (d.base && (!/^[A-Za-z0-9._/-]{1,100}$/.test(d.base) || d.base.startsWith('-') || d.base.includes('..'))) return t('tplset.err.base');
+	if (d.check.length > 2000) return t('auto.err.long', { n: 2000 });
 	return '';
 }
 $('#setTemplates').addEventListener('click', async (e) => {
@@ -4525,7 +4728,8 @@ $('#setTemplates').addEventListener('click', async (e) => {
 			const bad = checkTplDraft(d);
 			$('#tedError').textContent = bad;
 			if (bad) return;
-			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null };
+			const automation = d.check.trim() || d.review ? { check: d.check, sendFailures: d.sendFailures, review: d.review || null } : null;
+			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null, automation };
 			try {
 				await api(tplEdit.id ? `/api/templates/${encodeURIComponent(tplEdit.id)}` : '/api/templates', { method: tplEdit.id ? 'PUT' : 'POST', body });
 			} catch (err) {
@@ -4648,6 +4852,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 	if (!body.worktree || !body.base) delete body.base;
 	if (!body.worktree) delete body.submodules;
 	if (body.agent !== 'claude') body.permissionMode = '';
+	if (tplChosen) body.templateId = tplChosen; // its review automation follows the card (ADR 0004 A7)
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
