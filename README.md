@@ -215,7 +215,11 @@ Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` 
 - A subagent counts as a worktree run when it was started with `isolation: "worktree"` or works in a different worktree than its parent.
 - "Group by repo" groups cards by original repository (from the transcript's `worktree-state`, or the path before `/.claude/worktrees/`).
 - A board task names its worktree and branch after its title. A title with no ASCII letter or digit (for example a Korean-only title) uses `task-<card id>`.
-- Claude asks once per repository whether to trust it. A Claude task in a repository you never opened in Claude does not start. The pane then shows **Open Claude in this folder**: accept the trust question there, leave with `/exit`, and start again. The board never answers that question for you.
+- Claude asks once per repository whether to trust it. A Claude task in a repository you never opened in Claude does not start. The pane then explains why and shows **Trust here and start**.
+  1. Click it. Claude's own trust question shows in the same pane.
+  2. Accept it. The board reads the answer in `~/.claude.json` (read only), ends that Claude, and starts the task.
+  - The board never answers the trust question and never writes `~/.claude.json`.
+- A start that fails keeps its worktree. The next start uses it again.
 
 ## Changes
 

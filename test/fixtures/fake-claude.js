@@ -1,15 +1,33 @@
 #!/usr/bin/env node
 // Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS; `--version` prints 9.9.9.
 // `mcp add|remove --scope user` edits mcpServers in $CLAUDE_CONFIG_DIR/.claude.json.
-// `--bg …` fails as untrusted when FAKE_CLAUDE_UNTRUSTED is set.
+// With FAKE_CLAUDE_UNTRUSTED: `--bg …` fails until the folder is trusted; plain `claude` records the trust.
 // `--bg …` appends its args and folder to FAKE_CLAUDE_BG_LOG (one JSON line) and prints a job id, when that is set.
 // `-p` (the drafter) answers a JSON card.
 // Anything else fails, so a test that reaches an unexpected command sees an error instead of a real agent.
 'use strict';
 const args = process.argv.slice(2);
+function trusted(dir) {
+	try {
+		const j = JSON.parse(require('fs').readFileSync(require('path').join(process.env.CLAUDE_CONFIG_DIR, '.claude.json'), 'utf8'));
+		return !!(j.projects && j.projects[dir] && j.projects[dir].hasTrustDialogAccepted);
+	} catch {
+		return false;
+	}
+}
 if (args[0] === '--version') {
 	console.log('9.9.9 (Claude Code)');
-} else if (args[0] === '--bg' && process.env.FAKE_CLAUDE_UNTRUSTED) {
+} else if (process.env.FAKE_CLAUDE_UNTRUSTED && args.length === 0) {
+	// Interactive start: "accepts" the trust question for this folder like the real CLI does, then waits.
+	const fs = require('fs');
+	const file = require('path').join(process.env.CLAUDE_CONFIG_DIR, '.claude.json');
+	const j = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+	j.projects = j.projects || {};
+	j.projects[process.cwd()] = { ...(j.projects[process.cwd()] || {}), hasTrustDialogAccepted: true };
+	console.log('Do you trust the files in this folder? 1. Yes, proceed');
+	setTimeout(() => fs.writeFileSync(file, JSON.stringify(j)), 300);
+	setInterval(() => {}, 1000);
+} else if (args[0] === '--bg' && process.env.FAKE_CLAUDE_UNTRUSTED && !trusted(process.cwd())) {
 	// The real CLI's answer for a folder whose trust question was never accepted (2.1.x).
 	console.error(`Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.`);
 	process.exit(1);

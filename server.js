@@ -39,7 +39,7 @@ const mcp = require('./lib/mcp');
 const mcpconfig = require('./lib/mcpconfig');
 const peerProc = require('./lib/peer');
 const APP_VERSION = require('./package.json').version;
-const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
+const { repoInfo, startDir, invalidate: invalidateRepos, isDir, claudeTrusts } = require('./lib/repos');
 const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
@@ -1977,6 +1977,7 @@ async function openTerminal(ws, q) {
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
+	let trustDirs = null;
 	// Phase 2b ownership: never a second writer on a Codex thread without the user's confirm (force=1).
 	if (card && card.agent === 'codex' && mode === 'resume' && card.sessionId && q.get('force') !== '1') {
 		const w = await codex.writer(card.sessionId);
@@ -2044,6 +2045,8 @@ async function openTerminal(ws, q) {
 		const r = await bgLaunch(a, runCwd);
 		say(r.text + '\n');
 		if (!r.id) {
+			// The next start takes the same worktree instead of making another one.
+			if (w) store.patchCard(bc.id, { worktree: w });
 			// Claude asks once per repository whether to trust it; only the user answers that question, never the board.
 			if (/workspace not trusted/i.test(r.text) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'trust', dir: runCwd }));
 			return ws.close();
@@ -2052,6 +2055,14 @@ async function openTerminal(ws, q) {
 		store.markStarted(bc.id, r.id);
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
 		args = ['attach', r.id];
+	} else if (mode === 'trust' && card && card.boardCard) {
+		// Claude's own trust question in this pane. The board only watches for the answer, then the pane starts the task.
+		const bc = store.load().cards.find((x) => x.id === card.boardCard);
+		if (!bc) return ws.close();
+		cwd = (bc.worktree && isDir(bc.worktree.path) && bc.worktree.path) || (isDir(bc.cwd) ? bc.cwd : HOME);
+		trustDirs = [cwd, bc.cwd, await repoRootOf(cwd)];
+		say(`\x1b[2m$ claude  (in ${tildify(cwd)}) — accept the trust question; the task then starts by itself\x1b[0m\n`);
+		args = [];
 	} else if (mode === 'shell') {
 		[file, args] = shellCommand();
 		const dir = q.get('cwd') ? expandHome(q.get('cwd')) : '';
@@ -2069,10 +2080,21 @@ async function openTerminal(ws, q) {
 	if (!file) [file, args] = claudeCommand(args);
 	const term = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: ENV });
 	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
+	let trustTimer = null;
 	term.onExit(({ exitCode }) => {
+		clearInterval(trustTimer);
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code: exitCode }));
 		ws.close();
 	});
+	if (trustDirs)
+		trustTimer = setInterval(() => {
+			if (!claudeTrusts(trustDirs)) return;
+			clearInterval(trustTimer);
+			if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'trusted' }));
+			try {
+				term.kill();
+			} catch {}
+		}, 700);
 	ws.on('message', (raw) => {
 		let msg;
 		try {
@@ -2085,6 +2107,7 @@ async function openTerminal(ws, q) {
 	});
 	// Closing the panel only detaches: a background session keeps running in the daemon.
 	ws.on('close', () => {
+		clearInterval(trustTimer);
 		try {
 			term.kill();
 		} catch {}

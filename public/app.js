@@ -2672,7 +2672,7 @@ function paneChoice(p, sock, msg) {
 	$('[data-choice]', ov).focus();
 }
 
-/** Claude refused an untrusted folder: open Claude there once so the user answers its trust question, then start again. */
+/** Claude refused an untrusted folder: show Claude's own trust question in this pane; the task starts once it is accepted. */
 function trustOverlay(p) {
 	const dir = p.trustDir;
 	const ov = $('.pane-overlay', p.el);
@@ -2682,15 +2682,11 @@ function trustOverlay(p) {
 		const b = e.target.closest('[data-trust]');
 		if (!b) return;
 		p.trustDir = null;
-		if (b.dataset.trust === 'open') {
-			const sh = splitPane(p.id, 'row', true, { kind: 'shell', cwd: dir });
-			sh.pendingInput = 'claude\r';
-			focusPane(sh.id);
-			overlay(p, () => t('pane.trustThen'), () => t('pane.startAgain'));
-		} else connectPane(p, false, true);
+		p.trustStep = b.dataset.trust === 'here';
+		connectPane(p, false, true);
 	};
 	const draw = () =>
-		(ov.innerHTML = `<div>${esc(t('pane.trust', { dir: tildeOf(dir) }))}</div><div class="row"><button type="button" class="btn" data-trust="open">${esc(t('pane.trustOpen'))}</button><button type="button" class="btn ghost" data-trust="again">${esc(t('pane.startAgain'))}</button></div>`);
+		(ov.innerHTML = `<div>${esc(t('pane.trust', { dir: tildeOf(dir) }))}</div><div class="row"><button type="button" class="btn" data-trust="here">${esc(t('pane.trustHere'))}</button><button type="button" class="btn ghost" data-trust="again">${esc(t('pane.startAgain'))}</button></div>`);
 	draw();
 	p.redrawOverlay = draw;
 }
@@ -2719,7 +2715,7 @@ function connectPane(p, restoring, confirmed) {
 		const opts = () => terminalOptions(cardByKey(p.key));
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-		mode = o.mode;
+		mode = p.trustStep ? 'trust' : o.mode;
 		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
 		if (mode === 'resume' && c && c.agent === 'codex') {
 			if (p.writerChecked !== c.key) {
@@ -2810,7 +2806,8 @@ function connectPane(p, restoring, confirmed) {
 				}, 400);
 			}
 		}
-		else if (msg.type === 'trust') p.trustDir = msg.dir;
+		else if (msg.type === 'trust') p.trustDir = p.trustDirLast = msg.dir;
+		else if (msg.type === 'trusted') p.trusted = true;
 		else if (msg.type === 'job') p.jobId = msg.id;
 		else if (msg.type === 'choice') paneChoice(p, sock, msg);
 		else if (msg.type === 'exit') (p.exitCode = msg.code), p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
@@ -2825,6 +2822,13 @@ function connectPane(p, restoring, confirmed) {
 		if (mode === 'respawn') return toast(t('version.respawned'));
 		if (mode === 'start') setTimeout(refresh, 1500);
 		if (p.trustDir) return trustOverlay(p);
+		// After Claude's trust question: start the task when the trust was recorded; otherwise offer the choice again.
+		if (mode === 'trust') {
+			p.trustStep = false;
+			if (p.trusted) return (p.trusted = false), connectPane(p, false, true);
+			p.trustDir = p.trustDirLast;
+			return trustOverlay(p);
+		}
 		// A failed start says why; "keeps running" would hide the error and is false when the process exited.
 		if (typeof p.exitCode === 'number' && p.exitCode !== 0) return overlay(p, () => t('pane.exitedCode', { code: p.exitCode }), () => t('pane.reconnect'), true);
 		overlay(p, () => t(p.kind === 'card' ? 'pane.lost' : 'pane.ended'), () => t('pane.reconnect'));
