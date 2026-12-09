@@ -21,6 +21,10 @@ function reviewAction(c) {
 /** `t` with a singular form: key.one is used for n = 1 when the language has it ("1 file", not "1 files"). */
 const tn = (key, n, vars) => t(n === 1 && I18N[LANG][key + '.one'] ? key + '.one' : key, { n, ...vars });
 const subLabel = (status) => t('state.sub.' + status);
+/** UX12: a status word from a CLI or a task list (working, busy, in_progress, …) in the UI language; unknown words stay. */
+function valueLabel(v) {
+	return I18N.en['val.' + v] ? t('val.' + v) : v;
+}
 const POLL_MS = 4000;
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -1158,7 +1162,7 @@ function renderDrawerHead(c) {
 	$('#dTitle').textContent = c.title || c.name;
 	$('#dAvatar').innerHTML = avatarHtml(c, 24);
 	$('#dChangesCount').textContent = c.changes && c.changes.files ? c.changes.files : '';
-	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
+	$('#dSub').textContent = [c.jobId && t('drawer.subJob', { id: c.jobId }), c.sessionId && t('drawer.subSession', { id: c.sessionId.slice(0, 8) }), short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
 	syncDrawerLabels(c);
@@ -1690,7 +1694,7 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
 				? `<div class="progress" style="margin-bottom:8px"><div style="width:${Math.round((100 * c.progress.done) / c.progress.total)}%"></div></div>
-				<table class="list"><tr><th>#</th><th>${esc(t('drawer.thTask'))}</th><th>${esc(t('drawer.status'))}</th></tr>${c.tasks.map((tk) => `<tr><td>${esc(tk.id)}</td><td>${esc(tk.subject)}</td><td>${esc(tk.status)}</td></tr>`).join('')}</table>`
+				<table class="list"><tr><th>#</th><th>${esc(t('drawer.thTask'))}</th><th>${esc(t('drawer.status'))}</th></tr>${c.tasks.map((tk) => `<tr><td>${esc(tk.id)}</td><td>${esc(tk.subject)}</td><td>${esc(valueLabel(tk.status))}</td></tr>`).join('')}</table>`
 				: `<div class="muted">${esc(t('drawer.noTasks'))}</div>`
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.tab'))}</h3>${
@@ -1712,7 +1716,7 @@ function renderOverview(c) {
 							: esc(kindLabel(c)) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
 			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : observedUi(c) ? agentLabel(c.agent) : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
-			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).join(' / ') || '—')}</div>
+			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).map(valueLabel).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
@@ -4275,7 +4279,7 @@ function agentRow(a) {
 	const where = [];
 	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
 	// "? ?" rows are sessions whose file names no origin: nothing to show.
-	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
+	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`<span title="${esc([o.originator, o.source].filter(Boolean).join(' / '))}">${esc(originLabel(o.origin, o.originator))}</span> ×${o.count}`); // UX12: raw ids only in the tooltip
 	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);

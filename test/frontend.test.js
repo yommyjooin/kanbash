@@ -470,3 +470,17 @@ test('narrow top bar: Agents and Messages move into ⋯ below 1100 px; the board
 	assert.match(css, /--edge-shadow:[^;]+;[\s\S]*prefers-color-scheme: dark[\s\S]*--edge-shadow:/, 'light and dark values');
 	assert.match(fnSource('app.js', 'syncBoardEdges'), /scrollLeft/);
 });
+
+test('valueLabel: task and session status words read in the UI language; unknown words stay (UX12)', () => {
+	for (const [lang, want] of [
+		['ko', ['완료', '하는 중', '할 일', '작업 중', '바쁨']],
+		['en', ['Done', 'In progress', 'To do', 'Working', 'Busy']],
+	]) {
+		const { t, I18N } = i18nFns(lang);
+		const { valueLabel } = sandbox('app.js', ['valueLabel'], { t, I18N }).__fns;
+		assert.deepEqual(['completed', 'in_progress', 'pending', 'working', 'busy'].map(valueLabel), want);
+		assert.equal(valueLabel('weird_state'), 'weird_state');
+		assert.match(t('drawer.subJob', { id: 'job1' }), /job1/);
+	}
+	assert.doesNotMatch(read('app.js'), /`job \$\{c\.jobId\}`|`session \$\{c\.sessionId/, 'the drawer header is translated');
+});
