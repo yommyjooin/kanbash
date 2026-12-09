@@ -24,7 +24,6 @@ const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
 const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
-const templates = require('./lib/templates');
 const { applyIdentity, identityOf } = require('./lib/identity');
 const automations = require('./lib/automations');
 const { createFlow } = require('./lib/automation-flow');
@@ -878,45 +877,6 @@ async function api(req, res, url) {
 			return send(res, 409, { error: 'Only background sessions accept messages from the board.', code: 'not-background', lead: msg.lead, body: msg.body });
 		await typeIntoSession(from.jobId, msg);
 		return send(res, 200, { ok: true });
-	}
-	// Task templates (decision U18). The first read seeds the built-ins in the caller's language (?lang=ko|en).
-	if (p === '/api/templates' || (m = p.match(/^\/api\/templates\/([^/]+)(\/reset)?$/))) {
-		const lang = url.searchParams.get('lang');
-		const list = () => store.load().templates || store.setTemplates(() => templates.seed(lang));
-		// A built-in the user never edited follows the UI language; an edited one is the user's text and stays as written.
-		const shown = (x) => (x.builtIn && !x.edited ? { ...templates.builtIn(x.id, lang), automation: x.automation || null } : x);
-		if (M === 'GET' && p === '/api/templates') return send(res, 200, { templates: list().map(shown) });
-		if (M === 'POST' && p === '/api/templates') {
-			list();
-			const c = templates.clean(await readBody(req));
-			if (c.error) return send(res, 400, { error: c.error, code: 'bad-template' });
-			const t = { id: templates.newId(), builtIn: false, automation: null, ...c.value };
-			store.setTemplates((l) => [...l, t]);
-			return send(res, 201, t);
-		}
-		if (m) {
-			const id = decode(m[1]);
-			const cur = list().find((x) => x.id === id);
-			if (!cur) return send(res, 404, { error: 'unknown template', code: 'no-template' });
-			if (M === 'PUT' && !m[2]) {
-				const c = templates.clean(await readBody(req));
-				if (c.error) return send(res, 400, { error: c.error, code: 'bad-template' });
-				const t = { ...cur, ...c.value, ...(cur.builtIn ? { edited: true } : {}) };
-				store.setTemplates((l) => l.map((x) => (x.id === id ? t : x)));
-				return send(res, 200, t);
-			}
-			if (M === 'DELETE' && !m[2]) {
-				if (cur.builtIn) return send(res, 400, { error: 'A built-in template cannot be deleted; reset it instead', code: 'built-in' });
-				store.setTemplates((l) => l.filter((x) => x.id !== id));
-				return send(res, 200, { ok: true });
-			}
-			if (M === 'POST' && m[2]) {
-				if (!cur.builtIn) return send(res, 400, { error: 'Only a built-in template can be reset', code: 'not-built-in' });
-				const t = { ...templates.builtIn(id, lang), automation: cur.automation };
-				store.setTemplates((l) => l.map((x) => (x.id === id ? t : x)));
-				return send(res, 200, t);
-			}
-		}
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
