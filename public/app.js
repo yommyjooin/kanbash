@@ -2750,6 +2750,7 @@ function ensureTerm(p) {
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
 	term.open($('.pane-term', p.el));
+	termLinks.attach(term, p);
 	const send = (data) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'in', data }));
 	term.onData(send);
 	term.onResize(({ cols, rows }) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'resize', cols, rows })));
