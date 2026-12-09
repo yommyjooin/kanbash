@@ -62,3 +62,22 @@ test('CR-30: a `needs input:` the user already answered leaves In Review (Claude
 	assert.notEqual(col((c) => c.sessionId === SID), 'needs');
 	assert.equal(col((c) => c.key === `codex:${CX}`), 'idle');
 });
+
+test('CR-29: a Codex turn_aborted ends the turn', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const b = await startBoard();
+	t.after(() => b.stop());
+	const CX = 'cccccccc-dddd-4eee-8fff-000000000002';
+	const ev = (at, payload) => ({ timestamp: iso(at), type: 'event_msg', payload });
+	const file = codexRollout(b.codexHome, CX, [
+		{ timestamp: iso(9000), type: 'session_meta', payload: { id: CX, cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli' } },
+		ev(9000, { type: 'task_started', turn_id: 't1' }),
+		ev(9000, { type: 'user_message', message: 'run it' }),
+	]);
+	const key = `codex:${CX}`;
+	await until(b, (x) => (x.cards.find((c) => c.key === key) || {}).column === 'working');
+	fs.appendFileSync(file, jsonl([ev(1000, { type: 'turn_aborted', turn_id: 't1', reason: 'interrupted' })]));
+	await until(b, (x) => (x.cards.find((c) => c.key === key) || {}).column === 'idle', 'the aborted turn still shows as working');
+	const det = (await b.req('GET', `/api/cards/${encodeURIComponent(key)}/detail`)).body;
+	assert.equal(det.timeline[0].state, 'turn aborted');
+});
