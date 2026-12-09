@@ -165,6 +165,23 @@ test('board API', { skip }, async (t) => {
 		assert.equal(bad.status, 400);
 	});
 
+	await t.test('CR-56 to CR-59: unknown cards 404, a backlog force is 400, template reads write nothing, HEAD is GET', async () => {
+		for (const [m, p] of [['PUT', '/api/cards/card:nope/spec'], ['POST', '/api/cards/card:nope/archive'], ['POST', '/api/cards/card:nope/unarchive']])
+			assert.equal((await board.req(m, p, { body: {} })).status, 404, `${m} ${p}`);
+		const r = await board.req('POST', '/api/cards', { body: { title: 'force', cwd: codexRepo } });
+		const key = 'card:' + r.body.id;
+		assert.equal((await board.req('PUT', `/api/cards/${encodeURIComponent(key)}/spec`, { body: { goal: 'g' } })).status, 200, 'a new card is found');
+		assert.equal((await board.req('POST', `/api/cards/${encodeURIComponent(key)}/remove`, { body: { force: 'x' } })).status, 400);
+		assert.equal((await board.req('POST', `/api/cards/${encodeURIComponent(key)}/remove`, { body: {} })).status, 200);
+		const data = path.join(board.home, '.claude-board', 'board.json');
+		const before = fs.existsSync(data) && JSON.parse(fs.readFileSync(data, 'utf8')).templates;
+		const g = await board.req('PATCH', '/api/templates/not-a-template');
+		assert.deepEqual([g.status, g.body.code], [404, 'no-template']);
+		if (!before) assert.equal(JSON.parse(fs.readFileSync(data, 'utf8')).templates || null, null, 'no templates were written');
+		const h = await request(board.port, 'HEAD', '/api/version', { key: board.key });
+		assert.equal(h.status, 200);
+	});
+
 	await t.test('new task: a model name the board cannot pass on is a 400 bad-model, not a silent default', async () => {
 		const post = (model) => board.req('POST', '/api/cards', { body: { title: 'm', cwd: codexRepo, model } });
 		for (const bad of ['has space', '--x;rm', 'a'.repeat(61), '$(x)']) {

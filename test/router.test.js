@@ -47,3 +47,21 @@ test('the route table: each method and path once; the main routes are in it', ()
 		assert.ok(keys.includes(k), `${k} is in the table`);
 	assert.ok(list.length >= 70, `found ${list.length} routes`);
 });
+
+test('HEAD takes a GET route, never a stream route (CR-59)', () => {
+	const table = [
+		{ method: 'GET', path: '/api/stream', keyInQuery: true, handler: 's' },
+		{ method: 'GET', path: '/api/board', handler: 'b' },
+	];
+	assert.equal(router.match(table, req('HEAD'), url('/api/board')).route.handler, 'b');
+	assert.equal(router.match(table, req('HEAD'), url('/api/stream')), null);
+});
+
+test('a path with a 405 answer has exactly one route, so a new route cannot remove the 405 silently (CR-40 review)', () => {
+	const { table } = require('../lib/routes');
+	const all = table(new Proxy({}, { get: () => () => {} }));
+	for (const strict of all.filter((r) => r.notAllowed)) {
+		const same = all.filter((r) => String(r.path) === String(strict.path));
+		assert.equal(same.length, 1, `${strict.path} has one route`);
+	}
+});
