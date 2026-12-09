@@ -47,3 +47,21 @@ test('identity: null outside git; a submodule is its own repository', async () =
 	assert.equal(fs.realpathSync(id.main), path.join(sup, 'lib', 'sub'));
 	assert.equal(id.worktree, null);
 });
+
+test('identity (CR-35): only "not a git repository" is final; a failed git call is asked again later', async () => {
+	const identity = require('../lib/identity');
+	identity._setRetryMs(200);
+	const later = path.join(tmp(), 'later');
+	assert.equal(await settled(later), null, 'a missing folder reads as not in git for now');
+	repo({ 'a.txt': 'a\n' }, (fs.mkdirSync(later), later));
+	assert.equal(identityOf(later), null, 'not asked again before the retry time');
+	await new Promise((r) => setTimeout(r, 250));
+	identityOf(later); // starts the new question
+	let id;
+	for (let i = 0; i < 100 && !(id = identityOf(later)); i++) await new Promise((r) => setTimeout(r, 20));
+	assert.equal(id.main, later);
+	const plain = tmp();
+	assert.equal(await settled(plain), null);
+	await new Promise((r) => setTimeout(r, 250));
+	assert.equal(identityOf(plain), null, '"not a git repository" stays final');
+});
