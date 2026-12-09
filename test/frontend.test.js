@@ -578,3 +578,18 @@ test('board cards: no chip repeats the column; Done cards do not say "ended" (UX
 	assert.match(fnSource('app.js', 'cardHtml'), /\$\{boardStateChip\(c\)\}/);
 	assert.match(fnSource('app.js', 'cardHtml'), /c\.live === false && c\.kind !== 'board' && c\.column !== 'done'/);
 });
+
+test('search with no match: one message with the query and a Clear search button (UX23)', () => {
+	for (const [lang, want, btn] of [
+		['ko', "'xyz'와 맞는 카드가 없습니다.", '검색 지우기'],
+		['en', "No cards match 'xyz'.", 'Clear search'],
+	]) {
+		const { t } = i18nFns(lang);
+		const { searchEmptyHtml } = sandbox('app.js', ['searchEmptyHtml'], { t, esc: (s) => String(s).replace(/</g, '&lt;') }).__fns;
+		const html = searchEmptyHtml('xyz');
+		assert.ok(html.includes(want), lang);
+		assert.ok(html.includes(`data-clear-search>${btn}<`), lang);
+		assert.match(html, /role="status"/);
+	}
+	assert.match(fnSource('app.js', 'renderBoard'), /q && !cards\.length \? searchEmptyHtml\(q\)/);
+});

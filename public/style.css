@@ -309,6 +309,15 @@ textarea {
 	color: var(--failed);
 }
 /* UX13: no server: the data on screen may be stale and cannot change */
+/* UX23: no search match */
+.search-empty {
+	margin: 48px auto;
+	text-align: center;
+	color: var(--fg-2);
+}
+.search-empty p {
+	margin: 0 0 12px;
+}
 /* UX20: one line, cut with an ellipsis */
 .inbox-where {
 	overflow: hidden;

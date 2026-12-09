@@ -681,7 +681,8 @@ function renderBoard() {
 	const inCard = act && el.contains(act) ? act.closest('.card') : null;
 	const focusedKey = inCard ? inCard.dataset.key : null;
 	const focusedAt = inCard && act !== inCard ? [...inCard.querySelectorAll('button, a[href]')].indexOf(act) : -1;
-	el.innerHTML = COLUMNS.map((col) => {
+	const q = $('#filter').value.trim();
+	el.innerHTML = q && !cards.length ? searchEmptyHtml(q) : COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
 			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
@@ -708,6 +709,10 @@ function renderBoard() {
 	syncBoardEdges();
 }
 
+/** UX23: a search with no match says so once, with a way out, instead of "None" in every column. */
+function searchEmptyHtml(q) {
+	return `<div class="search-empty" role="status"><p>${esc(t('search.none', { q }))}</p><button type="button" class="btn" data-clear-search>${esc(t('search.clear'))}</button></div>`;
+}
 /** UX2: the top bar chips count the cards shown (filters apply); the In Review button counts items (renderInbox). */
 function topCountsHtml(cards) {
 	const n = (col) => cards.filter((c) => c.column === col).length;
@@ -1152,6 +1157,12 @@ $('#board').addEventListener('dragstart', (e) => {
 	showPanel(true);
 });
 $('#filter').addEventListener('input', renderBoard);
+$('#board').addEventListener('click', (e) => {
+	if (!e.target.closest('[data-clear-search]')) return;
+	$('#filter').value = '';
+	renderBoard();
+	$('#filter').focus();
+});
 $('#showArchived').addEventListener('change', renderBoard);
 $('#groupRepo').checked = store.get('cb_group', false);
 $('#groupRepo').addEventListener('change', () => {
