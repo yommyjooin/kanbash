@@ -946,12 +946,12 @@ async function showRunLog(id, title) {
 	}
 	$('#logTitle').textContent = title || t('auto.log');
 	$('#logText').textContent = text || t('auto.emptyLog');
-	$('#logModal').hidden = false;
+	openModal($('#logModal'));
 	$('#logText').scrollTop = $('#logText').scrollHeight;
 	$('#logClose').focus();
 }
-$('#logClose').addEventListener('click', () => ($('#logModal').hidden = true));
-$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && ($('#logModal').hidden = true));
+$('#logClose').addEventListener('click', () => closeModal($('#logModal')));
+$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && closeModal($('#logModal')));
 // One handler for the drawer, In Review and Settings: the user's OK, the log, Run again.
 document.addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-autodec], [data-runlog], [data-rerun]');
@@ -1281,6 +1281,49 @@ async function removeSession(c) {
 	}
 }
 
+// ---------- modal dialogs: focus trap, Esc and focus return (CR-44) ----------
+const modalStack = []; // open modals, the top one last: only the top one takes Tab and Esc
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
+/**
+ * Shows a .modal-backdrop as a modal dialog. Tab stays inside it; Esc calls onEscape (default: closeModal);
+ * onKey sees the other keys first. closeModal returns the focus to the element that had it before.
+ */
+function openModal(el, { onEscape, onKey } = {}) {
+	if (modalStack.some((m) => m.el === el)) return;
+	const entry = { el, opener: document.activeElement };
+	entry.keys = (e) => {
+		if (modalStack[modalStack.length - 1] !== entry || e.isComposing) return;
+		if (e.key === 'Escape') {
+			// An open label list closes first (labelInput handles that Esc).
+			if (document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return;
+			e.preventDefault();
+			e.stopPropagation();
+			return onEscape ? onEscape() : closeModal(el);
+		}
+		if (onKey && onKey(e)) return;
+		if (e.key !== 'Tab') return;
+		const items = [...el.querySelectorAll(FOCUSABLE)].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
+		if (!items.length) return;
+		const at = items.indexOf(document.activeElement);
+		const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+		e.preventDefault();
+		items[next].focus();
+	};
+	// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
+	document.addEventListener('keydown', entry.keys, true);
+	modalStack.push(entry);
+	el.hidden = false;
+}
+function closeModal(el) {
+	el.hidden = true;
+	const at = modalStack.findIndex((m) => m.el === el);
+	if (at < 0) return;
+	const [entry] = modalStack.splice(at, 1);
+	document.removeEventListener('keydown', entry.keys, true);
+	// The opener may be gone by now (a re-rendered list).
+	if (entry.opener && entry.opener.isConnected && entry.opener.focus) entry.opener.focus();
+}
+
 // ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
 let dialogQueue = Promise.resolve();
 /**
@@ -1297,7 +1340,6 @@ function askDialog(opts) {
 		new Promise((resolve) => {
 			const m = $('#askModal');
 			const form = $('#askForm');
-			const opener = document.activeElement;
 			const input = opts.input && (opts.input.multiline ? $('#askMulti') : $('#askText'));
 			const required = !opts.input || opts.input.required !== false;
 			$('#askTitle').textContent = opts.title || t('dlg.confirmTitle');
@@ -1338,13 +1380,10 @@ function askDialog(opts) {
 			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
 			sync();
 			const done = (v) => {
-				m.hidden = true;
 				form.removeEventListener('submit', onSubmit);
 				cancel.removeEventListener('click', onCancel);
-				document.removeEventListener('keydown', onKey, true);
 				if (input) input.removeEventListener('input', sync);
-				// A confirm that destroys something gets no default focus on its confirm button; the opener may be gone by now.
-				if (opener && opener.isConnected && opener.focus) opener.focus();
+				closeModal(m);
 				resolve(v);
 			};
 			const onSubmit = (e) => {
@@ -1356,31 +1395,19 @@ function askDialog(opts) {
 				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
 			};
 			const onCancel = () => done(null);
-			// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
 			const onKey = (e) => {
-				if (e.key === 'Escape') {
-					e.preventDefault();
-					e.stopPropagation();
-					return onCancel();
-				}
 				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target === input) {
 					e.preventDefault();
-					return form.requestSubmit();
+					form.requestSubmit();
+					return true;
 				}
-				if (e.key !== 'Tab') return;
-				const items = [...form.querySelectorAll('input, textarea, button')].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
-				if (!items.length) return;
-				const at = items.indexOf(document.activeElement);
-				const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
-				e.preventDefault();
-				items[next].focus();
 			};
 			form.addEventListener('submit', onSubmit);
 			cancel.addEventListener('click', onCancel);
-			document.addEventListener('keydown', onKey, true);
 			if (input) input.addEventListener('input', sync);
-			m.hidden = false;
+			openModal(m, { onEscape: onCancel, onKey });
 			if (input) input.focus();
+			// A confirm that destroys something gets no default focus on its confirm button.
 			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
 			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
 		});
@@ -3448,6 +3475,7 @@ document.addEventListener(
 	'keydown',
 	(e) => {
 		if (!$('#askModal').hidden) return; // askDialog has its own key handling
+		if (e.key === 'Escape' && modalStack.length) return; // the open modal closes first (openModal)
 		const k = isPanelKey(e);
 		if (k === 'toggle') {
 			e.preventDefault();
@@ -3472,7 +3500,6 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleChangesPane();
 		}
-		if (e.key === 'Escape' && !$('#logModal').hidden) return ($('#logModal').hidden = true);
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
 		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
@@ -3480,7 +3507,7 @@ document.addEventListener(
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -4352,7 +4379,7 @@ function openConverse(fromKey, toKey, text) {
 	$('#cvTo').value = (list.find((c) => c.key === toKey && c.key !== from.key) || list.find((c) => c.key !== from.key) || list[0]).key;
 	$('#converseForm').message.value = text || '';
 	$('#cvError').textContent = '';
-	$('#converseModal').hidden = false;
+	openModal($('#converseModal'));
 	syncConverse();
 	setTimeout(() => $('#converseForm').message.focus(), 0);
 }
@@ -4417,7 +4444,7 @@ $('#converseForm').addEventListener('submit', async (e) => {
 			await api('/api/converse', { method: 'POST', body });
 			toast(t('converse.sentToast'));
 		}
-		$('#converseModal').hidden = true;
+		closeModal($('#converseModal'));
 	} catch (err) {
 		$('#cvError').textContent = err.message;
 	} finally {
@@ -4900,7 +4927,7 @@ function syncAgent() {
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
-	$('#newModal').hidden = false;
+	openModal($('#newModal'));
 	$('#newError').textContent = '';
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
@@ -4950,7 +4977,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 		$('#newAdv').open = false;
 		syncFindRepo();
 		syncAgent();
-		$('#newModal').hidden = true;
+		closeModal($('#newModal'));
 		await refresh();
 		const key = 'card:' + card.id;
 		if (startNow) openAndStart(key);
@@ -4963,7 +4990,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 	}
 });
 
-document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => ($('#' + b.dataset.close).hidden = true)));
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal($('#' + b.dataset.close))));
 
 setLang(LANG);
 applyPanel();

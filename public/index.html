@@ -286,9 +286,9 @@
 
 		<!-- Session-to-session message -->
 		<div class="modal-backdrop" id="converseModal" hidden>
-			<form class="modal narrow" id="converseForm">
+			<form class="modal narrow" id="converseForm" role="dialog" aria-modal="true" aria-labelledby="cvTitle">
 				<div class="modal-head">
-					<div class="title" data-i18n="converse.title">다른 세션에 말 걸기</div>
+					<div class="title" id="cvTitle" data-i18n="converse.title">다른 세션에 말 걸기</div>
 					<button type="button" class="btn icon" data-close="converseModal" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 				</div>
 				<p class="muted small lead-text" data-i18n-html="converse.lead">
@@ -314,9 +314,9 @@
 
 		<!-- New task -->
 		<div class="modal-backdrop" id="newModal" hidden>
-			<form class="modal" id="newForm">
+			<form class="modal" id="newForm" role="dialog" aria-modal="true" aria-labelledby="newTitle">
 				<div class="modal-head">
-					<div class="title" data-i18n="newTask.title">새 태스크</div>
+					<div class="title" id="newTitle" data-i18n="newTask.title">새 태스크</div>
 					<button type="button" class="btn icon" data-close="newModal" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 				</div>
 				<div class="describe">

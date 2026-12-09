@@ -48,7 +48,8 @@ function fnSource(file, name) {
 	const at = src.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
 	assert.ok(at >= 0, `${name} in ${file}`);
 	let depth = 0;
-	for (let i = src.indexOf('{', at); i < src.length; i++) {
+	// The body starts at the end of the signature line (parameters may hold { } defaults).
+	for (let i = src.indexOf(') {\n', at) + 2; i < src.length; i++) {
 		if (src[i] === '{') depth++;
 		else if (src[i] === '}' && --depth === 0) return src.slice(at, i + 1);
 	}
@@ -93,4 +94,64 @@ test('preflight: a failed Codex writer check shows an error and never sends forc
 	const proposed = await ctx.__fns.preflight({ key: 'k2' }, { key: 'k2', agent: 'claude', proposedBy: { name: 'x' }, spec: {} }, 'start');
 	assert.deepEqual({ ...proposed }, { force: false, proposed: true });
 	assert.doesNotMatch(read('app.js'), /writerChecked|observedChecked|proposedChecked|const AGENT_LABEL = /);
+});
+
+test('openModal / closeModal: Esc closes the top modal only, Tab wraps inside, focus returns to the opener (CR-44)', () => {
+	const listeners = new Set();
+	const doc = {
+		activeElement: null,
+		addEventListener: (type, fn) => listeners.add(fn),
+		removeEventListener: (type, fn) => listeners.delete(fn),
+	};
+	const node = (name) => {
+		const n = { name, hidden: false, disabled: false, offsetParent: {}, isConnected: true, matches: () => false, focus: () => (doc.activeElement = n) };
+		return n;
+	};
+	const modal = (name, items) => ({ name, hidden: true, querySelectorAll: () => items });
+	const key = (k, shiftKey = false) => {
+		const e = { key: k, shiftKey, prevented: false, preventDefault: () => (e.prevented = true), stopPropagation: () => {} };
+		for (const fn of [...listeners]) fn(e);
+		return e;
+	};
+	const { openModal, closeModal } = sandbox('app.js', ['openModal', 'closeModal'], { document: doc, modalStack: [], FOCUSABLE: '*' }).__fns;
+	const opener = node('opener');
+	opener.focus();
+	const [a1, a2] = [node('a1'), node('a2')];
+	const A = modal('A', [a1, a2]);
+	openModal(A);
+	assert.equal(A.hidden, false);
+	a1.focus();
+	key('Tab');
+	assert.equal(doc.activeElement, a2);
+	key('Tab');
+	assert.equal(doc.activeElement, a1, 'Tab wraps to the first item');
+	key('Tab', true);
+	assert.equal(doc.activeElement, a2, 'Shift+Tab wraps to the last item');
+
+	const c1 = node('c1');
+	const C = modal('C', [c1]);
+	let escaped = 0;
+	openModal(C, { onEscape: () => (escaped++, closeModal(C)) });
+	key('Escape');
+	assert.equal(escaped, 1);
+	assert.equal(C.hidden, true);
+	assert.equal(A.hidden, false, 'Esc closes only the top modal');
+	assert.equal(doc.activeElement, a2, 'focus returns to the element inside A');
+	key('Escape');
+	assert.equal(A.hidden, true);
+	assert.equal(doc.activeElement, opener, 'focus returns to the opener');
+	assert.equal(listeners.size, 0, 'no key listener stays behind');
+});
+
+test('index.html: every modal is a labelled modal dialog (CR-44)', () => {
+	const html = read('index.html');
+	for (const id of ['converseModal', 'newModal', 'askModal', 'logModal']) {
+		const at = html.indexOf(`id="${id}"`);
+		const inner = html.slice(at, html.indexOf('>', html.indexOf('class="modal', at)) + 1);
+		assert.match(inner, /role="dialog"/, id);
+		assert.match(inner, /aria-modal="true"/, id);
+		const label = /aria-labelledby="([^"]+)"/.exec(inner);
+		assert.ok(label && html.includes(`id="${label[1]}"`), `${id} names its title`);
+	}
+	assert.doesNotMatch(read('app.js'), /\$\('#(converseModal|newModal|logModal)'\)\.hidden = (true|false)/, 'open and close through openModal / closeModal');
 });
