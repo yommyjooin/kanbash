@@ -737,6 +737,7 @@ textarea {
 	background: var(--fg-3);
 }
 .term-panel {
+	/* flex 0 1 N% (app.js): the panel shrinks before it pushes past the window, so the board keeps its minimum size. */
 	display: flex;
 	flex-direction: column;
 	min-height: 120px;

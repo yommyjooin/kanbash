@@ -3378,7 +3378,7 @@ function applyPanel() {
 	main.classList.toggle('panel-max', panel.max);
 	$('#termPanel').hidden = !panel.shown;
 	$('#panelSplitter').hidden = !panel.shown;
-	$('#termPanel').style.flex = `0 0 ${panel.size}%`;
+	$('#termPanel').style.flex = `0 1 ${panel.size}%`;
 	$('#btnDock').textContent = t(panel.dock === 'right' ? 'pane.dockBottom' : 'pane.dockRight');
 	$('#btnPanelMax').textContent = t(panel.max ? 'pane.restore' : 'pane.maxPanel');
 	$('#btnTerm').classList.toggle('primary', panel.shown);
@@ -3418,7 +3418,7 @@ $('#panelSplitter').addEventListener('mousedown', (e) => {
 	const move = (ev) => {
 		const frac = panel.dock === 'right' ? (rect.right - ev.clientX) / rect.width : (rect.bottom - ev.clientY) / rect.height;
 		panel.size = Math.round(Math.min(90, Math.max(12, frac * 100)));
-		$('#termPanel').style.flex = `0 0 ${panel.size}%`;
+		$('#termPanel').style.flex = `0 1 ${panel.size}%`;
 		requestAnimationFrame(fitAll);
 	};
 	const up = () => {
