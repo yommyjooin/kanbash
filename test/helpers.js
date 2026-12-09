@@ -120,6 +120,11 @@ async function startBoard(env = {}, opts = {}) {
 			CODEX_HOME: codexHome,
 			KANBASH_CLAUDE: path.join(__dirname, 'fixtures', 'fake-claude.js'),
 			KANBASH_CODEX: path.join(__dirname, 'fixtures', 'fake-codex.js'),
+			KANBASH_OPENCODE: path.join(__dirname, 'fixtures', 'fake-opencode.js'),
+			KANBASH_AGY: path.join(__dirname, 'fixtures', 'fake-agy.js'),
+			ANTIGRAVITY_GEMINI_DIR: '', // Antigravity's index under the temp HOME: never the real one
+			XDG_DATA_HOME: path.join(home, '.local', 'share'), // opencode's database: never the real one
+			XDG_STATE_HOME: path.join(home, '.local', 'state'),
 			...env,
 		},
 		stdio: ['ignore', 'pipe', 'pipe'],
