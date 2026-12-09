@@ -41,3 +41,19 @@ test('branchList: the newest branch is listed too (regression: a trimmed first l
 	const list = await changes.branchList(r);
 	assert.deepEqual([...list].sort(), ['main', 'newest']);
 });
+
+test('reposOf: the same card answers from memory; a new touched path is seen; missing folders walk up (CR-21)', async () => {
+	const path = require('path');
+	const a = repo({ 'a.txt': 'a\n' });
+	const b = repo({ 'b.txt': 'b\n' });
+	const card = { key: 'cr21', cwd: path.join(a, 'missing', 'deep'), touchedPaths: [{ path: path.join(a, 'gone', 'x', 'f.js'), edited: true, at: 't1' }] };
+	await changes.reposReady(card);
+	const first = changes.reposOf(card);
+	assert.deepEqual(first.map((r) => [r.top, r.home]), [[a, true]], 'a missing folder resolves to its nearest existing parent');
+	assert.equal(changes.reposOf({ ...card }), first, 'same folder and paths: the answer is reused');
+	card.touchedPaths = [...card.touchedPaths, { path: path.join(b, 'b.txt'), edited: true, at: 't2' }];
+	const second = await changes.reposReady(card);
+	assert.notEqual(second, first);
+	assert.equal(second.length, 1, 'scratch folders (temp) count only as home');
+	assert.equal(second[0].home, true);
+});
