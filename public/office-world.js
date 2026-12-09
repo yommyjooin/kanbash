@@ -455,9 +455,17 @@ const OfficeWorld = (() => {
 		const all = [...fixed];
 		for (const b of [...list].sort((p, q) => p.d - q.d).slice(0, max)) {
 			const r = { id: b.id, x: b.ax - b.w / 2, y: b.ay - b.h, w: b.w, h: b.h, ax: b.ax, ay: b.ay };
+			const mid = r.x;
 			for (let k = 0; k < 4 * (max + all.length); k++) {
 				const hit = all.find((p) => overlaps(r, p, gap));
 				if (!hit) break;
+				// UX21: first slide sideways at the same height (the tail stays under the bubble), then move up.
+				const side = [b.ax - 8, b.ax - b.w + 8].find((x) => !all.some((p) => overlaps({ ...r, x }, p, gap)));
+				if (side !== undefined) {
+					r.x = side;
+					break;
+				}
+				r.x = mid;
 				r.y = hit.y - r.h - gap;
 			}
 			placed.push(r);
@@ -466,7 +474,13 @@ const OfficeWorld = (() => {
 		return placed;
 	}
 
-	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, MEET_SEATS, PETS, hash, clip, castOf, petOf, presents, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps, canReceive, giftSpot, receiverNear, settleGifts };
+	/** UX21: the largest zoom step at which the whole floor fits the view; else the smallest step. */
+	function fitZoom(cols, rows, vw, vh, zooms) {
+		for (let i = zooms.length - 1; i > 0; i--) if (cols * TILE * zooms[i] <= vw && rows * TILE * zooms[i] <= vh) return i;
+		return 0;
+	}
+
+	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, MEET_SEATS, PETS, hash, clip, castOf, petOf, presents, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps, canReceive, giftSpot, receiverNear, settleGifts, fitZoom };
 })();
 
 if (typeof module !== 'undefined') module.exports = OfficeWorld;

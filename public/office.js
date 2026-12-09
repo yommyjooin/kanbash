@@ -41,6 +41,9 @@ const Office = (() => {
 	let font = 'system-ui, sans-serif';
 	let world = null;
 	let cards = [];
+	// UX21: without a saved zoom, the first floor picks the zoom that shows it whole (update).
+	let zoomPicked = store.get('cb_office_zoom', null) !== null;
+	let lastFit = '';
 	let zoomAt = Math.max(0, ZOOMS.indexOf(store.get('cb_office_zoom', 1)));
 	let cam = { x: 0, y: 0 };
 	let camJump = true;
@@ -798,17 +801,18 @@ const Office = (() => {
 		ctx.fillRect(x - 4, y + 4, it.w * T + 8, 6);
 		ctx.fillStyle = colors.wall;
 		ctx.fillRect(x - 4, y + 10, it.w * T + 8, 2 * T - 14);
-		fillRR(x + 4, y + 14, it.w * T - 8, 2 * T - 22, 3, colors.whiteboard, colors.deskEdge);
+		// UX21: whiteboard text is 11 px; the board fills the partition to make room for two rows of notes.
+		fillRR(x + 4, y + 14, it.w * T - 8, 2 * T - 18, 3, colors.whiteboard, colors.deskEdge);
 		const bx = x + 10;
-		circle(bx + 3, y + 24, 3.5, colors.working);
-		text(t('office.wbCounts', { w: p.counts.working, n: p.counts.waiting }), bx + 11, y + 24.5, { size: 10, color: colors.eye, max: it.w * T - 30 }); // dark ink: the board stays light at night
+		circle(bx + 3, y + 22, 3.5, colors.working);
+		text(t('office.wbCounts', { w: p.counts.working, n: p.counts.waiting }), bx + 11, y + 22.5, { size: 11, color: colors.eye, max: it.w * T - 30 }); // dark ink: the board stays light at night
 		p.backlog.forEach((c, i) => {
 			const nx = bx + (i % 3) * 57;
-			const ny = y + 33 + Math.floor(i / 3) * 12;
-			fillRR(nx, ny, 54, 10, 1, colors.note);
-			text(titleOf(c), nx + 3, ny + 5.5, { size: 8, color: colors.eye, max: 48 });
+			const ny = y + 30 + Math.floor(i / 3) * 14;
+			fillRR(nx, ny, 54, 13, 1, colors.note);
+			text(titleOf(c), nx + 3, ny + 7, { size: 11, color: colors.eye, max: 48 });
 		});
-		if (p.backlogMore) text('+' + p.backlogMore, x + it.w * T - 8, y + 2 * T - 12, { align: 'right', size: 9, weight: 600, color: colors.fg3 });
+		if (p.backlogMore) text('+' + p.backlogMore, x + it.w * T - 8, y + 22.5, { align: 'right', size: 11, weight: 600, color: colors.eye });
 		const name = p.more ? `${p.name}  +${p.more}` : p.name;
 		setFont(11, 600);
 		const w = Math.min(it.w * T + 20, ctx.measureText(name).width + 20);
@@ -1670,6 +1674,7 @@ const Office = (() => {
 	function setZoom(d) {
 		zoomAt = Math.max(0, Math.min(ZOOMS.length - 1, zoomAt + d));
 		store.set('cb_office_zoom', zoom());
+		zoomPicked = true;
 		renderZoom();
 		camJump = true;
 		kick();
@@ -1782,6 +1787,13 @@ const Office = (() => {
 			if (to) Object.assign(player, centre(to), { path: [] });
 		}
 		sizeMap();
+		// The first world may be built before the board loads: fit again when the floor or the view changes size.
+		const fitKey = [world.cols, world.rows, wrap.clientWidth, wrap.clientHeight].join('x');
+		if (!zoomPicked && wrap.clientWidth && fitKey !== lastFit) {
+			lastFit = fitKey;
+			zoomAt = WD.fitZoom(world.cols, world.rows, wrap.clientWidth, wrap.clientHeight, ZOOMS);
+			camJump = true;
+		}
 		renderList();
 		renderCounts();
 		renderHelp();

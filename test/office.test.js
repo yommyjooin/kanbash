@@ -4,6 +4,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startBoard } = require('./helpers');
+const fs = require('fs');
+const path = require('path');
 const W = require('../public/office-world.js');
 
 test('office view: the page loads office-world.js and office.js and has the Board / Office switch (Phase G)', async (t) => {
@@ -349,4 +351,22 @@ test('office gifts: when a receiver leaves, a borrowed pet goes home and my pet 
 	assert.equal(W.settleGifts({ borrow: old }, gone(new Set(['b']))).borrow, old);
 	assert.deepEqual(W.settleGifts({}, gone(new Set())), { borrow: null, given: null, back: [] });
 	assert.deepEqual(W.settleGifts(undefined, gone(new Set())), { borrow: null, given: null, back: [] });
+});
+
+test('office: the first view fits the floor; bubbles slide sideways before they stack; whiteboard text is 11 px (UX21)', () => {
+	const z = [0.75, 1, 1.25];
+	assert.equal(W.fitZoom(40, 20, 1440, 900, z), 1, '1280 x 640 fits at 100%');
+	assert.equal(W.fitZoom(58, 26, 1440, 803, z), 0, 'too wide at 100%: 75%');
+	assert.equal(W.fitZoom(30, 15, 1440, 900, z), 2);
+	assert.equal(W.fitZoom(90, 30, 1024, 700, z), 0, 'never below the smallest step');
+	const [a, b] = W.placeBubbles([
+		{ id: 'a', ax: 100, ay: 200, w: 120, h: 20, d: 1 },
+		{ id: 'b', ax: 200, ay: 200, w: 120, h: 20, d: 2 },
+	]);
+	assert.equal(b.y, a.y, 'side by side, not stacked');
+	assert.ok(!W.overlaps(a, b));
+	assert.ok(b.ax >= b.x + 8 && b.ax <= b.x + b.w - 8, 'the tail stays under the bubble');
+	const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'office.js'), 'utf8');
+	const wb = src.slice(src.indexOf('function drawWhiteboard('), src.indexOf('const name = p.more'));
+	for (const m of wb.matchAll(/size: (\d+)/g)) assert.ok(+m[1] >= 11, `whiteboard text ${m[1]} px`);
 });
