@@ -4809,10 +4809,15 @@ $('#setTemplates').addEventListener('click', async (e) => {
 			if (bad) return;
 			const automation = d.check.trim() || d.review ? { check: d.check, sendFailures: d.sendFailures, review: d.review || null } : null;
 			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null, automation };
+			// A second click before the answer would create the template twice (CR-43).
+			const btn = q('data-ted-save');
+			btn.disabled = true;
 			try {
 				await api(tplEdit.id ? `/api/templates/${encodeURIComponent(tplEdit.id)}` : '/api/templates', { method: tplEdit.id ? 'PUT' : 'POST', body });
 			} catch (err) {
 				return ($('#tedError').textContent = err.message);
+			} finally {
+				btn.disabled = false;
 			}
 			tplEdit = null;
 			toast(t('tplset.saved'));
@@ -4932,6 +4937,9 @@ $('#newForm').addEventListener('submit', async (e) => {
 	if (!body.worktree) delete body.submodules;
 	if (body.agent !== 'claude') body.permissionMode = '';
 	if (tplChosen) body.templateId = tplChosen; // its review automation follows the card (ADR 0004 A7)
+	// A second click before the answer would add the card twice (CR-43).
+	const submits = [...e.target.querySelectorAll('button[type="submit"]')];
+	for (const b of submits) b.disabled = true;
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
@@ -4950,6 +4958,8 @@ $('#newForm').addEventListener('submit', async (e) => {
 		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
 		$('#newError').textContent = err.message;
+	} finally {
+		for (const b of submits) b.disabled = false;
 	}
 });
 
