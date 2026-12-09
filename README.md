@@ -373,6 +373,25 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
+### Links in a pane
+
+⌘-click (macOS) or Ctrl-click (Windows, Linux) a link that a pane printed. A plain click still selects text and reaches the session.
+
+| Link | Example | Opens in |
+| --- | --- | --- |
+| Web address | `https://example.com/a` (http and https only) | A new browser tab |
+| Absolute path | `/tmp`, `~/notes/todo.md`, `C:\x\a.txt` | The editor from Settings → Editor |
+| Relative path | `./a.ts`, `../b/c.md`, `src/app.ts`, `README.md` | The editor, resolved against the card's folder (a shell pane: its folder) |
+| Path with a line | `src/app.ts:12`, `src/app.ts:12:5` | The editor at that line, for VS Code, Cursor, Windsurf (`-g`), Zed and Sublime Text. Other editors open the file |
+| OSC 8 hyperlink | A link the agent marks itself | The same rules: http(s) in a tab, `file://` in the editor, other schemes never |
+
+1. While ⌘ / Ctrl is held, the link under the pointer is underlined. The tooltip names the key.
+2. A bare name needs a slash or a known file extension (`.md`, `.ts`, `.json`, …). Times (`12:30`) and fractions (`1/2`) are not links.
+3. The board checks that the path exists. A missing file shows "File not found: <path>".
+4. Files and folders open **only** in the editor. The board never runs `open`, `xdg-open` or `start` on them, so a printed `.app`, `.command` or script cannot run (Security rule 19).
+
+- Decision (TL, 2026-12-10): files and folders open through `POST /api/open` in the Settings editor only. A card pane sends its card key, so the server picks the base folder. A shell pane sends its own folder, because the client already chooses that folder when it opens the shell.
+
 ## Clean up worktrees
 
 `npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped.
@@ -546,6 +565,7 @@ The board opens terminals and runs `claude` as you. Treat the token, and the sig
 | 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys. It arrives in a fenced block, marked as data from the repository (ADR 0004 A7) | `lib/panes.js` `cleanTyped`, `lib/automations.js` `failureMessage` | — |
 | 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `lib/spec.js` `CONTROL_CHAR`, `lib/routes/cards.js`, `server.js` `runTool` | 400 `bad-title` |
 | 18 | Windows: an agent CLI that is a `.cmd` shim runs through `cmd.exe` with every argument quoted. An argument that holds `" & \| < > ^ % !` or a line break is refused, with an error in the pane | `lib/platform.js` `cmdLine` | The task does not start |
+| 19 | A terminal link opens a file or folder only in the editor from Settings, never with the OS default app. An editor setting that is an OS opener (`open` without `-a`, `xdg-open`, `start`) is refused. A link opens a URL only for http and https | `lib/routes/open.js`, `lib/editor.js` `isOpener`, `public/term-links.js` | 409 `editor-opener`; other schemes do nothing |
 
 ### Do not
 
