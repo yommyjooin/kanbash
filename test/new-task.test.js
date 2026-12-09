@@ -55,7 +55,7 @@ test('new task: read-only mode per agent, base branch and submodules', { skip },
 	assert.deepEqual([wt.body.options.base, wt.body.options.submodules], ['dev', false]);
 	const out = await pane(b, { mode: 'start', key: `card:${wt.body.id}` }, /fake-codex start/);
 	assert.match(out, /worktree .* \(from dev\)/);
-	made.push(...out.matchAll(/worktree (\S+)/g).map((m) => m[1].replace('~', b.home)));
+	made.push(...[...out.matchAll(/worktree (\S+)/g)].map((m) => m[1].replace('~', b.home))); // Array: Node 20 has no iterator .map
 	assert.equal((await post({})).body.options.submodules, true);
 
 	const ro = await post({ agent: 'codex', readOnly: true });
