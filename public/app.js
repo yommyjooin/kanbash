@@ -110,6 +110,11 @@ async function refresh() {
 			detailJob = c.jobId || detailJob;
 			renderDrawerHead(c);
 			syncAutoSec(c);
+			// The open Changes tab follows the session (CR-47); one git read at a time, at most every CHANGES_TTL.
+			if (activeTab === 'changes' && !$('#drawer').hidden && !changesPolling && Date.now() - changesView.at >= CHANGES_TTL) {
+				changesPolling = true;
+				renderChanges(c).finally(() => (changesPolling = false));
+			}
 		}
 	}
 	if (firstLoad) {
@@ -1456,8 +1461,9 @@ function showTab(tab) {
 	if (tab === 'changes') renderChanges(c);
 }
 
-// Changes tab (plan changes-view P1). Board polls re-render the tab; git is asked again only after CHANGES_TTL.
+// Changes tab (plan changes-view P1). Board polls re-read the open tab, but only after CHANGES_TTL.
 const CHANGES_TTL = 10000;
+let changesPolling = false;
 let changesMode = store.get('cb_changes_mode', 'branch');
 let changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
 async function renderChanges(c, force) {
@@ -4225,6 +4231,14 @@ window.addEventListener('langchange', () => {
 	renderHelp();
 	renderSettings();
 	renderSettingsFrame();
+	// Settings sections drawn from data already loaded (CR-50); each renderer needs its data.
+	renderAppSettings();
+	if (hostsData) renderHosts();
+	if (agentsData) renderAgents();
+	if (hookData) renderHooks();
+	if (mcpData) renderMcp();
+	if (wtData) renderWorktrees();
+	if (autoData) renderAutomations(), renderScripts();
 	renderTemplates();
 	renderTplChips();
 	renderAgentsMenu();
