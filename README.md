@@ -19,10 +19,10 @@ Formerly "Claude Board". These names stay, so existing installs keep working: th
 ```bash
 unzip kanbash-<version>.zip && cd kanbash
 npm install              # once; builds or unpacks node-pty for this OS
-npm start                # prints the board URL (with a token) and opens it
+npm start                # prints the board URL (with a token) and opens the board
 ```
 
-Open the printed URL once. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the URL again.
+`npm start` opens the board with a one-time sign-in code. The code works once, for 60 seconds. You can also open the printed URL. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the URL again.
 
 > **Warning — the board is a shell.** Anyone who has the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`), and never paste the sign-in link into chat, tickets or screenshots. See [Security](#security).
 
@@ -522,6 +522,8 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | --- | --- | --- | --- |
 | 1 | The server listens on `127.0.0.1` only | `server.js` `listen` | Not reachable from the network |
 | 2 | Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`) | `server.js` request handler | 401 |
+| 2a | The browser that the board opens gets a one-time code (`/?c=…`), not the token. A code works once, for 60 seconds. Then the board sets the cookie (ADR 0005) | `server.js` request handler, `lib/signin.js` | 401 |
+| 2b | "Is our board on this port?" sends a random nonce, never the token or the cookie. Only a board that holds the token can answer it (HMAC-SHA256) | `lib/signin.js` `probe` | Treated as another program |
 | 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard). It is checked before the URL is parsed | `server.js` request handler and `upgrade` | 421 (HTTP), 403 (WebSocket) |
 | 3a | An unexpected error answers 500. It never stops the board. A body over 1 MB answers 413. A malformed `%` escape in a path answers 400 | `server.js` error boundary, `readBody`, `decode` | 500 / 413 / 400 |
 | 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
@@ -563,6 +565,7 @@ When the token may have leaked (pasted somewhere, an old log, a shared machine):
 | Dependencies | `node-pty`, `ws`, `@xterm/*`, pinned in `package-lock.json` |
 | Other local programs running as you | They can read your files, the token included. The board does not defend against your own user account |
 | An agent with a shell | It can read the board token and open a terminal, or start a program under another session's process to speak as it. The identity check stops a model that only edits the claim. Allow / Block on first contact shows you each new pair |
+| The cookie goes to every port on 127.0.0.1 | Browsers do not keep cookies apart by port. The browser sends the `cb_token` cookie to any local web server on `127.0.0.1`, also on another port. A local program that listens on a port and gets a visit from your browser can read the token. `SameSite=Strict` stops other sites from sending it, but not a page on `127.0.0.1` itself. Do not open local web servers that you do not trust in the same browser profile. The one-time sign-in code (ADR 0005) keeps the token out of the `open` command line, so `ps` does not show it |
 
 Before version 0.1.1 (2026-12-08), the service log stored the sign-in link readable by other local users. If you ran an older copy as a service, rotate the token.
 

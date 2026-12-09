@@ -39,6 +39,7 @@ const mcp = require('./lib/mcp');
 const mcpconfig = require('./lib/mcpconfig');
 const peerProc = require('./lib/peer');
 const panes = require('./lib/panes');
+const signin = require('./lib/signin');
 const APP_VERSION = require('./package.json').version;
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir, claudeTrusts } = require('./lib/repos');
 const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
@@ -79,7 +80,7 @@ function loadToken() {
 }
 
 // Served without the sign-in cookie: browsers fetch the manifest and its icons without credentials (Phase 6a).
-// Nothing here is private. /favicon.ico stays behind the cookie: ourBoardOn() tells our board apart by its 204.
+// Nothing here is private. /favicon.ico stays behind the cookie; a probe without it gets only an HMAC proof (CR-05).
 const OPEN_FILES = {
 	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
 	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
@@ -754,6 +755,7 @@ function urlOf(req) {
 		return null;
 	}
 }
+const usedCodes = new Map(); // one-time sign-in codes already taken: nonce -> expiry (lib/signin.js)
 // 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
 const signInCookie = () => `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`;
 
@@ -776,10 +778,29 @@ async function route(req, res) {
 		res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
 		return res.end();
 	}
+	if (url.pathname === '/' && url.searchParams.has('c')) {
+		// The one-time code the board opened the browser with (CR-05, ADR 0005). A used code with a cookie just goes on.
+		if (signin.takeCode(TOKEN, url.searchParams.get('c'), usedCodes)) {
+			res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
+			return res.end();
+		}
+		if (cookieToken(req) === TOKEN) {
+			res.writeHead(302, { Location: '/' });
+			return res.end();
+		}
+		return send(res, 401, 'This sign-in link has expired or was used. Run `npm run url` for a new one.', 'text/plain');
+	}
 	if (url.pathname === '/api/events') return eventsRoute(req, res);
 	if (url.pathname === '/mcp') return mcpRoute(req, res);
 	const open = OPEN_FILES[url.pathname];
 	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
+	// "Is our board on this port?" without the cookie (CR-05): only a holder of the token can answer the nonce.
+	if (req.method === 'GET' && url.pathname === '/favicon.ico' && req.headers[signin.PROBE_HEADER] && cookieToken(req) !== TOKEN) {
+		const proof = signin.proof(TOKEN, req.headers[signin.PROBE_HEADER]);
+		if (!proof) return send(res, 400, { error: 'bad probe' });
+		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION, [signin.PROOF_HEADER]: proof });
+		return res.end();
+	}
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
@@ -2171,20 +2192,14 @@ async function openTerminal(ws, q) {
 		}, 700);
 }
 
-const boardUrl = () => `http://${HOST}:${PORT}/?t=${TOKEN}`;
+// The URL the browser opens: a one-time sign-in code (ADR 0005), never the token, which `open` would show in ps (CR-05).
+const boardUrl = () => `http://${HOST}:${PORT}/?c=${signin.mintCode(TOKEN)}`;
 // The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
-const shownUrl = () => (process.stdout.isTTY ? boardUrl() : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
+const shownUrl = () => (process.stdout.isTTY ? `http://${HOST}:${PORT}/?t=${TOKEN}` : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
 
-/** Whether this user's board already answers on port: it accepts our token (the cookie check comes first). */
-function ourBoardOn(port) {
-	return new Promise((resolve) => {
-		const req = http.get({ host: HOST, port, path: '/favicon.ico', headers: { Cookie: `cb_token=${TOKEN}`, Host: `${HOST}:${port}` }, timeout: 3000 }, (res) => {
-			res.resume();
-			resolve(res.statusCode === 204);
-		});
-		req.on('error', () => resolve(false));
-		req.on('timeout', () => req.destroy());
-	});
+/** Whether this user's board already answers on port. The probe proves the token without sending it (CR-05). */
+async function ourBoardOn(port) {
+	return (await signin.probe(port, TOKEN)).ok;
 }
 
 let tries = 0;

@@ -1,11 +1,12 @@
 'use strict';
-// Pure helpers of review batch 1b: pane wiring (CR-03), text typed into sessions (CR-06) and the cmd.exe command
-// line (CR-07). No board, no terminal.
+// Pure helpers of review batch 1b: pane wiring (CR-03), text typed into sessions (CR-06), the cmd.exe command line
+// (CR-07) and the sign-in probe and one-time code (CR-05). No board, no terminal.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
 const panes = require('../lib/panes');
 const { cmdLine } = require('../lib/platform');
+const signin = require('../lib/signin');
 
 /** A stand-in pane socket: messages in through emit('message'), sends recorded. */
 function fakeWs() {
@@ -100,4 +101,33 @@ test('cmdLine: every word quoted for cmd.exe; words it would act on are refused 
 	for (const bad of ['a & calc', 'a | b', 'x > y', 'x < y', 'a ^ b', '%PATH%', 'hi!', 'say "x"', 'line\nbreak', 'cr\r'])
 		assert.throws(() => cmdLine('claude.cmd', ['-n', bad]), (e) => e.code === 'unsafe-arg' && /cmd\.exe/.test(e.message), bad);
 	assert.throws(() => cmdLine('C:\\a&b\\claude.cmd', []), { code: 'unsafe-arg' });
+});
+
+test('signin: the probe proof needs the token; a code works once, within its time, and only with the same token (CR-05)', () => {
+	const token = 'a'.repeat(48);
+	const nonce = 'b'.repeat(32);
+	assert.equal(signin.proof(token, nonce).length, 64);
+	assert.notEqual(signin.proof(token, nonce), signin.proof('c'.repeat(48), nonce));
+	assert.equal(signin.proof(token, 'short'), null);
+	assert.equal(signin.proof(token, undefined), null);
+
+	const used = new Map();
+	const now = Date.now();
+	const code = signin.mintCode(token, now);
+	assert.match(code, /^[0-9a-z]+\.[a-f0-9]{32}\.[a-f0-9]{64}$/);
+	assert.ok(!code.includes(token));
+	assert.equal(signin.takeCode('c'.repeat(48), code, used, now), false, 'another token');
+	assert.equal(signin.takeCode(token, code, used, now + signin.CODE_TTL_MS + 1), false, 'expired');
+	assert.equal(signin.takeCode(token, code, used, now + 1000), true);
+	assert.equal(signin.takeCode(token, code, used, now + 2000), false, 'used once already');
+	const [exp, n] = code.split('.');
+	assert.equal(signin.takeCode(token, `${exp}.${n}.${'0'.repeat(64)}`, new Map(), now), false, 'a forged mac');
+	assert.equal(signin.takeCode(token, `${(now + 10 * signin.CODE_TTL_MS).toString(36)}.${n}.${'0'.repeat(64)}`, new Map(), now), false);
+	assert.equal(signin.takeCode(token, 'garbage', used, now), false);
+	// A probe answer is never a sign-in code: the two use different prefixes.
+	const probeAnswer = signin.proof(token, n);
+	assert.equal(signin.takeCode(token, `${exp}.${n}.${probeAnswer}`, new Map(), now), false);
+	// Used codes are forgotten after they expire.
+	signin.takeCode(token, signin.mintCode(token, now), used, now + 10 * signin.CODE_TTL_MS);
+	assert.equal(used.size, 0);
 });

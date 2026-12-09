@@ -1,13 +1,14 @@
 'use strict';
 // Review batch 1b against a board of its own: a bad Host or URL never ends the board (CR-04), bodies over 1 MB and
 // bad % escapes answer 4xx (CR-39), a pane whose terminal ended ignores input and resize (CR-03), a closed pane starts
-// nothing (CR-16), one start per task (CR-08), titles (CR-07).
+// nothing (CR-16), one start per task (CR-08), the probe and the one-time sign-in code (CR-05), titles (CR-07).
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const WebSocket = require('ws');
+const signin = require('../lib/signin');
 const { repo, tmp, startBoard, request } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
@@ -84,6 +85,29 @@ test('http: a bad Host or URL, big bodies, aborted bodies and bad % escapes neve
 	assert.equal(bad.body.code, 'bad-path');
 	assert.equal((await b.req('GET', `/api/cards/${encodeURIComponent('card:none')}/detail`)).status, 404);
 	await alive(b);
+});
+
+test('sign-in: the probe proves the token without it; the one-time code signs in once (CR-05)', { skip }, async (t) => {
+	const b = await startBoard(ENV);
+	t.after(() => b.stop());
+	assert.deepEqual(await signin.probe(b.port, b.token), { ok: true, version: require('../package.json').version });
+	assert.equal((await signin.probe(b.port, 'f'.repeat(48))).ok, false, 'another token cannot verify the answer');
+	assert.equal((await request(b.port, 'GET', '/favicon.ico', { headers: { 'X-Kanbash-Probe': 'nope' } })).status, 400);
+
+	const code = signin.mintCode(b.token);
+	const first = await request(b.port, 'GET', `/?c=${code}`);
+	assert.equal(first.status, 302);
+	assert.equal(first.headers.location, '/');
+	assert.match(first.headers['set-cookie'][0], /^cb_token=[a-f0-9]{48}; HttpOnly; SameSite=Strict/);
+	const again = await request(b.port, 'GET', `/?c=${code}`);
+	assert.equal(again.status, 401, 'a code works once');
+	assert.equal(again.headers['set-cookie'], undefined);
+	assert.equal((await b.req('GET', `/?c=${code}`)).status, 302, 'a used code with the cookie just goes on');
+	assert.equal((await request(b.port, 'GET', `/?c=${signin.mintCode('f'.repeat(48))}`)).status, 401, 'a code made with another token');
+
+	// The board's own --open output never carries the token: the opened URL holds a code (stdout is not checked).
+	const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+	assert.match(src, /const boardUrl = \(\) => `http:\/\/\$\{HOST\}:\$\{PORT\}\/\?c=\$\{signin\.mintCode\(TOKEN\)\}`;/);
 });
 
 test('panes: input and resize after the terminal ended never end the board (CR-03)', { skip }, async (t) => {
