@@ -308,6 +308,13 @@ textarea {
 	background: var(--failed-bg);
 	color: var(--failed);
 }
+/* UX13: no server: the data on screen may be stale and cannot change */
+body.offline .board,
+body.offline .office,
+body.offline .drawer,
+body.offline #inboxList {
+	opacity: 0.5;
+}
 
 /* board */
 .board {

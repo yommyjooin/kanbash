@@ -484,3 +484,19 @@ test('valueLabel: task and session status words read in the UI language; unknown
 	}
 	assert.doesNotMatch(read('app.js'), /`job \$\{c\.jobId\}`|`session \$\{c\.sessionId/, 'the drawer header is translated');
 });
+
+test('setOffline: the board goes inert, New task is off, the title loses its count; a network error reads as offline (UX13)', () => {
+	const els = Object.fromEntries(['board', 'office', 'drawer', 'inboxList', 'btnNew'].map((id) => [id, { id, inert: false, disabled: false }]));
+	const cls = new Set();
+	const document = { title: '(3) Kanbash', body: { classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) } } };
+	const { setOffline } = sandbox('app.js', ['setOffline'], { document, POPOUT: false, $: (s) => els[s.slice(1)] }).__fns;
+	setOffline(true);
+	assert.ok(cls.has('offline'));
+	assert.ok(['board', 'office', 'drawer', 'inboxList'].every((id) => els[id].inert));
+	assert.equal(els.btnNew.disabled, true);
+	assert.equal(document.title, 'Kanbash');
+	setOffline(false);
+	assert.ok(!cls.has('offline') && !els.board.inert && !els.btnNew.disabled);
+	assert.match(fnSource('app.js', 'api'), /catch \{[\s\S]*t\('err\.offline'\)/);
+	for (const lang of ['ko', 'en']) assert.match(i18nFns(lang).t('top.errConn', { time: '10:00' }), /npm run service:restart[\s\S]*10:00$/);
+});

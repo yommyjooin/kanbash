@@ -116,11 +116,17 @@ function keyRefused(sent) {
 async function api(path, opts = {}) {
 	await signedIn;
 	const key = signKey();
-	const res = await fetch(path, {
-		...opts,
-		headers: keyHeaders(!!opts.body),
-		body: opts.body ? JSON.stringify(opts.body) : undefined,
-	});
+	let res;
+	try {
+		res = await fetch(path, {
+			...opts,
+			headers: keyHeaders(!!opts.body),
+			body: opts.body ? JSON.stringify(opts.body) : undefined,
+		});
+	} catch {
+		// UX13: the browser's "Failed to fetch" says nothing to the user; the board server did not answer.
+		throw Object.assign(new Error(t('err.offline')), { data: { code: 'offline' } });
+	}
 	const data = await res.json().catch(() => ({}));
 	if (res.status === 401 && data.code === 'signin') keyRefused(key);
 	else if (res.ok && !$('#signinModal').hidden) showSignIn(false);
@@ -139,10 +145,20 @@ function renderErrorBar() {
 	$('#errorBar').textContent = !barError
 		? ''
 		: barError.type === 'conn'
-			? t('top.errConn', { msg: barError.msg })
+			? t('top.errConn', { time: board.at ? new Date(board.at).toLocaleTimeString(LANG) : '—' })
 			: barError.msg === 'claude-not-found'
 				? t('err.claude-not-found')
 				: t('top.errRead', { msg: barError.msg });
+}
+/**
+ * UX13: while the board server does not answer, the board is dimmed and inert (no clicks, no focus), New task is off,
+ * and the tab title drops the In Review count, which may be stale.
+ */
+function setOffline(on) {
+	document.body.classList.toggle('offline', on);
+	for (const id of ['board', 'office', 'drawer', 'inboxList']) $('#' + id).inert = on;
+	$('#btnNew').disabled = on;
+	if (on && !POPOUT) document.title = 'Kanbash';
 }
 function renderUpdated() {
 	// A tooltip, not a label: the text was clipped in the bar at medium widths.
@@ -154,10 +170,12 @@ async function refresh() {
 		HOME_DIR = board.home || HOME_DIR;
 		barError = board.error ? { type: 'read', msg: board.error } : null;
 		renderErrorBar();
+		setOffline(false);
 	} catch (e) {
 		// Signed out is not a lost connection: the sign-in screen says what to do.
 		barError = e.data && e.data.code === 'signin' ? null : { type: 'conn', msg: e.message };
 		renderErrorBar();
+		setOffline(!!barError);
 		return;
 	}
 	renderUpdated();
