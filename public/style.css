@@ -17,7 +17,23 @@
 	--done-bg: #ecf8f0;
 	--failed: #b91c1c;
 	--failed-bg: #fdeeee;
+	/* Terminal chrome: dark in both colour schemes, so no dark-mode override */
 	--term-bg: #0f0f10;
+	--term-fg: #ececee;
+	--term-fg-bright: #ffffff;
+	--term-fg-2: #c9c9cf;
+	--term-fg-3: #a1a1aa;
+	--term-fg-muted: #7c7c85;
+	--term-ink: #111111;
+	--term-head: #1b1b1e;
+	--term-head-focus: #26262b;
+	--term-line: #2a2a2e;
+	--term-hover: #3a3a40;
+	--term-edge: #55555c;
+	--term-focus: #6b6b73;
+	--term-overlay: rgba(15, 15, 16, 0.9);
+	--term-drop: rgba(122, 162, 255, 0.22);
+	--term-drop-edge: rgba(122, 162, 255, 0.8);
 	/* One colour per agent: office characters (Phase G) and agent marks */
 	--agent-claude: #c2410c;
 	--agent-codex: #0f766e;
@@ -63,6 +79,12 @@
 	--office-hair-1: #5b3a24;
 	--office-hair-2: #9a5b32;
 	--office-hair-3: #cfa862;
+	/* G3: the meeting room, the parrot and the dinosaurs' bellies */
+	--office-meeting: #e4eaee;
+	--office-parrot: #43a05c;
+	--office-parrot-wing: #2f7fc1;
+	--office-beak: #f0a11a;
+	--office-dino-belly: #fbf0d6;
 	--radius: 8px;
 	font-family:
 		-apple-system,
@@ -129,6 +151,11 @@
 		--office-shadow: rgba(0, 0, 0, 0.38);
 		--office-pants: #5b5650;
 		--office-eye: #18181b;
+		--office-meeting: #1c2529;
+		--office-parrot: #3b8c51;
+		--office-parrot-wing: #2b6ea6;
+		--office-beak: #d8921a;
+		--office-dino-belly: #d8ccb0;
 	}
 }
 * {
@@ -737,6 +764,7 @@ textarea {
 	background: var(--fg-3);
 }
 .term-panel {
+	/* flex 0 1 N% (app.js): the panel shrinks before it pushes past the window, so the board keeps its minimum size. */
 	display: flex;
 	flex-direction: column;
 	min-height: 120px;
@@ -766,7 +794,7 @@ textarea {
 .layout-root.empty::after {
 	content: '카드를 클릭하거나 여기로 끌어오세요';
 	margin: auto;
-	color: #7c7c85;
+	color: var(--term-fg-muted);
 }
 
 /* split tree */
@@ -786,7 +814,7 @@ textarea {
 }
 .divider {
 	flex: 0 0 4px;
-	background: #2a2a2e;
+	background: var(--term-line);
 	cursor: col-resize;
 }
 .split.split-col > .divider {
@@ -794,7 +822,7 @@ textarea {
 }
 .divider:hover,
 .divider.dragging {
-	background: #6b6b73;
+	background: var(--term-focus);
 }
 
 /* pane */
@@ -809,7 +837,7 @@ textarea {
 	position: relative;
 }
 .pane.focused {
-	border-color: #6b6b73;
+	border-color: var(--term-focus);
 }
 .layout-root.has-max .pane:not(.maxed) {
 	display: none;
@@ -824,16 +852,16 @@ textarea {
 	gap: 6px;
 	height: 28px;
 	padding: 0 6px 0 8px;
-	background: #1b1b1e;
-	color: #c9c9cf;
+	background: var(--term-head);
+	color: var(--term-fg-2);
 	font-size: 12px;
 	flex: 0 0 auto;
 	cursor: default;
 	user-select: none;
 }
 .pane.focused .pane-head {
-	background: #26262b;
-	color: #fff;
+	background: var(--term-head-focus);
+	color: var(--term-fg-bright);
 }
 .pane-title {
 	overflow: hidden;
@@ -854,14 +882,14 @@ textarea {
 	border: 0;
 	border-radius: 4px;
 	background: none;
-	color: #a1a1aa;
+	color: var(--term-fg-3);
 	cursor: pointer;
 	font-size: 13px;
 	line-height: 1;
 }
 .pane-btn:hover {
-	background: #3a3a40;
-	color: #fff;
+	background: var(--term-hover);
+	color: var(--term-fg-bright);
 }
 .pane-body {
 	position: relative;
@@ -875,8 +903,8 @@ textarea {
 .pane-overlay {
 	position: absolute;
 	inset: 0;
-	background: rgba(15, 15, 16, 0.9);
-	color: #ececee;
+	background: var(--term-overlay);
+	color: var(--term-fg);
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -896,14 +924,14 @@ textarea {
 	padding: 8px 12px;
 }
 .pane-overlay .btn {
-	background: #ececee;
-	color: #111;
-	border-color: #ececee;
+	background: var(--term-fg);
+	color: var(--term-ink);
+	border-color: var(--term-fg);
 }
 .pane-overlay .btn.ghost {
 	background: none;
-	color: #ececee;
-	border-color: #55555c;
+	color: var(--term-fg);
+	border-color: var(--term-edge);
 }
 .picker {
 	width: min(420px, 100%);
@@ -913,9 +941,9 @@ textarea {
 	text-align: left;
 }
 .picker input {
-	background: #1b1b1e;
-	border-color: #3a3a40;
-	color: #ececee;
+	background: var(--term-head);
+	border-color: var(--term-hover);
+	color: var(--term-fg);
 	min-width: 0;
 }
 .picker-list {
@@ -929,7 +957,7 @@ textarea {
 	text-align: left;
 	border: 0;
 	background: none;
-	color: #ececee;
+	color: var(--term-fg);
 	padding: 6px 8px;
 	border-radius: 4px;
 	cursor: pointer;
@@ -938,12 +966,12 @@ textarea {
 	align-items: center;
 }
 .picker-item:hover {
-	background: #2a2a2e;
+	background: var(--term-line);
 }
 .drop-indicator {
 	position: absolute;
-	background: rgba(122, 162, 255, 0.22);
-	border: 2px solid rgba(122, 162, 255, 0.8);
+	background: var(--term-drop);
+	border: 2px solid var(--term-drop-edge);
 	pointer-events: none;
 	z-index: 5;
 	border-radius: 4px;
@@ -1383,92 +1411,42 @@ table.list td:nth-child(2) {
 
 /* The ⚙ glyph renders small at 13px: give the settings button a larger glyph, same 32px box as the toolbar */
 #btnSettings {
-	font-size: 19px;
-	line-height: 1;
-	color: var(--fg-2);
-}
-#btnSettings:hover {
-	color: var(--fg);
-}
-
-/* Terminal window (?view=terminals): only the terminal panel, full window */
-.popout-only {
-	display: none !important;
-}
-body.popout .popout-only {
-	display: inline-flex !important;
-}
-body.popout .board-only,
-body.popout .topbar,
-body.popout .board-area,
-body.popout #panelSplitter,
-body.popout .error-bar {
-	display: none !important;
-}
-body.popout .term-panel {
-	flex: 1 1 auto !important;
-	border: 0;
-}
-
-/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
-.topbar > * {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-.topbar #filter {
-	flex: 0 1 220px;
-	min-width: 110px;
-}
-#btnSettings {
-	font-size: 19px;
-	line-height: 1;
-	color: var(--fg-2);
-}
-#btnSettings:hover {
-	color: var(--fg);
-}
-
-/* Terminal window (?view=terminals): only the terminal panel, full window */
-.popout-only {
-	display: none !important;
-}
-body.popout .popout-only {
-	display: inline-flex !important;
-}
-body.popout .board-only,
-body.popout .topbar,
-body.popout .board-area,
-body.popout #panelSplitter,
-body.popout .error-bar {
-	display: none !important;
-}
-body.popout .term-panel {
-	flex: 1 1 auto !important;
-	border: 0;
-}
-
-/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
-.topbar > * {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-.topbar #filter {
-	flex: 0 1 220px;
-	min-width: 110px;
-}
-.topbar #updated {
-	flex-shrink: 1;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-@media (max-width: 1360px) {
-	.topbar #updated {
-		display: none;
-	}
-}
-#btnSettings {
 	width: 32px;
+	font-size: 19px;
+	line-height: 1;
+	color: var(--fg-2);
+}
+#btnSettings:hover {
+	color: var(--fg);
+}
+
+/* Terminal window (?view=terminals): only the terminal panel, full window */
+.popout-only {
+	display: none !important;
+}
+body.popout .popout-only {
+	display: inline-flex !important;
+}
+body.popout .board-only,
+body.popout .topbar,
+body.popout .board-area,
+body.popout #panelSplitter,
+body.popout .error-bar {
+	display: none !important;
+}
+body.popout .term-panel {
+	flex: 1 1 auto !important;
+	border: 0;
+}
+
+/* Top bar: controls keep their size; only the search fields give way (English labels are wider) */
+.topbar > * {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+.topbar #filter {
+	flex: 0 1 220px;
+	min-width: 110px;
 }
 .settings .seg {
 	align-self: flex-start;
@@ -1481,6 +1459,16 @@ body.popout .term-panel {
 }
 .diffstat:hover {
 	text-decoration: underline;
+}
+/* The clickable parts of a card are real buttons (CR-45). :where() keeps this reset below every class rule. */
+:where(button.chip.label, button.diffstat, button.sub-row) {
+	border: 0;
+	background: none;
+	padding: 0;
+	margin: 0;
+	color: inherit;
+	line-height: inherit;
+	text-align: inherit;
 }
 .add {
 	color: var(--done);
@@ -2046,12 +2034,106 @@ body.resizing {
 	background: var(--surface-2);
 	color: var(--fg);
 }
-.label-edit {
-	display: flex;
-	gap: 6px;
+/* Label chip input (U14) */
+.label-input {
+	position: relative;
 }
-.label-edit .input {
-	flex: 1;
+.li-box {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	min-height: 40px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--surface);
+	cursor: text;
+}
+.li-box:focus-within {
+	outline: 2px solid var(--accent);
+	outline-offset: -1px;
+}
+.li-box .li-text:focus {
+	outline: 0;
+	box-shadow: none;
+}
+.li-text {
+	flex: 1 1 90px;
+	min-width: 90px;
+	height: 28px;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+}
+.chip.label.li-chip {
+	cursor: default;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	overflow: visible;
+	max-width: 100%;
+}
+.li-x {
+	border: 0;
+	background: none;
+	padding: 0 2px;
+	color: var(--fg-3);
+	cursor: pointer;
+	font-size: 14px;
+	line-height: 1;
+}
+.li-x:hover {
+	color: var(--fg);
+}
+.li-list {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: calc(100% + 2px);
+	z-index: 40;
+	max-height: 220px;
+	overflow-y: auto;
+	margin: 0;
+	padding: 4px;
+	list-style: none;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+}
+.li-opt {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	font-size: 13px;
+}
+.li-opt:hover,
+.li-opt.active {
+	background: var(--surface-2);
+}
+.li-hint {
+	min-height: 0;
+}
+.li-hint:not(:empty) {
+	margin-top: 2px;
+	color: var(--failed);
+}
+.drawer-labels {
+	margin-top: 6px;
+}
+.drawer-labels .li-box {
+	min-height: 32px;
+	padding: 2px 6px;
+}
+.drawer-labels .li-text {
+	height: 24px;
+	font-size: 12px;
 }
 
 /* Settings → Worktrees (2a) */
@@ -2098,8 +2180,8 @@ body.resizing {
 	width: auto;
 	padding: 0 8px;
 	font-size: 12px;
-	border: 1px solid #55555c;
-	color: #ececee;
+	border: 1px solid var(--term-edge);
+	color: var(--term-fg);
 }
 
 /* ---------- Phase G2: office view (a walkable office; public/office.js) ---------- */
@@ -2155,6 +2237,20 @@ body.resizing {
 }
 .office-map-btns .spacer {
 	flex: 1;
+}
+.office-pet {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin: 0;
+	gap: 6px;
+	color: var(--fg-2);
+}
+.office-pet select {
+	flex: 1;
+	min-width: 0;
+	height: 28px; /* the HUD's small buttons */
+	padding: 0 6px;
 }
 .office-help {
 	left: 12px;
@@ -2307,7 +2403,7 @@ body.resizing {
 }
 .pane-head :focus-visible,
 .pane-overlay :focus-visible {
-	outline-color: #ececee;
+	outline-color: var(--term-fg);
 	outline-offset: -1px;
 }
 .card:focus-visible {
@@ -2605,4 +2701,295 @@ details.adv > summary:focus-visible {
 }
 .pane-head[draggable='true'] {
 	cursor: grab;
+}
+
+/* Multi-select filter buttons and their checklist popover (U15) */
+.filter-btn {
+	max-width: 240px;
+	justify-content: flex-start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.filter-btn.on {
+	border-color: var(--fg);
+}
+.filter-pop {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 260px;
+	min-width: 0;
+}
+.filter-pop[hidden] {
+	display: none;
+}
+.fp-list {
+	max-height: 260px;
+	overflow-y: auto;
+}
+.fp-row {
+	flex-direction: row;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: 6px;
+	color: var(--fg);
+	font-size: 13px;
+	cursor: pointer;
+}
+.fp-row:hover,
+.fp-row:focus-within {
+	background: var(--surface-2);
+}
+.fp-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.fp-empty {
+	padding: 6px 8px;
+}
+.fp-clear {
+	align-self: flex-end;
+}
+
+/* Drawer actions (U16): one primary, two secondary, the ⋯ menu; the title keeps its space */
+.drawer-actions {
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+}
+.menu-group {
+	padding: 4px 8px 2px;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+#drawerMenu .menu-sep {
+	margin: 2px 0;
+}
+
+/* Settings: group list and sections (decision U17) */
+#settings {
+	width: min(860px, 80vw);
+}
+.set-search {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--border);
+}
+.set-search .input {
+	width: 100%;
+}
+.panel-body.settings {
+	display: grid;
+	grid-template-columns: 200px minmax(0, 1fr);
+	gap: 0 16px;
+	overflow: hidden;
+	padding: 0 14px;
+}
+.set-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 12px 0;
+	overflow: auto;
+	align-self: start;
+	max-height: 100%;
+}
+.set-nav-btn {
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg-2);
+	font: inherit;
+	text-align: left;
+	min-height: 32px;
+	padding: 6px 10px;
+	width: 100%;
+	line-height: 1.3;
+	cursor: pointer;
+}
+.set-nav-btn:hover {
+	background: var(--surface-2);
+}
+.set-nav-btn[aria-current='true'] {
+	background: var(--surface-2);
+	color: var(--fg);
+	font-weight: 600;
+}
+.set-nav-btn.dim {
+	opacity: 0.4;
+}
+.set-main {
+	overflow: auto;
+	min-height: 0;
+	padding-right: 2px;
+}
+.set-gname {
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+}
+@media (max-width: 900px) {
+	.panel-body.settings {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
+		gap: 0;
+	}
+	.set-nav {
+		flex-direction: row;
+		overflow: auto hidden;
+		padding: 8px 0;
+		border-bottom: 1px solid var(--border);
+		max-height: none;
+	}
+	.set-nav-btn {
+		flex: none;
+		width: auto;
+		white-space: nowrap;
+	}
+}
+
+/* Templates: the choice row in New task, the list and the editor in Settings (decision U18) */
+.tpl-row .chip.on {
+	background: var(--accent);
+	color: var(--accent-fg);
+}
+.tpl-purpose {
+	margin: -6px 0 10px;
+}
+.save-tpl {
+	margin-right: auto;
+	align-self: center;
+	font-size: 12px;
+}
+.tpl-flash {
+	animation: tplflash 600ms ease-out;
+}
+@keyframes tplflash {
+	from {
+		background-color: var(--working-bg);
+	}
+	to {
+		background-color: var(--surface);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.tpl-flash {
+		animation: none;
+	}
+}
+.tpl-top {
+	margin-bottom: 8px;
+}
+.tpl-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.tpl-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+.tpl-name {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+.tpl-actions {
+	display: flex;
+	gap: 6px;
+	flex: none;
+}
+.ted {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.ted-title {
+	font-weight: 600;
+}
+.ted-foot {
+	gap: 8px;
+}
+
+/* Automations (ADR 0004): run tables, the log dialog, the template block */
+.auto-acts {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+.auto-runs td .mono {
+	word-break: break-all;
+}
+.auto-runs td:nth-child(3),
+.auto-runs td:nth-child(4) {
+	white-space: nowrap;
+}
+.auto-cmd {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: calc(100% - 90px);
+}
+.script-head b {
+	flex: none;
+}
+.script-head .mono {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.log-pre.pre {
+	max-height: 70vh;
+	min-height: 120px;
+}
+.ted-auto {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--border);
+}
+.ted-auto label {
+	margin-bottom: 0;
+}
+.ted-auto p {
+	margin: 0;
+}
+.pane-overlay .row {
+	display: flex;
+	gap: 8px;
+	justify-content: center;
+	flex-wrap: wrap;
+}
+.set-scope {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 10px;
+	margin-top: 12px;
+}
+.set-scope select {
+	width: auto;
+}
+.pane-overlay > div {
+	max-width: 100%;
+	overflow-wrap: anywhere;
 }

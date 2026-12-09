@@ -53,7 +53,7 @@ test('board API', { skip }, async (t) => {
 		assert.match(m.headers['content-type'], /application\/manifest\+json/);
 		assert.equal(m.body.name, 'Kanbash');
 		for (const i of m.body.icons) assert.equal((await request(board.port, 'GET', i.src)).status, 200, i.src);
-		assert.equal((await request(board.port, 'GET', '/favicon.ico')).status, 401, 'ourBoardOn() relies on this');
+		assert.equal((await request(board.port, 'GET', '/favicon.ico')).status, 401, 'the favicon stays behind the cookie (a probe gets only a proof, ADR 0005)');
 		assert.equal((await request(board.port, 'GET', '/icons/nope.png')).status, 401);
 		const r = await request(board.port, 'GET', `/?t=${board.token}`);
 		assert.match(r.headers['set-cookie'][0], /Max-Age=\d{7,}/);

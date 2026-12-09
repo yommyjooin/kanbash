@@ -20,7 +20,10 @@ Kanbash opens terminals and runs agents (`claude`, `codex`, `opencode`, `agy`) a
 | --- | --- | --- | --- |
 | 1 | The server listens on `127.0.0.1` only | `server.js` `listen` | Not reachable from the network |
 | 2 | Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`) | `server.js` request handler | 401 |
-| 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard) | `server.js` request handler | 421 |
+| 2a | The browser that the board opens gets a one-time code (`/?c=…`), not the token. A code works once, for 60 seconds. Then the board sets the cookie ([ADR 0005](docs/adr/0005-one-time-sign-in-code.md)) | `server.js` request handler, `lib/signin.js` | 401 |
+| 2b | "Is our board on this port?" sends a random nonce, never the token or the cookie. Only a board that holds the token can answer it (HMAC-SHA256) | `lib/signin.js` `probe` | Treated as another program |
+| 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard). It is checked before the URL is parsed | `server.js` request handler and `upgrade` | 421 (HTTP), 403 (WebSocket) |
+| 3a | An unexpected error answers 500. It never stops the board. A body over 1 MB answers 413. A malformed `%` escape in a path answers 400 | `server.js` error boundary, `readBody`, `decode` | 500 / 413 / 400 |
 | 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
 | 5 | A terminal WebSocket needs the token and a same-origin `Origin` | `server.js` `upgrade` | 403 |
 | 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
@@ -32,6 +35,10 @@ Kanbash opens terminals and runs agents (`claude`, `codex`, `opencode`, `agy`) a
 | 12 | `/mcp` refuses browsers. A tool call needs a session claim that matches the calling process: the board finds that process from the connection, then checks its parents ([ADR 0003](docs/adr/0003-agent-identity-for-mcp-tools.md)) | `server.js` `mcpRoute`, `identify`; `lib/peer.js` | 403 |
 | 13 | No tool takes the caller's identity as an argument | `lib/mcp.js` | — |
 | 14 | The first message between two sessions waits for your Allow; messages are rate-limited | `lib/messages.js` | Held / tool error |
+| 15 | One start at a time per task. A second pane that starts the same task gets a message and starts nothing | `server.js` `lockStart` | — |
+| 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys | `lib/panes.js` `cleanTyped` | — |
+| 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `server.js` | 400 `bad-title` |
+| 18 | Windows: an agent CLI that is a `.cmd` shim runs through `cmd.exe` with every argument quoted. An argument that holds `" & \| < > ^ % !` or a line break is refused, with an error in the pane | `lib/platform.js` `cmdLine` | The task does not start |
 
 ## Do not
 
@@ -56,6 +63,7 @@ When the token may have leaked (pasted somewhere, an old log, a shared machine):
 | Dependencies | `node-pty`, `ws`, `@xterm/*`, pinned in `package-lock.json` |
 | Other local programs running as you | They can read your files, the token included. The board does not defend against your own user account |
 | An agent with a shell | It can read the board token and open a terminal, or start a program under another session's process to speak as it. The identity check stops a model that only edits the claim. Allow / Block on first contact shows you each new pair |
+| The cookie goes to every port on 127.0.0.1 | Browsers do not keep cookies apart by port. The browser sends the `cb_token` cookie to any local web server on `127.0.0.1`, also on another port. A local program that listens on a port and gets a visit from your browser can read the token. `SameSite=Strict` stops other sites from sending it, but not a page on `127.0.0.1` itself. Do not open local web servers that you do not trust in the same browser profile. The one-time sign-in code ([ADR 0005](docs/adr/0005-one-time-sign-in-code.md)) keeps the token out of the `open` command line, so `ps` does not show it |
 
 ## Past issues
 

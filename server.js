@@ -28,7 +28,9 @@ const instructions = require('./lib/instructions');
 const snap = require('./lib/snapshot');
 const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
-const { applyIdentity, identityOf } = require('./lib/identity');
+const templates = require('./lib/templates');
+const { applyIdentity, identityOf, resolve: resolveIdentity } = require('./lib/identity');
+const automations = require('./lib/automations');
 const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
@@ -37,9 +39,11 @@ const messages = require('./lib/messages');
 const mcp = require('./lib/mcp');
 const mcpconfig = require('./lib/mcpconfig');
 const peerProc = require('./lib/peer');
+const panes = require('./lib/panes');
+const signin = require('./lib/signin');
 const APP_VERSION = require('./package.json').version;
-const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli } = require('./lib/platform');
+const { repoInfo, startDir, invalidate: invalidateRepos, isDir, claudeTrusts } = require('./lib/repos');
+const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
 function readText(f) {
@@ -58,7 +62,6 @@ const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const EVENTS_TOKEN = events.loadEventsToken(store.DIR); // the agent token: /api/events and /mcp only (S1, S2)
-messages.init(store.DIR);
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 
@@ -76,7 +79,7 @@ function loadToken() {
 }
 
 // Served without the sign-in cookie: browsers fetch the manifest and its icons without credentials (Phase 6a).
-// Nothing here is private. /favicon.ico stays behind the cookie: ourBoardOn() tells our board apart by its 204.
+// Nothing here is private. /favicon.ico stays behind the cookie; a probe without it gets only an HMAC proof (CR-05).
 const OPEN_FILES = {
 	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
 	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
@@ -99,6 +102,24 @@ let lastBoard = { cards: [], edges: [], at: null };
 let lastBoardAt = 0;
 let building = null; // the rebuild in flight
 let again = null; // one rebuild queued behind it
+// GET /api/board serves the last build while it is younger than FRESH_MS and nothing changed since it started (CR-19).
+// Every store save, every non-GET request and changedNow() bump boardGen; a build remembers the generation it began at.
+const FRESH_MS = 2000;
+let boardGen = 0;
+let builtGen = -1;
+store.onChange(() => boardGen++);
+/** The board for a page poll: the cached build when it is fresh, else a rebuild. */
+function boardForPoll() {
+	return builtGen === boardGen && Date.now() - lastBoardAt < FRESH_MS ? Promise.resolve(lastBoard) : board();
+}
+// Card fields only the server reads (CR-20): up to 300 paths a card, megabytes a poll, that no page uses.
+const SERVER_ONLY = ['touchedPaths', 'messagingSocket'];
+let view = { of: null, body: null };
+/** lastBoard without the server-only fields; one copy per build. */
+function boardView(b) {
+	if (view.of !== b) view = { of: b, body: { ...b, cards: b.cards.map((c) => Object.fromEntries(Object.entries(c).filter(([k]) => !SERVER_ONLY.includes(k)))) } };
+	return view.body;
+}
 /**
  * The board, rebuilt. One rebuild runs at a time (review R4): a caller during a rebuild gets the next one, which
  * starts when the current one ends, so it sees every change made before it asked and rebuilds never finish out of order.
@@ -117,19 +138,37 @@ function board() {
 			});
 	return again;
 }
+// card key -> when this board first listed it (ms); 0 for cards of its first build, whose start it cannot tell.
+const firstSeen = new Map();
+let seenOnce = false;
+function noteFirstSeen(cards) {
+	for (const c of cards) if (!firstSeen.has(c.key)) firstSeen.set(c.key, seenOnce ? Date.now() : 0);
+	seenOnce = true;
+	if (firstSeen.size > 5000) firstSeen.delete(firstSeen.keys().next().value);
+}
+/**
+ * When a session started, for matching a hosted task to it: its own start time, else (Antigravity gives none) when the
+ * board first listed it. Never its update time: an older session that is still written would match (CR-26).
+ */
+const startOf = (x) => (x.startedAt ? Date.parse(x.startedAt) : firstSeen.get(x.key) || NaN);
 async function buildBoard() {
+	const gen = boardGen;
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
+	// Agents whose source failed in this build: their missing cards are not "gone" (CR-28, lib/turns.js expiry).
+	live.failed = live.error ? ['claude'] : [];
 	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
 	try {
 		live.cards.push(...codex.listCards());
 	} catch (e) {
+		live.failed.push('codex');
 		console.error('codex provider:', e.message);
 	}
 	for (const p of Object.values(OBSERVED)) {
 		try {
 			live.cards.push(...(await p.listCards()));
 		} catch (e) {
+			live.failed.push(p.id);
 			console.error(`${p.id} provider:`, e.message);
 		}
 	}
@@ -145,32 +184,35 @@ async function buildBoard() {
 	}
 	// Phase 2b: a hosted task becomes one card with the agent session it started: the session id once known
 	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
+	// Two passes (CR-26): every stored session id is claimed first, so a task still looking for its session never takes
+	// one that a later task already holds.
 	const running = await hosted.list().catch(() => ({}));
 	const linked = new Set();
-	const claimed = new Set();
 	const unlinked = new Map(); // board card id -> hosted view, for a task whose session has not shown yet
-	for (const bc of s.cards) {
-		if (!bc.hosted) continue;
+	const tasks = s.cards.filter((bc) => bc.hosted);
+	const claimed = new Set(tasks.filter((bc) => bc.sessionId).map((bc) => `${agentOf(bc)}:${bc.sessionId}`));
+	noteFirstSeen(live.cards);
+	const link = (bc, c) => {
 		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
-		const agentCards = live.cards.filter((x) => x.agent === agentOf(bc) && !claimed.has(x.key));
-		const c =
-			(bc.sessionId && agentCards.find((x) => x.sessionId === bc.sessionId)) ||
-			(!bc.sessionId &&
-				agentCards
-					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
-					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
-		if (!c) {
-			unlinked.set(bc.id, h);
-			continue;
-		}
+		if (!c) return unlinked.set(bc.id, h);
 		if (!bc.sessionId) store.patchCard(bc.id, { sessionId: c.sessionId });
-		claimed.add(c.key);
+		claimed.add(`${c.agent}:${c.sessionId}`);
 		linked.add(bc.id);
 		Object.assign(c, { hosted: h, boardCard: bc.id, name: bc.title, title: bc.title, kind: 'hosted', live: h.alive, worktree: c.worktree || (bc.worktree ? { name: path.basename(bc.worktree.path), path: bc.worktree.path, branch: bc.worktree.branch, originalCwd: bc.cwd } : null) });
 		if (!c.spec) c.spec = bc.spec;
 		if (!c.labels || !c.labels.length) c.labels = bc.labels || [];
 		if (h.alive && c.column === 'done') c.column = 'idle';
 		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
+		if (c.restColumn) c.restColumn = h.alive ? (c.restColumn === 'done' ? 'idle' : c.restColumn) : 'done';
+	};
+	for (const bc of tasks) if (bc.sessionId) link(bc, live.cards.find((x) => x.agent === agentOf(bc) && x.sessionId === bc.sessionId && !x.hosted));
+	for (const bc of tasks) {
+		if (bc.sessionId) continue;
+		const after = Date.parse(bc.hosted.at) - 15000;
+		const c = live.cards
+			.filter((x) => x.agent === agentOf(bc) && x.sessionId && !claimed.has(`${x.agent}:${x.sessionId}`) && x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && startOf(x) >= after)
+			.sort((a, b) => startOf(a) - startOf(b))[0];
+		link(bc, c);
 	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
@@ -184,6 +226,12 @@ async function buildBoard() {
 			jobId: bc.jobId || null,
 			name: bc.title,
 			cwd: bc.runCwd || bc.cwd,
+			// Same repository name as session cards (lib/collect.js), so filters and office pods group them together.
+			...(() => {
+				const w = bc.cwd && splitWorktree(bc.cwd);
+				const repo = w ? w.repo : bc.cwd || null;
+				return { repo, repoName: repo ? path.basename(repo) : null };
+			})(),
 			labels: bc.labels || [],
 			kind: 'board',
 			agent: (bc.options && bc.options.agent) || 'claude',
@@ -252,6 +300,7 @@ async function buildBoard() {
 		if (c.jobId && c.jobId !== c.key) messages.rekey(c.jobId, c.key);
 		if (c.hosted && c.hosted.boardCard && c.key !== 'card:' + c.hosted.boardCard) messages.rekey('card:' + c.hosted.boardCard, c.key);
 	}
+	messages.expire(new Set(live.cards.map((c) => c.key)), live.failed.length > 0);
 	// Phase 4: the agent's own status note (a day at most) and its unread messages.
 	for (const c of live.cards) {
 		const n = messages.noteOf(c.key);
@@ -260,7 +309,19 @@ async function buildBoard() {
 		const done = c.spec && c.spec.done ? c.spec.done : [];
 		if (done.length) c.checks = { done: done.filter((x) => (s.checks[c.key] || {})[x]).length, total: done.length, items: s.checks[c.key] || {} };
 	}
+	attachRuns(live.cards, s);
 	reviewItems(live.cards, s);
+	// A failed source hides cards that still exist: their entries are not "off the board" (CR-14).
+	if (!live.failed.length) {
+		const alive = new Set(s.cards.flatMap((bc) => ['card:' + bc.id, bc.jobId]));
+		for (const c of live.cards) for (const k of [c.key, c.jobId, c.sessionId]) if (k) alive.add(k);
+		try {
+			store.prune(alive);
+		} catch (e) {
+			console.error('store prune:', e.message);
+		}
+	}
+	reviewTriggers(live.cards, s);
 	live.inbox = inbox(live.cards, s);
 	// Previews only (review R11): the full text stays in messages.json; this payload goes out on every refresh.
 	live.agentMessages = messages.recent(100).map(({ id, kind, from, fromName, fromAgent, to, toName, text, at, state }) => ({ id, kind, from, fromName, fromAgent, to, toName, text: text.length > 300 ? text.slice(0, 300) + '…' : text, at, state }));
@@ -272,6 +333,7 @@ async function buildBoard() {
 	live.hostedVia = hosted.info().via;
 	lastBoard = live;
 	lastBoardAt = Date.now();
+	builtGen = gen;
 	return live;
 }
 
@@ -289,11 +351,17 @@ function reviewItems(cards, s) {
 	// Results of turns that ended before Phase R first ran count as seen, so old Done cards do not flood the column.
 	let since = s.settings.reviewSince;
 	if (!since) store.setSettings({ reviewSince: (since = new Date().toISOString()) });
+	// Latest "Mark reviewed" per card key, from one pass over the dismissed items (CR-14).
+	const reviewed = new Map();
+	for (const [id, at] of Object.entries(s.dismissed)) for (const k of store.prefixes(id)) if (!(reviewed.get(k) >= at)) reviewed.set(k, at);
 	for (const c of cards) {
 		if (c.kind === 'board') continue;
 		const working = c.column === 'working';
 		const extra = [];
-		const w = events.waiting(c.agent || 'claude', sessionOf(c));
+		// An open request ends at the next hook event, but PostToolUse comes only after the approved tool ends (CR-27).
+		// A session that works and wrote a newer status or record after the request was answered in its terminal.
+		const req = events.waiting(c.agent || 'claude', sessionOf(c));
+		const w = req && !(working && c.updatedAt && Date.parse(c.updatedAt) > Date.parse(req.at)) ? req : null;
 		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
 		const fresh = !c.updatedAt || c.updatedAt >= since;
 		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
@@ -305,11 +373,11 @@ function reviewItems(cards, s) {
 		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
 		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
 		else if (c.needs.length && !working) c.column = 'needs';
-		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
+		// Every item marked done: out of In Review, to the column the provider gives without items (CR-34).
+		else if (c.column === 'needs') c.column = c.restColumn || (c.live === true ? 'idle' : 'done');
 		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
 		// Latest "Mark reviewed" on this card: the card shows a check mark while nothing new came after it.
-		const mine = Object.entries(s.dismissed).filter(([id]) => id.startsWith(c.key + ':')).map(([, at]) => at);
-		c.reviewedAt = mine.length ? mine.sort().pop() : null;
+		c.reviewedAt = reviewed.get(c.key) || null;
 	}
 }
 
@@ -320,7 +388,7 @@ function inbox(cards, s) {
 		for (const n of c.needs || []) {
 			const id = itemId(c, n);
 			if (s.dismissed[id]) continue;
-			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: n.at || c.updatedAt, msg: n.msg || null });
+			items.push({ id, key: c.key, name: c.name, cwd: c.cwd, kind: n.kind, text: n.text, at: n.at || c.updatedAt, msg: n.msg || null, run: n.run || null });
 		}
 	}
 	// Questions and approvals first, result checks after; newest first within each.
@@ -352,6 +420,252 @@ async function boardRepoMains() {
 function findCard(key) {
 	// A hosted task keeps answering to its backlog key (card:<id>) after it joins its Codex session (Phase 2b).
 	return lastBoard.cards.find((c) => c.key === key || c.jobId === key || c.sessionId === key) || lastBoard.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key);
+}
+
+// ---------- automations (ADR 0004) ----------
+/** The main checkout of a folder's repository: the key of its repository scripts. Outside git: the folder itself. */
+async function repoRootOf(dir) {
+	if (!dir) return null;
+	const out = isDir(dir) ? await changes.tryGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel']) : null;
+	const id = out && resolveIdentity(out);
+	return id ? id.main : (splitWorktree(dir) || {}).repo || dir;
+}
+/** The board card behind a card: its own, its hosted task's, or the one that started its Claude job. */
+function boardCardOf(c, s = store.load()) {
+	const id = c.boardCard || (c.hosted && c.hosted.boardCard);
+	return s.cards.find((x) => (id && x.id === id) || (c.jobId && x.jobId === c.jobId)) || null;
+}
+/** The template a board card was made from (the New task form sends its id), with its automation. */
+function templateOf(bc, s = store.load()) {
+	const id = bc && bc.options && bc.options.templateId;
+	return (id && (s.templates || []).find((x) => x.id === id)) || null;
+}
+/** Where a task's commands run (A4): its worktree, else its folder. */
+const taskDir = (c, bc) => [c && c.worktree && c.worktree.path, c && c.cwd, bc && bc.runCwd, bc && bc.cwd].find((d) => d && isDir(d)) || null;
+/** The keys and board card ids a card has had: a run keeps the key of its moment (rekeys, R8). */
+function runMatcher(c, s) {
+	const bc = boardCardOf(c, s);
+	const keys = new Set([c.key, c.jobId, c.sessionId, c.boardCard && 'card:' + c.boardCard, c.hosted && 'card:' + c.hosted.boardCard, bc && 'card:' + bc.id].filter(Boolean));
+	const ids = new Set([c.boardCard, c.hosted && c.hosted.boardCard, bc && bc.id].filter(Boolean));
+	return (r) => keys.has(r.cardKey) || (r.boardCard && ids.has(r.boardCard));
+}
+const runView = (r) => ({ id: r.id, trigger: r.trigger, cmd: r.cmd.length > 300 ? r.cmd.slice(0, 300) + '…' : r.cmd, cwd: r.cwd, state: r.state, note: r.note || null, at: r.at, startedAt: r.startedAt, endedAt: r.endedAt, exit: r.exit, ask: r.ask || null, sent: r.sent || null });
+/**
+ * Each card's runs (newest first, ten at most) and its latest one for the chip. A review run waiting for the user's
+ * OK is an In Review item (A3); a start run waiting in a pane is answered there.
+ */
+function attachRuns(cards, s) {
+	if (!s.runs.length) return;
+	for (const c of cards) {
+		const mine = s.runs.filter(runMatcher(c, s)).filter((r) => r.note !== 'replaced');
+		if (!mine.length) continue;
+		c.autoRuns = mine.slice(-10).reverse().map(runView);
+		c.auto = c.autoRuns.find((r) => r.state === 'waiting' || r.state === 'running') || c.autoRuns[0];
+		for (const r of mine) if (r.state === 'waiting' && !(r.ctx && r.ctx.pane)) (c.needs = c.needs || []).push({ kind: 'automation', text: r.cmd, id: `${c.key}:auto:${r.id}`, run: r.id });
+	}
+}
+/**
+ * Review trigger (A7, A8): a new `result:` line on a card made from a template with an automation runs the check,
+ * then the auto review. Once per result line: the line's hash is kept per task in the data folder, so a restart or a
+ * rekey does not run it again.
+ */
+function reviewTriggers(cards, s) {
+	for (const c of cards) {
+		if (c.archived || c.kind === 'board') continue;
+		const need = (c.needs || []).find((n) => n.kind === 'result' && String(n.id).includes(':result:'));
+		if (!need) continue;
+		const bc = boardCardOf(c, s);
+		const a = templateOf(bc, s) && templateOf(bc, s).automation;
+		if (!a || (!a.check && !a.review)) continue;
+		const sig = String(need.id).split(':result:')[1];
+		if (s.autoSeen[bc.id] === sig) continue;
+		store.setAutoSeen(bc.id, sig);
+		s.autoSeen[bc.id] = sig;
+		reviewPipeline(c, bc, a, need).catch((e) => console.error('automation:', e.message));
+	}
+}
+async function reviewPipeline(c, bc, a, need) {
+	const ctx = { result: String(need.text).slice(0, 500) };
+	if (!a.check) {
+		if (!automations.enabled()) return automations.record({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: '', cwd: taskDir(c, bc), state: 'skipped', note: 'off', ctx });
+		return autoReview(c, bc, a, ctx);
+	}
+	const cwd = taskDir(c, bc);
+	// No task folder: never run the check in the board's own folder (CR-09).
+	if (!cwd) return automations.record({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: a.check, cwd: null, state: 'skipped', note: 'no-folder', ctx });
+	let b;
+	try {
+		b = automations.begin({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: a.check, cwd, ctx });
+	} catch {
+		return; // A10: a check for this task runs now
+	}
+	changedNow();
+	if (b.go) afterCheck(await automations.exec(b.run));
+}
+/** After a check: a failure may go back to the agent (A7); a pass asks the reviewer (A8). Not after "Run again". */
+async function afterCheck(run) {
+	changedNow();
+	if (run.trigger !== 'review' || (run.ctx && run.ctx.rerun)) return;
+	const c = cardOfRun(run);
+	const bc = c && boardCardOf(c);
+	const a = bc && templateOf(bc) && templateOf(bc).automation;
+	if (!a) return;
+	if (run.state === 'ok') return a.review ? autoReview(c, bc, a, run.ctx, run) : undefined;
+	if (a.sendFailures) {
+		const sent = await sendFailure(c, run).catch(() => false);
+		automations.patch(run.id, { sent: sent || 'no-session' });
+		changedNow();
+	}
+}
+function cardOfRun(run) {
+	return findCard(run.cardKey) || (run.boardCard && lastBoard.cards.find((x) => x.boardCard === run.boardCard || (x.hosted && x.hosted.boardCard === run.boardCard))) || null;
+}
+/** Types the last 60 lines of a failed check into the session (A7): a live hosted task, or a Claude background job. */
+async function sendFailure(c, run) {
+	const lead = `The automatic check \`${run.cmd.split('\n')[0]}\` failed. Fix it, then report again with result:`;
+	const body = automations.lastLines(run.id, 60);
+	if (c.hosted && c.hosted.alive) return (await hosted.type(c.hosted.name, `${lead}\n\n${body}`)) ? 'hosted' : false;
+	if (c.jobId) return typeIntoSession(c.jobId, { lead, body }).then(() => 'claude');
+	return false;
+}
+/** A8: the normal Ask flow once, with the template's reviewer. The review card waits in Backlog for its start. */
+async function autoReview(c, bc, a, ctx, run) {
+	const question = `Review these changes. List bugs and risks, with evidence.${ctx && ctx.result ? `\nThe task reported: result: ${ctx.result}` : ''}`;
+	let ask = null;
+	let note = null;
+	try {
+		const card = await askCore(c, { question, agent: a.review });
+		ask = { agent: card.options.agent, card: card.id };
+	} catch (e) {
+		note = e.message;
+	}
+	if (run) automations.patch(run.id, { ask, ...(note ? { note } : {}) });
+	else automations.record({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: '', cwd: taskDir(c, bc), state: ask ? 'ok' : 'fail', note, ask, ctx });
+	changedNow();
+}
+
+/**
+ * A choice the pane shows in the board (A6): { type: 'choice', kind, id }; the page answers { type: 'choice', id,
+ * value }. kind 'allow': once | always | skip; kind 'failed': start | stop. Resolves null when the pane closes.
+ */
+const CHOICES = { allow: ['once', 'always', 'skip'], failed: ['start', 'stop'] };
+function paneChoice(ws, kind, id) {
+	return new Promise((resolve) => {
+		if (ws.readyState !== 1) return resolve(null);
+		const onMsg = (raw) => {
+			let m;
+			try {
+				m = JSON.parse(raw);
+			} catch {
+				return;
+			}
+			if (m.type !== 'choice' || m.id !== id || !CHOICES[kind].includes(m.value)) return;
+			done(m.value);
+		};
+		const onClose = () => done(null);
+		const done = (v) => {
+			ws.off('message', onMsg);
+			ws.off('close', onClose);
+			resolve(v);
+		};
+		ws.on('message', onMsg);
+		ws.on('close', onClose);
+		ws.send(JSON.stringify({ type: 'choice', kind, id }));
+	});
+}
+/**
+ * The repository start script before the agent starts (A6), in the pane. True: start the agent; false: do not.
+ * No script: true at once, as before automations.
+ */
+async function startScript(ws, say, bc, cwd, w) {
+	const root = await repoRootOf(bc.cwd);
+	const cmd = automations.repoScripts(root).start;
+	if (!cmd) return true;
+	if (w) store.patchCard(bc.id, { worktree: w }); // taskWorktree takes it again when this start stops here
+	const dim = (t) => say(`\x1b[2m${t}\x1b[0m\n`);
+	let b;
+	try {
+		b = automations.begin({ cardKey: 'card:' + bc.id, boardCard: bc.id, trigger: 'start', cmd, cwd, ctx: { pane: true } });
+	} catch {
+		say('The start command of this task runs already in another pane.\n');
+		return false;
+	}
+	if (b.run.state === 'skipped') {
+		dim('start command skipped: automations are off (Settings → Automations)');
+		return true;
+	}
+	if (!b.go) {
+		say(`\x1b[33mStart command for ${tildify(root)}, not allowed yet:\x1b[0m\n${cmd}\n`);
+		changedNow();
+		const d = await paneChoice(ws, 'allow', b.run.id);
+		if (d !== 'once' && d !== 'always') {
+			automations.decide(b.run, 'skip');
+			if (d) dim('start command skipped');
+			changedNow();
+			return d === 'skip';
+		}
+		automations.decide(b.run, d);
+	}
+	dim(`$ ${cmd.split('\n')[0]}${cmd.includes('\n') ? ' …' : ''}  (start command in ${tildify(cwd)})`);
+	changedNow();
+	const run = await automations.exec(b.run, say);
+	changedNow();
+	if (run.state === 'ok') {
+		dim('start command finished');
+		return true;
+	}
+	say(`\x1b[31mstart command ${run.state === 'timeout' ? 'stopped at its time limit' : `failed (exit ${run.exit})`}\x1b[0m\n`);
+	return (await paneChoice(ws, 'failed', run.id)) === 'start';
+}
+/**
+ * The repository cleanup script on Remove (A9), before the worktree goes, with the 2-minute limit. Never asks and
+ * never blocks: a text not allowed yet is skipped, a failure is reported. Lines go to the Remove output.
+ */
+async function cleanupScript(c, bc, dir, out) {
+	const root = await repoRootOf((bc && bc.cwd) || c.repo || dir);
+	const cmd = automations.repoScripts(root).cleanup;
+	if (!cmd) return;
+	let b;
+	try {
+		b = automations.begin({ cardKey: c.key, boardCard: bc && bc.id, trigger: 'remove', cmd, cwd: dir });
+	} catch {
+		return out.push('The cleanup command runs already; the removal goes on.');
+	}
+	if (b.run.state === 'skipped') return out.push('Cleanup command skipped: automations are off.');
+	if (!b.go) {
+		automations.skip(b.run, 'not-allowed');
+		return out.push('Cleanup command skipped: its text is not allowed yet (Settings → Automations).');
+	}
+	const run = await automations.exec(b.run);
+	changedNow();
+	if (run.state === 'ok') return out.push('Ran the cleanup command.');
+	out.push(`Cleanup command ${run.state === 'timeout' ? 'stopped at its time limit' : `failed (exit ${run.exit})`}; the removal goes on.\n${automations.lastLines(run.id, 5)}`);
+}
+function skipWaiting(id) {
+	const r = automations.getRun(id);
+	if (r && r.state === 'waiting' && !(r.ctx && r.ctx.pane)) automations.skip(r, 'user');
+}
+/** GET /api/automations and the answer of its PUT. */
+async function automationsView() {
+	const a = automations.config();
+	// Allowed texts are kept as hashes only; show the text of those that match a command the board holds now.
+	const texts = {};
+	const s = store.load();
+	for (const r of Object.values(a.repos)) for (const cmd of [r.start, r.cleanup]) if (cmd) texts[automations.sha(cmd)] = cmd;
+	for (const tp of s.templates || []) if (tp.automation && tp.automation.check) texts[automations.sha(tp.automation.check)] = tp.automation.check;
+	const name = (r) => {
+		const c = cardOfRun(r);
+		const bc = r.boardCard && s.cards.find((x) => x.id === r.boardCard);
+		return (c && cardName(c)) || (bc && bc.title) || r.cardKey;
+	};
+	return {
+		enabled: !!a.enabled,
+		repos: a.repos,
+		allowed: a.allowed,
+		texts,
+		known: await boardRepoMains(),
+		runs: s.runs.slice(-20).reverse().map((r) => ({ ...runView(r), cardKey: r.cardKey, name: name(r) })),
+	};
 }
 
 // ---------- spec drafting with a small model ----------
@@ -429,18 +743,46 @@ function send(res, code, body, type = 'application/json') {
 	res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
 	res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
+const BODY_MAX = 1e6;
+const CONTROL_CHAR = /[\x00-\x1f\x7f-\x9f]/;
+const httpError = (status, code, msg) => Object.assign(new Error(msg), { status, code });
+/**
+ * The request body as JSON: {} when empty, null when it is not JSON. Rejects with 413 over BODY_MAX bytes, and when
+ * the client aborts (CR-39): the error boundary answers, so no caller waits for a body that never ends.
+ */
 function readBody(req) {
-	return new Promise((resolve) => {
-		let b = '';
-		req.on('data', (d) => (b += d.length + b.length < 1e6 ? d : ''));
+	return new Promise((resolve, reject) => {
+		const parts = [];
+		let size = 0;
+		let over = false;
+		req.on('data', (d) => {
+			if (over) return;
+			size += d.length;
+			if (size <= BODY_MAX) return parts.push(d);
+			over = true;
+			req.pause();
+			reject(httpError(413, 'too-large', `request body over ${BODY_MAX} bytes`));
+		});
 		req.on('end', () => {
+			if (over) return;
+			const b = Buffer.concat(parts).toString('utf8');
 			try {
 				resolve(b ? JSON.parse(b) : {});
 			} catch {
 				resolve(null);
 			}
 		});
+		req.on('error', reject);
+		req.on('close', () => !req.complete && reject(httpError(400, 'aborted', 'the request was aborted')));
 	});
+}
+/** A path parameter, decoded; a malformed % escape is the client's error (400), not the board's (CR-39). */
+function decode(s) {
+	try {
+		return decodeURIComponent(s);
+	} catch {
+		throw httpError(400, 'bad-path', 'malformed % escape in the path');
+	}
 }
 function cleanList(v) {
 	return (Array.isArray(v) ? v : String(v || '').split('\n'))
@@ -459,18 +801,64 @@ function cleanSpec(b) {
 	};
 }
 
-const server = http.createServer(async (req, res) => {
-	const url = new URL(req.url, `http://${req.headers.host}`);
-	if (req.headers.host !== `${HOST}:${PORT}` && req.headers.host !== `localhost:${PORT}`) return send(res, 421, { error: 'bad host' });
+/** Security rule 3 (DNS-rebinding guard): the Host header names this board. Checked before anything reads the URL. */
+const goodHost = (req) => req.headers.host === `${HOST}:${PORT}` || req.headers.host === `localhost:${PORT}`;
+/** The request URL against a fixed base: the Host header never takes part in parsing (CR-04). Null when malformed. */
+function urlOf(req) {
+	try {
+		return new URL(req.url, `http://${HOST}:${PORT}`);
+	} catch {
+		return null;
+	}
+}
+const usedCodes = new Map(); // one-time sign-in codes already taken: nonce -> expiry (lib/signin.js)
+// 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
+const signInCookie = () => `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`;
+
+// One error boundary for every route (CR-04): an unexpected error answers 500 and never ends the board.
+const server = http.createServer((req, res) =>
+	route(req, res).catch((e) => {
+		const status = e && e.status >= 400 && e.status < 600 ? e.status : 500;
+		if (status === 500) console.error('request:', req.method, String(req.url).slice(0, 200), (e && e.stack) || e);
+		if (res.headersSent || res.destroyed) return res.destroy();
+		// A body over the limit is not read to its end: close the connection after the answer (CR-39).
+		if (status === 413) res.setHeader('Connection', 'close');
+		send(res, status, { error: String((e && e.message) || e), code: e && e.code });
+	}),
+);
+async function route(req, res) {
+	if (!goodHost(req)) return send(res, 421, { error: 'bad host' });
+	// A change a request made shows in the next poll: the answer goes out after the change (CR-19).
+	if (req.method !== 'GET') res.on('finish', () => boardGen++);
+	const url = urlOf(req);
+	if (!url) return send(res, 400, { error: 'bad url' });
 	if (url.searchParams.get('t') === TOKEN) {
-		// 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
-		res.writeHead(302, { 'Set-Cookie': `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`, Location: '/' });
+		res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
 		return res.end();
+	}
+	if (url.pathname === '/' && url.searchParams.has('c')) {
+		// The one-time code the board opened the browser with (CR-05, ADR 0005). A used code with a cookie just goes on.
+		if (signin.takeCode(TOKEN, url.searchParams.get('c'), usedCodes)) {
+			res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
+			return res.end();
+		}
+		if (cookieToken(req) === TOKEN) {
+			res.writeHead(302, { Location: '/' });
+			return res.end();
+		}
+		return send(res, 401, 'This sign-in link has expired or was used. Run `npm run url` for a new one.', 'text/plain');
 	}
 	if (url.pathname === '/api/events') return eventsRoute(req, res);
 	if (url.pathname === '/mcp') return mcpRoute(req, res);
 	const open = OPEN_FILES[url.pathname];
 	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
+	// "Is our board on this port?" without the cookie (CR-05): only a holder of the token can answer the nonce.
+	if (req.method === 'GET' && url.pathname === '/favicon.ico' && req.headers[signin.PROBE_HEADER] && cookieToken(req) !== TOKEN) {
+		const proof = signin.proof(TOKEN, req.headers[signin.PROBE_HEADER]);
+		if (!proof) return send(res, 400, { error: 'bad probe' });
+		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION, [signin.PROOF_HEADER]: proof });
+		return res.end();
+	}
 	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
@@ -483,12 +871,8 @@ const server = http.createServer(async (req, res) => {
 	if (req.method === 'GET' && st) {
 		return fs.readFile(st[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, st[1])));
 	}
-	try {
-		await api(req, res, url);
-	} catch (e) {
-		send(res, 500, { error: String(e.message || e) });
-	}
-});
+	await api(req, res, url);
+}
 
 /**
  * POST /api/events from scripts/notify.js (Phase 3). Only the events token opens it (S1, S2); the board cookie and
@@ -540,8 +924,9 @@ const missed = new Map(); // session id -> time of a rebuild that did not find i
 /**
  * The calling session's card: { card } or { error, code }. The board finds the process at the other end of the
  * connection and its parent chain (lib/peer.js, review R7), then checks the shim's claim against it:
- * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json is the Claude
- *   process; that file names the session, and must agree with CLAUDE_CODE_SESSION_ID. A card's known pid must match.
+ * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json (with its
+ *   procStart, when given, matching the live process) is the Claude process; that file names the session. The
+ *   claim's CLAUDE_CODE_SESSION_ID is a hint only (CR-33). A card's known pid must match.
  *   Claude Code gives MCP servers no CLAUDE_PID (C16, 2026-12-09): the variable only reaches a server when Claude
  *   itself runs inside another Claude, and then it names the outer one.
  * - Codex: the nearest process named codex in the chain must hold exactly one thread-writer lock. The walk stops at
@@ -553,8 +938,6 @@ async function identify(req) {
 		c = JSON.parse(String(req.headers['x-kanbash-claim'] || ''));
 	} catch {}
 	if (!c || typeof c !== 'object' || !['claude', 'codex'].includes(c.agent)) return { error: 'The call has no session claim. Connect through scripts/mcp-stdio.js.', code: 'no-claim' };
-	if (c.agent === 'claude' && !/^[\w-]{8,100}$/.test(String(c.session || '')))
-		return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
 	const client = await peerProc.clientPid(req.socket.remotePort);
 	if (client.error)
 		return client.error === 'unsupported'
@@ -570,9 +953,12 @@ async function identify(req) {
 	let session;
 	let ownerPid = null;
 	if (c.agent === 'claude') {
-		const own = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).find((x) => x.file);
+		const files = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).filter((x) => x.file);
+		// A file whose procStart is not its pid's start time was left by a dead process; that pid now runs another (CR-36).
+		const starts = await peerProc.startTimes(files.filter((x) => x.file.procStart).map((x) => x.pid));
+		const own = files.find((x) => !x.file.procStart || peerProc.sameStart(x.file.procStart, starts.get(x.pid)) !== false);
 		if (!own) return { error: 'No Claude Code process above the caller.', code: 'not-claude' };
-		if (own.file.sessionId !== c.session) return { error: 'The session id does not belong to the Claude Code process above the caller.', code: 'bad-claim' };
+		// The process decides, the claim is a hint (CR-33): after /clear or /resume the shim still sends the old id.
 		session = own.file.sessionId;
 		ownerPid = own.pid;
 	} else {
@@ -614,6 +1000,8 @@ const folderName = (p) => (p ? path.basename(p) : '');
 const cardName = (c) => c.title || c.name || folderName(c.cwd);
 const peer = (c) => ({ key: c.key, name: cardName(c), agent: c.agent || 'claude' });
 const active = (c) => !c.archived && c.kind !== 'board' && c.column !== 'done' && c.column !== 'backlog';
+/** Decision U10: Settings can limit what an agent sees and messages to sessions of its own repository. */
+const visibleTo = (me, c) => store.load().settings.sessionsScope !== 'repo' || (me.repo || me.cwd) === (c.repo || c.cwd);
 /** One tool call from a verified session. Every answer carries the caller's unread count. */
 async function callTool(me, name, a, gone = () => false) {
 	if (gone()) throw Object.assign(new Error('The caller went away.'), { code: 'gone' });
@@ -626,13 +1014,18 @@ async function runTool(me, name, a) {
 	if (name === 'list_sessions')
 		return {
 			sessions: lastBoard.cards
-				.filter((c) => active(c) || c.key === me.key)
+				.filter((c) => (active(c) && visibleTo(me, c)) || c.key === me.key)
 				.map((c) => ({ session: c.key, agent: c.agent || 'claude', name: cardName(c), folder: folderName(c.cwd), column: c.column, you: c.key === me.key || undefined })),
 		};
 	if (name === 'send_message') {
 		const to = typeof a.to === 'string' && findCard(a.to);
 		if (!to || to.kind === 'board') throw Object.assign(new Error('No such session. Use a session id from list_sessions.'), { code: 'not-found' });
+		if (!visibleTo(me, to)) throw Object.assign(new Error('That session works in another repository. The user allows messages only within the same repository.'), { code: 'other-repo' });
 		if (to.archived) throw Object.assign(new Error(`${cardName(to)} is archived; it will not read messages.`), { code: 'archived' });
+		// Targets that can never call read_messages: the message would wait for ever (CR-12).
+		if (to.key === me.key) throw Object.assign(new Error('That is your own session. Send to another session from list_sessions.'), { code: 'same-session' });
+		if (OBSERVED[to.agent]) throw Object.assign(new Error(`${cardName(to)} is an ${OBSERVED[to.agent].label} session; it cannot read messages.`), { code: 'cannot-read' });
+		if (to.column === 'done') throw Object.assign(new Error(`${cardName(to)} has ended; it will not read messages.`), { code: 'cannot-read' });
 		const r = messages.send(peer(me), peer(to), a.text);
 		changedNow();
 		return { ...r, note: r.status === 'held' ? 'This is your first message to this session: it waits until the user allows it. You hear the decision through read_messages.' : 'Delivered. The session reads it when it calls read_messages.' };
@@ -655,6 +1048,7 @@ async function runTool(me, name, a) {
 	if (name === 'propose_task') {
 		const title = String(a.title || '').trim();
 		if (!title || title.length > 80) throw bad('title is required, at most 80 characters');
+		if (CONTROL_CHAR.test(title)) throw bad('title must not hold control characters (tab, newline, escape)');
 		const spec = String(a.spec || '').trim();
 		if (spec.length > 4000) throw bad('spec is longer than 4000 characters');
 		const cwd = a.repo ? expandHome(String(a.repo)) : me.cwd;
@@ -675,6 +1069,7 @@ async function runTool(me, name, a) {
 }
 /** Rebuilds the board and tells open pages (the event stream) that something changed. */
 function changedNow() {
+	boardGen++;
 	board()
 		.then(() => events.ping())
 		.catch(() => {});
@@ -683,7 +1078,7 @@ function changedNow() {
 async function api(req, res, url) {
 	const p = url.pathname;
 	const M = req.method;
-	if (M === 'GET' && p === '/api/board') return send(res, 200, await board());
+	if (M === 'GET' && p === '/api/board') return send(res, 200, boardView(await boardForPoll()));
 	if (M === 'GET' && p === '/api/stream') {
 		// Server-sent "changed" after each hook event, so a waiting approval shows within a second, not at the next poll.
 		res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -695,14 +1090,14 @@ async function api(req, res, url) {
 	}
 	let m;
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, c.kind === 'board' ? {} : c.agent === 'codex' ? codex.detail(c) : observedOf(c) ? await observedOf(c).detail(c) : sessionDetail(c));
 	}
 	if ((M === 'GET' || M === 'PUT') && (m = p.match(/^\/api\/cards\/([^/]+)\/base$/))) {
 		// The base branch of one of the card's repositories (plan P7). GET: current base and the branches to pick from.
 		// PUT { repo, branch }: save the pick for the whole repository (all its worktrees); branch null = automatic.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = M === 'PUT' ? await readBody(req) : null;
 		if (M === 'PUT' && !b) return send(res, 400, { error: 'body must be JSON' });
@@ -737,7 +1132,7 @@ async function api(req, res, url) {
 		if (!changes.MODES.includes(mode)) return send(res, 400, { error: `mode must be one of ${changes.MODES.join(', ')}` });
 		const file = url.searchParams.get('file');
 		if (m[2] === 'diff' && !file) return send(res, 400, { error: 'file is required' });
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		// A view names one of the card's repositories; never a free path (P2b).
 		const repos = await cardRepos(c, url.searchParams.get('repo'));
@@ -762,7 +1157,7 @@ async function api(req, res, url) {
 		}
 		try {
 			if (m[2] === 'diff') return send(res, 200, await changes.patch(top, mode, file, turnOf(top), url.searchParams.get('all') === '1'));
-			const r = await changes.files(top, mode, turnOf(top));
+			const r = { ...(await changes.filesCached(top, mode, turnOf(top))) }; // shared with the tabs: copy before adding fields
 			r.repo = top;
 			r.repos = tabs;
 			// Mixed turn: another session working in the same repository was active after this turn's prompt (P2).
@@ -801,6 +1196,8 @@ async function api(req, res, url) {
 		const findRepo = !!(b && b.findRepo);
 		if (!b || !String(b.title || '').trim() || (!findRepo && !String(b.cwd || '').trim()))
 			return send(res, 400, { error: 'title and folder are required' });
+		// A title becomes a CLI argument (`claude -n`, a branch name): no control characters (CR-07).
+		if (CONTROL_CHAR.test(String(b.title).trim())) return send(res, 400, { error: 'title must not hold control characters (tab, newline, escape)', code: 'bad-title' });
 		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
 		const cwd = findRepo ? startDir() : expandHome(b.cwd);
 		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
@@ -821,6 +1218,8 @@ async function api(req, res, url) {
 		if (base !== null && (!/^[A-Za-z0-9._/-]{1,100}$/.test(base) || base.startsWith('-') || base.includes('..')))
 			return send(res, 400, { error: 'Base branch: 1 to 100 characters, letters, digits and . _ / -, not starting with -', code: 'bad-base' });
 		const permissionMode = ['manual', 'acceptEdits', 'plan', 'auto'].includes(b.permissionMode) ? b.permissionMode : readOnly && agent === 'claude' ? 'plan' : null;
+		// The template the card was made from: its review automation (ADR 0004 A7) finds it here. A deleted one is dropped.
+		const templateId = typeof b.templateId === 'string' && (store.load().templates || []).some((x) => x.id === b.templateId) ? b.templateId : null;
 		const card = store.addCard({
 			title: String(b.title).trim().slice(0, 80),
 			cwd,
@@ -836,6 +1235,7 @@ async function api(req, res, url) {
 				agent,
 				// Phase 2b: its own worktree (2a). Off unless asked (the form's box is on); never with "find the repository".
 				worktree: !findRepo && !!b.worktree && b.worktree !== 'false',
+				...(templateId ? { templateId } : {}),
 			},
 		});
 		return send(res, 201, card);
@@ -863,6 +1263,45 @@ async function api(req, res, url) {
 		return send(res, 200, { roots: r.roots, repos: r.repos });
 	}
 	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
+	// Task templates (decision U18). The first read seeds the built-ins in the caller's language (?lang=ko|en).
+	if (p === '/api/templates' || (m = p.match(/^\/api\/templates\/([^/]+)(\/reset)?$/))) {
+		const lang = url.searchParams.get('lang');
+		const list = () => store.load().templates || store.setTemplates(() => templates.seed(lang));
+		// A built-in the user never edited follows the UI language; an edited one is the user's text and stays as written.
+		const shown = (x) => (x.builtIn && !x.edited ? { ...templates.builtIn(x.id, lang), automation: x.automation || null } : x);
+		if (M === 'GET' && p === '/api/templates') return send(res, 200, { templates: list().map(shown) });
+		if (M === 'POST' && p === '/api/templates') {
+			list();
+			const c = templates.clean(await readBody(req));
+			if (c.error) return send(res, 400, { error: c.error, code: 'bad-template' });
+			const t = { id: templates.newId(), builtIn: false, automation: null, ...c.value };
+			store.setTemplates((l) => [...l, t]);
+			return send(res, 201, t);
+		}
+		if (m) {
+			const id = decode(m[1]);
+			const cur = list().find((x) => x.id === id);
+			if (!cur) return send(res, 404, { error: 'unknown template', code: 'no-template' });
+			if (M === 'PUT' && !m[2]) {
+				const c = templates.clean(await readBody(req));
+				if (c.error) return send(res, 400, { error: c.error, code: 'bad-template' });
+				const t = { ...cur, ...c.value, ...(cur.builtIn ? { edited: true } : {}) };
+				store.setTemplates((l) => l.map((x) => (x.id === id ? t : x)));
+				return send(res, 200, t);
+			}
+			if (M === 'DELETE' && !m[2]) {
+				if (cur.builtIn) return send(res, 400, { error: 'A built-in template cannot be deleted; reset it instead', code: 'built-in' });
+				store.setTemplates((l) => l.filter((x) => x.id !== id));
+				return send(res, 200, { ok: true });
+			}
+			if (M === 'POST' && m[2]) {
+				if (!cur.builtIn) return send(res, 400, { error: 'Only a built-in template can be reset', code: 'not-built-in' });
+				const t = { ...templates.builtIn(id, lang), automation: cur.automation };
+				store.setTemplates((l) => l.map((x) => (x.id === id ? t : x)));
+				return send(res, 200, t);
+			}
+		}
+	}
 	if (M === 'GET' && p === '/api/agents') {
 		// Settings → Agents (plan multi-agent Phase 1b): read-only inventory and instruction files. No network.
 		const cards = lastBoard.cards.filter((c) => !c.archived);
@@ -941,7 +1380,8 @@ async function api(req, res, url) {
 	}
 	if (M === 'PUT' && p === '/api/settings') {
 		const b = await readBody(req);
-		if (!b || (b.roots === undefined && b.editor === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
+		if (!b || (b.roots === undefined && b.editor === undefined && b.sessionsScope === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
+		if (b.sessionsScope !== undefined && !['all', 'repo'].includes(b.sessionsScope)) return send(res, 400, { error: 'sessionsScope must be all or repo', code: 'bad-settings' });
 		if (b.editor !== undefined) {
 			// The editor command runs without a shell (lib/editor.js); one line, bounded length.
 			if (typeof b.editor !== 'string' || b.editor.length > 300 || /[\r\n\0]/.test(b.editor)) return send(res, 400, { error: 'editor must be one line of text', code: 'bad-editor' });
@@ -955,12 +1395,13 @@ async function api(req, res, url) {
 			invalidateRepos();
 		}
 		if (b.editor !== undefined) store.setSettings({ editor: b.editor.trim() });
+		if (b.sessionsScope !== undefined) store.setSettings({ sessionsScope: b.sessionsScope });
 		return send(res, 200, settingsView());
 	}
 	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c || !c.jobId) return send(res, 409, { error: 'Only background sessions accept messages from the board.', code: 'not-background' });
 		const spec = c.spec || store.load().specs[c.jobId];
 		if (!spec) return send(res, 400, { error: 'This card has no saved spec.' });
@@ -970,12 +1411,12 @@ async function api(req, res, url) {
 	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/spec$/))) {
 		const b = await readBody(req);
 		if (!b) return send(res, 400, { error: 'invalid JSON' });
-		store.setSpec(decodeURIComponent(m[1]), cleanSpec(b));
+		store.setSpec(decode(m[1]), cleanSpec(b));
 		return send(res, 200, { ok: true });
 	}
 	if (M === 'PUT' && (m = p.match(/^\/api\/cards\/([^/]+)\/labels$/))) {
 		// Phase L: { labels: [..] } replaces the card's labels. Kept under the card key, so they outlive the session.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = await readBody(req);
 		const labels = b && cleanLabels(b.labels);
@@ -985,7 +1426,7 @@ async function api(req, res, url) {
 		return send(res, 200, { labels });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/draft-spec$/))) {
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c || c.kind === 'board') return send(res, 404, { error: 'unknown session' });
 		try {
 			return send(res, 200, cleanSpec(await draftSpec(c)));
@@ -995,7 +1436,7 @@ async function api(req, res, url) {
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/check$/))) {
 		// PM-F13: tick one "Done when" line. Keyed by the line's text, so editing the list keeps the other ticks.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = await readBody(req);
 		if (!b || typeof b.checked !== 'boolean' || !c.spec || !(c.spec.done || []).includes(b.item)) return send(res, 400, { error: 'item must be one of the card\'s "Done when" lines', code: 'bad-item' });
@@ -1007,48 +1448,28 @@ async function api(req, res, url) {
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/done$/))) {
 		// Phase R: Mark as done in the pane or drawer: every current item of the card is seen; the card leaves In Review
 		// until a new item comes (a new question, approval or result).
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		// Phase 4 items close in messages.json, as the In Review buttons close them (review R1): hiding them only
 		// would leave a question open (the agent waits for ever) or a first message held.
-		for (const n of c.needs || []) n.msg ? messages.close(n.msg) : store.dismiss(itemId(c, n));
+		for (const n of c.needs || []) n.msg ? messages.close(n.msg) : n.run ? skipWaiting(n.run) : store.dismiss(itemId(c, n));
 		await board();
 		events.ping();
 		return send(res, 200, { ok: true, done: (c.needs || []).length });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/ask$/))) {
 		// Phase 2b: "Ask the other agent". A backlog card for the other agent, read-only, with the diff in its prompt.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
-		const b = (await readBody(req)) || {};
-		const question = String(b.question || '').trim().slice(0, 4000);
-		if (!question) return send(res, 400, { error: 'question is required', code: 'no-question' });
-		const from = c.agent || 'claude';
-		// The asked agent is Claude or Codex: both have a checked read-only mode. A Claude card asks Codex, a Codex card
-		// asks Claude, an observed agent's card (Phase 5) asks Claude when its CLI is there, else Codex.
-		const dflt = from === 'claude' ? 'codex' : from === 'codex' ? 'claude' : CLAUDE_FOUND || !codex.CODEX_BIN ? 'claude' : 'codex';
-		// The user may pick the reviewer; only Claude and Codex have a checked read-only mode (decision U7).
-		if (b.agent !== undefined && b.agent !== 'claude' && b.agent !== 'codex') return send(res, 400, { error: 'agent must be claude or codex', code: 'bad-agent' });
-		const to = b.agent || dflt;
-		if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) return send(res, 400, { error: `${to} CLI not found`, code: 'no-cli' });
-		const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
-		if (!cwd) return send(res, 400, { error: 'the session folder no longer exists', code: 'no-folder' });
-		const diff = await askDiff(cwd);
-		const title = String(c.title || c.name || 'session').slice(0, 70);
-		const card = store.addCard({
-			title: `Review: ${title}`.slice(0, 80),
-			cwd,
-			labels: cleanLabels([...(c.labels || []), 'review']) || ['review'],
-			spec: cleanSpec({ goal: question }),
-			options: { agent: to, readOnly: true, permissionMode: to === 'claude' ? 'plan' : null, model: null, findRepo: false, worktree: false, askedFrom: c.key },
-		});
-		const file = promptFile(card.id, askPrompt({ agent: from, title, goal: c.spec && c.spec.goal, cwd }, question, diff));
-		store.patchCard(card.id, { promptFile: file });
-		return send(res, 201, { ...card, promptFile: file });
+		try {
+			return send(res, 201, await askCore(c, (await readBody(req)) || {}));
+		} catch (e) {
+			return send(res, e.status || 500, { error: e.message, code: e.code });
+		}
 	}
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/writer$/))) {
 		// Phase 2b ownership: the process that writes this Codex thread now, if any; asked before Resume.
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		return send(res, 200, { writer: c.agent === 'codex' && c.sessionId ? await codex.writer(c.sessionId) : null });
 	}
@@ -1082,15 +1503,15 @@ async function api(req, res, url) {
 		return send(res, 200, { marked });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/(archive|unarchive)$/))) {
-		store.setArchived(decodeURIComponent(m[1]), m[2] === 'archive');
+		store.setArchived(decode(m[1]), m[2] === 'archive');
 		return send(res, 200, { ok: true });
 	}
 	if (M === 'DELETE' && (m = p.match(/^\/api\/cards\/card:([^/]+)$/))) {
-		store.removeCard(decodeURIComponent(m[1]));
+		store.removeCard(decode(m[1]));
 		return send(res, 200, { ok: true });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/stop$/))) {
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c || !c.jobId) return send(res, 400, { error: 'only background sessions can be stopped here' });
 		return runClaude(['stop', c.jobId], { timeout: 30000 }, (err, out, errOut) =>
 			send(res, err ? 502 : 200, { output: String(out || errOut || (err && err.message)).trim() }),
@@ -1098,7 +1519,7 @@ async function api(req, res, url) {
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/editor$/))) {
 		// Opens the session's folder, or one of its repositories, in the editor from the settings (plan P4).
-		const c = findCard(decodeURIComponent(m[1]));
+		const c = findCard(decode(m[1]));
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
 		const repos = await cardRepos(c, b.repo);
@@ -1118,7 +1539,7 @@ async function api(req, res, url) {
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/remove$/))) {
 		// One Remove for every agent: end it when the board owns it, take it off the board, delete its worktree only
 		// when safe, keep the conversation. Claude: `claude rm`. Codex: `codex archive`. Backlog card: the card.
-		const key = decodeURIComponent(m[1]);
+		const key = decode(m[1]);
 		const c = findCard(key);
 		if (!c) return send(res, 404, { error: 'unknown card' });
 		const b = (await readBody(req)) || {};
@@ -1142,19 +1563,23 @@ async function api(req, res, url) {
 			if (!offer.worktree) return send(res, 409, { error: 'no worktree to force; remove again first', code: 'no-offer' });
 			args.push('--force-remove-worktree', offer.worktree);
 		} else if (b.force !== undefined) return send(res, 400, { error: 'force must be discard or worktree' });
+		// A9: the cleanup command before `claude rm` deletes the worktree; once per Remove, not again on its override.
+		const pre = [];
+		if (b.force === undefined && c.worktree && isDir(c.worktree.path)) await cleanupScript(c, boardCardOf(c), c.worktree.path, pre);
 		return runClaude(args, { timeout: 60000 }, (err, out, errOut) => {
-			const output = `${out || ''}${errOut || ''}`.trim() || (err && err.message) || '';
+			const cli = `${out || ''}${errOut || ''}`.trim() || (err && err.message) || '';
+			const output = [...pre, cli].filter(Boolean).join('\n');
 			if (!err) {
 				rmOffers.delete(c.jobId);
 				return send(res, 200, { ok: true, output });
 			}
-			const next = rmOffer(output);
+			const next = rmOffer(cli);
 			rmOffers.set(c.jobId, next);
 			send(res, 409, { error: output, code: 'rm-refused', output, offer: { discard: !!next.discard, worktree: !!next.worktree } });
 		});
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/inbox\/([^/]+)\/dismiss$/))) {
-		const id = decodeURIComponent(m[1]);
+		const id = decode(m[1]);
 		// Phase 4 items close in messages.json: Mark as done closes a question unanswered, or blocks a first message.
 		if (id.startsWith('msg:')) {
 			// Already closed (another page, or an agent's answer) is fine; a failed save is an error (review R12).
@@ -1163,7 +1588,10 @@ async function api(req, res, url) {
 			events.ping();
 			return send(res, 200, { ok: true });
 		}
-		store.dismiss(id);
+		// A run waiting for the user's OK: Mark as done skips it (A3), so it does not wait for ever.
+		const auto = id.match(/:auto:([a-f0-9]{12})$/);
+		if (auto) skipWaiting(auto[1]);
+		else store.dismiss(id);
 		return send(res, 200, { ok: true });
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/messages\/(\w+)\/(allow|block|answer)$/))) {
@@ -1177,6 +1605,78 @@ async function api(req, res, url) {
 		} catch (e) {
 			return send(res, e.code === 'not-found' ? 404 : e.code === 'closed' ? 409 : 400, { error: e.message, code: e.code });
 		}
+	}
+	// ---------- automations (ADR 0004) ----------
+	if (M === 'GET' && p === '/api/automations') return send(res, 200, await automationsView());
+	if (M === 'PUT' && p === '/api/automations') {
+		// { enabled } · { repo, start, cleanup } · { forget: sha }. Commands are the user's text in board.json only (A1).
+		const b = await readBody(req);
+		if (!b || typeof b !== 'object') return send(res, 400, { error: 'body must be JSON', code: 'bad-request' });
+		if (b.enabled !== undefined) {
+			if (typeof b.enabled !== 'boolean') return send(res, 400, { error: 'enabled must be true or false', code: 'bad-request' });
+			automations.setEnabled(b.enabled);
+		} else if (b.repo !== undefined) {
+			if (typeof b.repo !== 'string' || !path.isAbsolute(b.repo) || !isDir(b.repo)) return send(res, 400, { error: `Folder does not exist: ${b.repo}`, code: 'no-folder' });
+			const start = automations.cleanCommand(b.start);
+			const cleanup = automations.cleanCommand(b.cleanup);
+			if (start === null || cleanup === null) return send(res, 400, { error: `A command is text of at most ${automations.MAX_COMMAND} characters, with no NUL`, code: 'bad-command' });
+			automations.setRepoScripts(await repoRootOf(b.repo), start, cleanup);
+		} else if (typeof b.forget === 'string') automations.forget(b.forget);
+		else return send(res, 400, { error: 'enabled, repo or forget is required', code: 'bad-request' });
+		return send(res, 200, await automationsView());
+	}
+	if (M === 'GET' && (m = p.match(/^\/api\/runs\/([^/]+)\/log$/))) {
+		const text = automations.getRun(m[1]) ? automations.logTail(m[1]) : null;
+		return text === null ? send(res, 404, { error: 'no such log', code: 'no-run' }) : send(res, 200, text, 'text/plain; charset=utf-8');
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/automation$/))) {
+		// The user's OK for a waiting run (A3): once, always (the exact text is allowed from now on), or skip.
+		const c = findCard(decode(m[1]));
+		const b = (await readBody(req)) || {};
+		const run = c && automations.getRun(b.run);
+		if (!run || !runMatcher(c, store.load())(run)) return send(res, 404, { error: 'unknown run', code: 'no-run' });
+		if (!['once', 'always', 'skip'].includes(b.decision)) return send(res, 400, { error: 'decision must be once, always or skip', code: 'bad-decision' });
+		if (run.state !== 'waiting') return send(res, 409, { error: 'This run does not wait for an OK.', code: 'not-waiting' });
+		if (run.ctx && run.ctx.pane) return send(res, 409, { error: 'Answer this one in the task\'s terminal pane.', code: 'in-pane' });
+		if (b.decision !== 'skip' && !automations.enabled()) return send(res, 409, { error: 'Automations are off.', code: 'off' });
+		if (b.decision !== 'skip' && automations.busy(run)) return send(res, 409, { error: 'This automation runs already.', code: 'running' });
+		automations.decide(run, b.decision);
+		if (b.decision !== 'skip')
+			automations
+				.exec(run)
+				.then(afterCheck)
+				.catch((e) => console.error('automation:', e.message));
+		await board();
+		events.ping();
+		return send(res, 200, { run: runView(automations.getRun(run.id)) });
+	}
+	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/automation\/rerun$/))) {
+		// "Run again" in the drawer: the check (review) or the start command, in the task's folder. Still A2, A3, A10.
+		const c = findCard(decode(m[1]));
+		if (!c) return send(res, 404, { error: 'unknown card' });
+		const b = (await readBody(req)) || {};
+		if (b.trigger !== 'review' && b.trigger !== 'start') return send(res, 400, { error: 'trigger must be review or start', code: 'bad-trigger' });
+		const s = store.load();
+		const bc = boardCardOf(c, s);
+		const tpl = templateOf(bc, s);
+		const cmd = b.trigger === 'review' ? tpl && tpl.automation && tpl.automation.check : automations.repoScripts(await repoRootOf((bc && bc.cwd) || c.repo || c.cwd)).start;
+		if (!cmd) return send(res, 400, { error: 'No command for this trigger.', code: 'no-command' });
+		const cwd = taskDir(c, bc);
+		if (!cwd) return send(res, 409, { error: 'the task folder does not exist', code: 'no-folder' });
+		let r;
+		try {
+			r = automations.begin({ cardKey: c.key, boardCard: bc && bc.id, trigger: b.trigger, cmd, cwd, ctx: { rerun: true } });
+		} catch (e) {
+			return send(res, 409, { error: e.message, code: e.code });
+		}
+		if (r.go)
+			automations
+				.exec(r.run)
+				.then(afterCheck)
+				.catch((e) => console.error('automation:', e.message));
+		await board();
+		events.ping();
+		return send(res, 201, { run: runView(automations.getRun(r.run.id) || r.run) });
 	}
 	if (M === 'GET' && p === '/api/mcpconfig') return send(res, 200, { agents: await Promise.all(['claude', 'codex'].map(mcpconfig.plan)) });
 	if (M === 'POST' && p === '/api/mcpconfig') {
@@ -1248,6 +1748,7 @@ async function removeHosted(res, c, b) {
 		out.push(`Kept the ${observedOf(c).label} conversation (${observedOf(c).resumeText(c)} continues it); its card is archived.`);
 	}
 	if (removeWt) {
+		await cleanupScript(c, bc, wt.path, out); // A9: before the worktree goes; never blocks it
 		try {
 			await worktrees.remove(bc.cwd, wt.path, { ignoredOk: b.force === 'ignored' });
 			out.push(`Deleted worktree ${tildify(wt.path)}; branch ${wt.branch} is kept.`);
@@ -1282,6 +1783,7 @@ function settingsView() {
 		repoCount: r.repos.length,
 		claude: { bin: CLAUDE_BIN, found: !!CLAUDE_FOUND },
 		editor: store.load().settings.editor || '',
+		sessionsScope: store.load().settings.sessionsScope === 'repo' ? 'repo' : 'all',
 		editorDefault: editor.DEFAULT,
 		platform: process.platform,
 		dataDir: tildify(store.DIR),
@@ -1335,8 +1837,9 @@ function typeIntoSession(jobId, msg) {
 		const sendNow = () => {
 			if (sent || done) return;
 			sent = true;
-			// Lead typed, then ESC-CR (newline in Claude's input), then the card as one paste.
-			t.write(`${msg.lead}\x1b\r\x1b[200~${msg.body}\x1b[201~`);
+			// Lead typed, then ESC-CR (newline in Claude's input), then the card as one paste. Both are cleaned first:
+			// an ESC or CR inside the text could end the paste and type keys (CR-06).
+			t.write(`${panes.cleanTyped(msg.lead)}\x1b\r${panes.paste(msg.body)}`);
 			setTimeout(() => {
 				t.write('\r');
 				finish();
@@ -1369,12 +1872,25 @@ function bgLaunch(args, cwd) {
 
 const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
-	const url = new URL(req.url, `http://${req.headers.host}`);
-	if (url.pathname !== '/pty' || cookieToken(req) !== TOKEN || !req.headers.origin || !sameOrigin(req)) {
-		socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-		return socket.destroy();
+	socket.on('error', () => {}); // a client that resets the socket here must not end the board
+	try {
+		// Rule 3 here too (CR-04): the Host check comes first, and the URL is parsed against a fixed base.
+		const url = goodHost(req) && urlOf(req);
+		if (!url || url.pathname !== '/pty' || cookieToken(req) !== TOKEN || !req.headers.origin || !sameOrigin(req)) {
+			socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+			return socket.destroy();
+		}
+		wss.handleUpgrade(req, socket, head, (ws) =>
+			openTerminal(ws, url.searchParams).catch((e) => {
+				console.error('pane:', (e && e.stack) || e);
+				panes.out(ws, `\r\nCould not open this pane: ${(e && e.message) || e}\r\n`);
+				ws.close();
+			}),
+		);
+	} catch (e) {
+		console.error('upgrade:', (e && e.stack) || e);
+		socket.destroy();
 	}
-	wss.handleUpgrade(req, socket, head, (ws) => openTerminal(ws, url.searchParams));
 });
 
 /**
@@ -1383,8 +1899,15 @@ server.on('upgrade', (req, socket, head) => {
  */
 async function taskWorktree(bc, say) {
 	if (!bc.options.worktree) return null;
+	// Kept before a start command (ADR 0004 A6): a start the user stopped there takes the same worktree next time.
+	if (bc.worktree && isDir(bc.worktree.path)) {
+		say(`\x1b[2mworktree ${tildify(bc.worktree.path)} on ${bc.worktree.branch}\x1b[0m\n`);
+		return bc.worktree;
+	}
 	try {
-		const w = await worktrees.add(bc.cwd, bc.title, { base: bc.options.base || undefined, submodules: bc.options.submodules !== false });
+		// A title with no ASCII letter or digit (e.g. Korean only) gives no branch name: fall back to the card id.
+		const name = /[a-z0-9]/i.test(bc.title || '') ? bc.title : `task-${bc.id.slice(0, 8)}`;
+		const w = await worktrees.add(bc.cwd, name, { base: bc.options.base || undefined, submodules: bc.options.submodules !== false });
 		say(`\x1b[2mworktree ${tildify(w.path)} on ${w.branch} (from ${w.base})${w.fallback ? ' — in the data folder: ../ paths differ' : ''}\x1b[0m\n`);
 		return { path: w.path, branch: w.branch, base: w.base };
 	} catch (e) {
@@ -1438,28 +1961,36 @@ async function askDiff(cwd) {
 	}
 }
 
-/** Wires a pty to a pane socket: output out, input and resize in; closing the pane ends only this pty. */
-function pipePty(ws, term) {
-	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
-	term.onExit(({ exitCode }) => {
-		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code: exitCode }));
-		ws.close();
+/**
+ * Phase 2b "Ask the other agent" for card c: a backlog card for the other agent, read-only, with the diff in its
+ * prompt. b: { question, agent? }. The manual Ask and the auto review (ADR 0004 A8) both use it. Throws { status, code }.
+ */
+async function askCore(c, b) {
+	const fail = (status, code, msg) => Object.assign(new Error(msg), { status, code });
+	const question = String(b.question || '').trim().slice(0, 4000);
+	if (!question) throw fail(400, 'no-question', 'question is required');
+	const from = c.agent || 'claude';
+	// The asked agent is Claude or Codex: both have a checked read-only mode. A Claude card asks Codex, a Codex card
+	// asks Claude, an observed agent's card (Phase 5) asks Claude when its CLI is there, else Codex.
+	const dflt = from === 'claude' ? 'codex' : from === 'codex' ? 'claude' : CLAUDE_FOUND || !codex.CODEX_BIN ? 'claude' : 'codex';
+	// The user may pick the reviewer; only Claude and Codex have a checked read-only mode (decision U7).
+	if (b.agent !== undefined && b.agent !== 'claude' && b.agent !== 'codex') throw fail(400, 'bad-agent', 'agent must be claude or codex');
+	const to = b.agent || dflt;
+	if (to === 'codex' ? !codex.CODEX_BIN : !CLAUDE_FOUND) throw fail(400, 'no-cli', `${to} CLI not found`);
+	const cwd = c.cwd && isDir(c.cwd) ? c.cwd : null;
+	if (!cwd) throw fail(400, 'no-folder', 'the session folder no longer exists');
+	const diff = await askDiff(cwd);
+	const title = String(c.title || c.name || 'session').slice(0, 70);
+	const card = store.addCard({
+		title: `Review: ${title}`.slice(0, 80),
+		cwd,
+		labels: cleanLabels([...(c.labels || []), 'review']) || ['review'],
+		spec: cleanSpec({ goal: question }),
+		options: { agent: to, readOnly: true, permissionMode: to === 'claude' ? 'plan' : null, model: null, findRepo: false, worktree: false, askedFrom: c.key },
 	});
-	ws.on('message', (raw) => {
-		let msg;
-		try {
-			msg = JSON.parse(raw);
-		} catch {
-			return;
-		}
-		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
-		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
-	});
-	ws.on('close', () => {
-		try {
-			term.kill();
-		} catch {}
-	});
+	const file = promptFile(card.id, askPrompt({ agent: from, title, goal: c.spec && c.spec.goal, cwd }, question, diff));
+	store.patchCard(card.id, { promptFile: file });
+	return { ...card, promptFile: file };
 }
 
 /**
@@ -1490,12 +2021,32 @@ function hostedCommand(agent, bc, mode, card) {
 	return { bin: p.BIN, args: p.startArgs(promptArg(firstPrompt(bc), bc.id), opts), shown: `${p.cli} … (spec as first prompt)` };
 }
 
+// Board cards whose start runs now (CR-08): a second pane (another tab) must not start the same task again.
+const starting = new Set();
+/** Takes the start lock of board card id; false (and the pane hears why) when another pane starts it now. */
+function lockStart(ws, say, id) {
+	if (!starting.has(id)) return starting.add(id), true;
+	say('This task is starting in another pane. Wait for it there, or close that pane first.\n');
+	ws.close();
+	return false;
+}
+const gone = (ws) => ws.readyState !== 1;
+
 async function openHosted(ws, card, mode, cols, rows, say) {
 	const bc = store.load().cards.find((x) => x.id === (card.boardCard || (card.hosted && card.hosted.boardCard)));
 	if (!bc) {
 		say('This hosted task is no longer on the board.\n');
 		return ws.close();
 	}
+	const lock = mode === 'start' && !bc.hosted ? bc.id : null;
+	if (lock && !lockStart(ws, say, lock)) return;
+	try {
+		return await hostedPane(ws, card, bc, mode, cols, rows, say);
+	} finally {
+		if (lock) starting.delete(lock);
+	}
+}
+async function hostedPane(ws, card, bc, mode, cols, rows, say) {
 	let name = bc.hosted && bc.hosted.name;
 	let cwd = bc.runCwd || bc.cwd;
 	const patch = {};
@@ -1512,6 +2063,7 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 			cwd = w.path;
 			patch.worktree = w;
 		}
+		if (!(await startScript(ws, say, bc, cwd, w))) return ws.close();
 	} else if (mode === 'resume' && !(name && (await hosted.alive(name)))) {
 		// Still running: attach to it instead of starting a second copy.
 		if (!card.sessionId) {
@@ -1524,6 +2076,8 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 			return ws.close();
 		}
 	}
+	// The pane closed during the awaits above (CR-16): start nothing that nobody sees; keep the worktree for next time.
+	if (gone(ws)) return patch.worktree && store.patchCard(bc.id, { worktree: patch.worktree });
 	if (run) {
 		const id = mode === 'resume' ? `${bc.id}-r${Date.now().toString(36).slice(-5)}` : bc.id;
 		say(`\x1b[2m$ ${run.shown} in ${tildify(cwd)}\x1b[0m\n`);
@@ -1538,44 +2092,64 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 		}
 		board().catch(() => {});
 	}
-	const sink = {
-		data: (d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })),
-		exit: (code) => {
-			if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code }));
-			ws.close();
-		},
-	};
-	const a = name && (await hosted.alive(name)) ? hosted.attach(name, sink) : null;
+	const up = name && (await hosted.alive(name));
+	// A pane closed during the awaits gets no attach pty and leaves no sink behind (CR-16); the session keeps running.
+	if (gone(ws)) return;
+	const a = up ? hosted.attach(name, { data: (d) => panes.out(ws, d), exit: (code) => panes.ended(ws, code) }) : null;
 	if (!a) {
 		say('This hosted session has ended. Use Resume to continue it.\n');
 		return ws.close();
 	}
-	if (!a.held) return pipePty(ws, pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols, rows, cwd: HOME, env: ENV }));
-	ws.on('message', (raw) => {
-		let msg;
-		try {
-			msg = JSON.parse(raw);
-		} catch {
-			return;
-		}
-		if (msg.type === 'in' && typeof msg.data === 'string') a.write(msg.data);
-		else if (msg.type === 'resize') a.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
-	});
+	if (!a.held) return panes.pipePty(ws, pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols, rows, cwd: HOME, env: ENV }));
+	panes.wireInput(ws, { write: a.write, resize: a.resize });
 	ws.on('close', a.detach);
 }
 
+/**
+ * The Claude start of board card bc (in its worktree when asked): `claude --bg`, then the job to attach to.
+ * Returns the attach args, or null when the task did not start (the pane says why).
+ */
+async function claudeStart(ws, say, bc) {
+	const a = ['--bg', '-n', bc.title];
+	// `default` left Claude's --permission-mode choices; an old card that saved it uses the user's own setting.
+	if (bc.options.permissionMode && bc.options.permissionMode !== 'default') a.push('--permission-mode', bc.options.permissionMode);
+	if (bc.options.model) a.push('--model', bc.options.model);
+	a.push(promptArg(firstPrompt(bc), bc.id));
+	const w = await taskWorktree(bc, say);
+	const runCwd = w ? w.path : bc.cwd;
+	if (!(await startScript(ws, say, bc, runCwd, w))) return null;
+	// The pane closed while the worktree or the start command ran (CR-16): do not start what nobody sees.
+	if (gone(ws)) return w && store.patchCard(bc.id, { worktree: w }), null;
+	say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);
+	const r = await bgLaunch(a, runCwd);
+	say(r.text + '\n');
+	if (!r.id) {
+		// The next start takes the same worktree instead of making another one.
+		if (w) store.patchCard(bc.id, { worktree: w });
+		// Claude asks once per repository whether to trust it; only the user answers that question, never the board.
+		if (/workspace not trusted/i.test(r.text) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'trust', dir: runCwd }));
+		return null;
+	}
+	if (w) store.patchCard(bc.id, { worktree: w, runCwd });
+	store.markStarted(bc.id, r.id);
+	if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
+	return ['attach', r.id];
+}
+
 async function openTerminal(ws, q) {
-	const say = (t) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: t.replace(/\n/g, '\r\n') }));
+	const say = (t) => panes.out(ws, t.replace(/\n/g, '\r\n'));
 	const cols = Math.min(Number(q.get('cols')) || 120, 400);
 	const rows = Math.min(Number(q.get('rows')) || 32, 200);
 	const mode = q.get('mode');
 	const key = q.get('key');
 	// A card made since the last poll is not in the cached board yet: build it once more.
 	const card = key ? findCard(key) || (await board().then(() => findCard(key), () => null)) : null;
+	if (gone(ws)) return;
 	let file = null;
 	let args;
 	let cwd = (card && card.cwd) || HOME;
 	if (!isDir(cwd)) cwd = HOME;
+	let trustDirs = null;
 	// Phase 2b ownership: never a second writer on a Codex thread without the user's confirm (force=1).
 	if (card && card.agent === 'codex' && mode === 'resume' && card.sessionId && q.get('force') !== '1') {
 		const w = await codex.writer(card.sessionId);
@@ -1587,6 +2161,7 @@ async function openTerminal(ws, q) {
 			);
 			return ws.close();
 		}
+		if (gone(ws)) return;
 	}
 	// Review R2: a task an agent proposed starts only after the user saw its spec (the board's confirm sends proposed=1).
 	if (card && mode === 'start' && card.kind === 'board' && card.proposedBy && q.get('proposed') !== '1') {
@@ -1602,8 +2177,7 @@ async function openTerminal(ws, q) {
 			return ws.close();
 		}
 		say(`\x1b[2m$ codex resume ${card.sessionId}\x1b[0m\n`);
-		// npm's Windows shim (codex.cmd) needs cmd.exe, like claude.cmd.
-		[file, args] = /\.(cmd|bat)$/i.test(cmd[0]) ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmd[0], ...cmd[1]]] : cmd;
+		[file, args] = cmd; // cliCommand already wrapped a Windows .cmd shim in cmd.exe
 	} else if (observedOf(card)) {
 		const p = observedOf(card);
 		const cmd = mode === 'resume' && p.resumeCommand(card);
@@ -1631,21 +2205,25 @@ async function openTerminal(ws, q) {
 	} else if (mode === 'start' && card && card.boardCard) {
 		const bc = store.load().cards.find((x) => x.id === card.boardCard);
 		if (!bc) return ws.close();
-		const a = ['--bg', '-n', bc.title];
-		// `default` left Claude's --permission-mode choices; an old card that saved it uses the user's own setting.
-		if (bc.options.permissionMode && bc.options.permissionMode !== 'default') a.push('--permission-mode', bc.options.permissionMode);
-		if (bc.options.model) a.push('--model', bc.options.model);
-		a.push(promptArg(firstPrompt(bc), bc.id));
-		const w = await taskWorktree(bc, say);
-		const runCwd = w ? w.path : bc.cwd;
-		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);
-		const r = await bgLaunch(a, runCwd);
-		say(r.text + '\n');
-		if (!r.id) return ws.close();
-		if (w) store.patchCard(bc.id, { worktree: w, runCwd });
-		store.markStarted(bc.id, r.id);
-		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));
-		args = ['attach', r.id];
+		if (bc.jobId) {
+			say('This task has started already. Open it from its card on the board.\n');
+			return ws.close();
+		}
+		if (!lockStart(ws, say, bc.id)) return;
+		try {
+			args = await claudeStart(ws, say, bc);
+		} finally {
+			starting.delete(bc.id);
+		}
+		if (!args) return ws.close();
+	} else if (mode === 'trust' && card && card.boardCard) {
+		// Claude's own trust question in this pane. The board only watches for the answer, then the pane starts the task.
+		const bc = store.load().cards.find((x) => x.id === card.boardCard);
+		if (!bc) return ws.close();
+		cwd = (bc.worktree && isDir(bc.worktree.path) && bc.worktree.path) || (isDir(bc.cwd) ? bc.cwd : HOME);
+		trustDirs = [cwd, bc.cwd, await repoRootOf(cwd)];
+		say(`\x1b[2m$ claude  (in ${tildify(cwd)}) — accept the trust question; the task then starts by itself\x1b[0m\n`);
+		args = [];
 	} else if (mode === 'shell') {
 		[file, args] = shellCommand();
 		const dir = q.get('cwd') ? expandHome(q.get('cwd')) : '';
@@ -1661,44 +2239,32 @@ async function openTerminal(ws, q) {
 	}
 
 	if (!file) [file, args] = claudeCommand(args);
+	// The last await is behind us: a pane closed during it gets no pty that nobody would kill (CR-16).
+	if (gone(ws)) return;
 	const term = pty.spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: ENV });
-	term.onData((d) => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'out', data: d })));
-	term.onExit(({ exitCode }) => {
-		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'exit', code: exitCode }));
-		ws.close();
-	});
-	ws.on('message', (raw) => {
-		let msg;
-		try {
-			msg = JSON.parse(raw);
-		} catch {
-			return;
-		}
-		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
-		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
-	});
+	let trustTimer = null;
 	// Closing the panel only detaches: a background session keeps running in the daemon.
-	ws.on('close', () => {
-		try {
-			term.kill();
-		} catch {}
-	});
+	panes.pipePty(ws, term, { onExit: () => clearInterval(trustTimer) });
+	ws.on('close', () => clearInterval(trustTimer));
+	if (trustDirs)
+		trustTimer = setInterval(() => {
+			if (!claudeTrusts(trustDirs)) return;
+			clearInterval(trustTimer);
+			if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'trusted' }));
+			try {
+				term.kill();
+			} catch {}
+		}, 700);
 }
 
-const boardUrl = () => `http://${HOST}:${PORT}/?t=${TOKEN}`;
+// The URL the browser opens: a one-time sign-in code (ADR 0005), never the token, which `open` would show in ps (CR-05).
+const boardUrl = () => `http://${HOST}:${PORT}/?c=${signin.mintCode(TOKEN)}`;
 // The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
-const shownUrl = () => (process.stdout.isTTY ? boardUrl() : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
+const shownUrl = () => (process.stdout.isTTY ? `http://${HOST}:${PORT}/?t=${TOKEN}` : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
 
-/** Whether this user's board already answers on port: it accepts our token (the cookie check comes first). */
-function ourBoardOn(port) {
-	return new Promise((resolve) => {
-		const req = http.get({ host: HOST, port, path: '/favicon.ico', headers: { Cookie: `cb_token=${TOKEN}`, Host: `${HOST}:${port}` }, timeout: 3000 }, (res) => {
-			res.resume();
-			resolve(res.statusCode === 204);
-		});
-		req.on('error', () => resolve(false));
-		req.on('timeout', () => req.destroy());
-	});
+/** Whether this user's board already answers on port. The probe proves the token without sending it (CR-05). */
+async function ourBoardOn(port) {
+	return (await signin.probe(port, TOKEN)).ok;
 }
 
 let tries = 0;
@@ -1734,13 +2300,7 @@ server.on('listening', () => {
 // over each other's port file. A port check alone misses a second board on another fixed port, so the data folder
 // holds board.lock: { pid, port } of the board that runs on it.
 const LOCK_FILE = path.join(store.DIR, 'board.lock');
-const alive = (pid) => {
-	try {
-		return process.kill(pid, 0), true;
-	} catch (e) {
-		return e.code === 'EPERM';
-	}
-};
+const procs = require('./lib/procs');
 async function takeLock() {
 	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
@@ -1750,12 +2310,20 @@ async function takeLock() {
 			if (e.code !== 'EEXIST') throw e;
 		}
 		let held = {};
+		let since = 0;
 		try {
+			since = fs.statSync(LOCK_FILE).mtimeMs;
 			held = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8'));
 		} catch {}
+		// A lock without a pid may be one another board is writing now: steal it only when it is old.
+		if (!held.pid && Date.now() - since < 2000) {
+			await new Promise((r) => setTimeout(r, 500));
+			continue;
+		}
 		// A live holder that answers as our board on its port is our board. One that does not answer may still be
-		// starting: ask again once. A dead holder, or a pid now used by another program, leaves a stale lock.
-		if (held.pid && held.pid !== process.pid && alive(held.pid)) {
+		// starting: ask again once. A dead holder, or a pid that started after the lock was written (reused by another
+		// program), leaves a stale lock. A live holder that never answers keeps the lock (CR-02).
+		if (held.pid && held.pid !== process.pid && procs.alive(held.pid)) {
 			for (let i = 0; i < 2; i++) {
 				if (await ourBoardOn(held.port)) {
 					PORT = held.port;
@@ -1765,6 +2333,10 @@ async function takeLock() {
 					process.exit(0);
 				}
 				if (i === 0) await new Promise((r) => setTimeout(r, 3000));
+			}
+			const started = procs.startedMs(held.pid);
+			if (!(started && since && started > since + 2000)) {
+				throw new Error(`Kanbash pid ${held.pid} holds ${LOCK_FILE} but does not answer on port ${held.port}. Stop that process, or delete the lock file when it is not Kanbash.`);
 			}
 		}
 		fs.rmSync(LOCK_FILE, { force: true });
@@ -1779,15 +2351,17 @@ function dropLock() {
 process.on('exit', dropLock);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
 
-takeLock().then(
-	() => {
+takeLock()
+	.then(() => {
+		// Only the lock holder touches the data folder (CR-02): a second start must not rewrite a live board's data.
+		messages.init(store.DIR);
+		automations.init();
 		// Turns are watched even with no board page open; the card list then refreshes here every 10 s.
-		turns.start(() => lastBoard.cards);
+		turns.start(() => lastBoard.cards, () => lastBoard.failed || []);
 		setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 		server.listen(PORT, HOST);
-	},
-	(e) => {
+	})
+	.catch((e) => {
 		console.error(e.message);
 		process.exit(1);
-	},
-);
+	});

@@ -20,9 +20,17 @@ All notable changes to Kanbash. The format follows [Keep a Changelog](https://ke
 - **Panes.** Move a pane by dragging its title bar or with the keyboard; in-app dialogs, avatars and keyboard access.
 - One board per data folder (`board.lock`); the next free port when 4777 is taken, remembered in `port`.
 - `npm test` (Node's test runner, stand-in agent CLIs) and `npm run smoke` (one short prompt per installed agent).
+- **Task templates** you can edit (Settings → Templates), with "Save as template…" in the new task form.
+- **Automations**, off by default: a repository start command, a template check command when a task reports a result (with an optional reviewer, and failures sent back to the agent), and a cleanup command before a worktree is removed. A command runs only after you allow its exact text ([ADR 0004](docs/adr/0004-automations-on-state-changes.md)).
+- **One-time sign-in code**: the browser the board opens gets a code that works once for 60 seconds, never the token, and the port probe no longer sends the token ([ADR 0005](docs/adr/0005-one-time-sign-in-code.md)).
+- **Settings** grouped in two panes with search. "Sessions an agent can see": all, or the same repository only.
+- **Office**: a meeting room where results are presented, people and dinosaurs, and pets.
+- Multi-select filters for repositories and labels; a label chip input; a grouped drawer menu.
+- Claude's trust question for a new repository is answered in the task's pane ("Trust here and start").
 
 ### Changed
 
+- A code review (CR-01 to CR-55) fixed robustness, security and speed: atomic `board.json` and `turns.json` writes that keep a corrupt file aside, an error boundary (500 / 413 / 400 instead of a crash), control characters stripped from typed text, `cmd.exe` argument quoting on Windows, bounded caches, a cached board build shared by open tabs, and polling paused in hidden tabs.
 - The background service code moved to `lib/service.js`; `scripts/service.js` is a thin wrapper.
 - `KANBASH_OPENCODE`, `KANBASH_AGY`, `KANBASH_EXTRA_PATH` and `KANBASH_TMUX` join the settings; like the others, the `CLAUDE_BOARD_*` names still work.
 - CI runs macOS on Node 22 only.

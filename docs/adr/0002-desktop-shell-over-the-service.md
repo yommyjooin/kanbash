@@ -26,7 +26,7 @@ Kanbash ships as an Electron app. The app is only a window, a tray icon, a hotke
 ## Decision
 
 1. **The service owns everything.** The shell never starts agents or terminals. Closing the window hides it; Quit closes the shell only.
-2. **Find, then start.** The shell reads `port` and `token` from the data folder and asks `GET /favicon.ico` with the cookie (204 = our board). No answer:
+2. **Find, then start.** The shell reads `port` and `token` from the data folder and asks `GET /favicon.ico` ~~with the cookie (204 = our board)~~ with a probe nonce; 204 with the right HMAC proof = our board (ADR 0005, 2026-12-09: the cookie never goes to an unknown program). No answer:
    1. Service installed → start it (`launchctl kickstart` / `systemctl --user start`).
    2. Not installed → a dialog: **Install the background service** (recommended), or **Run while the app is open** (a child process; it ends with the app, and the dialog says so).
 3. **One runtime.** A service the shell installs runs `<app binary> <app>/server.js` with `ELECTRON_RUN_AS_NODE=1`. The app is packaged without asar, so `server.js`, `scripts/notify.js` and node-pty run from disk.

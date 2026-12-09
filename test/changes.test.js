@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { repo, git, tmp } = require('./helpers');
+process.env.KANBASH_DIR = tmp('kanbash-changes-'); // baseOf reads the board's settings: never the real ones
 const changes = require('../lib/changes');
 
 test('branchList: local and remote branches; the remote HEAD pointer is not a branch', async () => {
@@ -40,4 +41,32 @@ test('branchList: the newest branch is listed too (regression: a trimmed first l
 	// Both commits can share one second, so the order is open; the old code dropped whichever came first.
 	const list = await changes.branchList(r);
 	assert.deepEqual([...list].sort(), ['main', 'newest']);
+});
+
+test('reposOf: the same card answers from memory; a new touched path is seen; missing folders walk up (CR-21)', async () => {
+	const path = require('path');
+	const a = repo({ 'a.txt': 'a\n' });
+	const b = repo({ 'b.txt': 'b\n' });
+	const card = { key: 'cr21', cwd: path.join(a, 'missing', 'deep'), touchedPaths: [{ path: path.join(a, 'gone', 'x', 'f.js'), edited: true, at: 't1' }] };
+	await changes.reposReady(card);
+	const first = changes.reposOf(card);
+	assert.deepEqual(first.map((r) => [r.top, r.home]), [[a, true]], 'a missing folder resolves to its nearest existing parent');
+	assert.equal(changes.reposOf({ ...card }), first, 'same folder and paths: the answer is reused');
+	card.touchedPaths = [...card.touchedPaths, { path: path.join(b, 'b.txt'), edited: true, at: 't2' }];
+	const second = await changes.reposReady(card);
+	assert.notEqual(second, first);
+	assert.equal(second.length, 1, 'scratch folders (temp) count only as home');
+	assert.equal(second[0].home, true);
+});
+
+test('defaultBranch: cached per folder, and follows a branch change at once (CR-23)', async () => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	git(dir, 'checkout', '-q', '-b', 'feat');
+	git(dir, 'commit', '-q', '--allow-empty', '-m', 'work');
+	let base = await changes.baseOf(dir, 'branch');
+	assert.deepEqual([base.label, base.rule, base.ahead], ['main', 'local', 1]);
+	assert.equal((await changes.baseOf(dir, 'branch')).label, 'main', 'the second answer is the same');
+	git(dir, 'branch', '-m', 'main', 'release');
+	base = await changes.baseOf(dir, 'branch');
+	assert.deepEqual([base.label, base.rule], ['release', 'guess'], 'a renamed branch shows without waiting');
 });

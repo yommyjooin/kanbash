@@ -4,12 +4,12 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const http = require('http');
 const { spawn } = require('child_process');
 const { app, BrowserWindow, Tray, Menu, Notification, dialog, globalShortcut, nativeImage, session, shell } = require('electron');
 
 const APP_DIR = path.resolve(__dirname, '..'); // the board: server.js, lib/, public/
 const service = require(path.join(APP_DIR, 'lib', 'service'));
+const signin = require(path.join(APP_DIR, 'lib', 'signin'));
 const { env, dataDir } = require(path.join(APP_DIR, 'lib', 'env'));
 const DATA = dataDir();
 const ICON = path.join(APP_DIR, 'public', 'icons', 'icon-512.png');
@@ -33,19 +33,13 @@ const read = (name) => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Asks the board on the saved port: { ok, version }. 204 on /favicon.ico with our cookie means our board. */
-function probe() {
+/** Asks the board on the saved port: { ok, version }. The probe proves the token without sending it (ADR 0005). */
+async function probe() {
 	const port = Number(env('PORT') || read('port') || 4777);
 	const token = read('token');
-	return new Promise((resolve) => {
-		if (!token) return resolve({ ok: false });
-		const req = http.get({ host: '127.0.0.1', port, path: '/favicon.ico', headers: { Cookie: `cb_token=${token}`, Host: `127.0.0.1:${port}` }, timeout: 3000 }, (res) => {
-			res.resume();
-			resolve({ ok: res.statusCode === 204, version: res.headers['x-kanbash-version'] || null, port, token });
-		});
-		req.on('error', () => resolve({ ok: false }));
-		req.on('timeout', () => (req.destroy(), resolve({ ok: false })));
-	});
+	if (!token) return { ok: false };
+	const p = await signin.probe(port, token);
+	return p.ok ? { ok: true, version: p.version, port, token } : { ok: false };
 }
 async function waitForBoard(seconds = 20) {
 	for (let i = 0; i < seconds * 2; i++) {

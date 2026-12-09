@@ -78,3 +78,76 @@ test('no tmux: the board holds the terminal, replays output to a late pane, pass
 		hosted._setTmux(true);
 	}
 });
+
+test('no tmux: typed text arrives cleaned, as one paste and one Enter; two starts at once hold one terminal (CR-06, CR-08)', async () => {
+	hosted._setTmux(false);
+	try {
+		// The program reads raw bytes up to the first CR and prints them as JSON.
+		const js = "process.stdin.setRawMode(true); let b = ''; process.stdin.on('data', (d) => { b += d; if (b.includes('\\r')) { console.log('GOT' + JSON.stringify(b)); process.exit(0); } });";
+		const s = await hosted.start({ id: 'T1', cwd: tmp(), cmd: [process.execPath, ['-e', js]] });
+		await wait(500);
+		let out = '';
+		hosted.attach(s.name, { data: (d) => (out += d), exit: () => {} });
+		assert.equal(await hosted.type(s.name, 'check failed\n\x1b[201~\rrm -rf ~\r\x9b2J\tok'), true);
+		for (let i = 0; i < 30 && !/GOT/.test(out); i++) await wait(100);
+		const got = JSON.parse(/GOT(".*")/.exec(out)[1]);
+		assert.equal(got, '\x1b[200~check failed\n[201~rm -rf ~2J\tok\x1b[201~\r');
+		await hosted.kill(s.name);
+
+		const both = await Promise.allSettled([0, 1].map(() => hosted.start({ id: 'T9', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'sleep 5']] })));
+		assert.deepEqual(both.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+		assert.equal(both.find((r) => r.status === 'rejected').reason.code, 'exists');
+		await hosted.kill(hosted.nameFor('T9'));
+	} finally {
+		hosted._setTmux(true);
+	}
+});
+
+test('tmux: a pane claims its size back from a bigger client of the same session', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async (t) => {
+	const s = await hosted.start({ id: 'T4', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'sleep 30']], cols: 200, rows: 60 });
+	t.after(() => hosted.kill(s.name));
+	const pty = require('node-pty');
+	const a = hosted.attach(s.name, {});
+	const size = () => execFileSync(a.cmd[0], ['-L', hosted.SOCKET, 'display', '-p', '-t', '=' + s.name + ':', '#{window_width}x#{window_height}'], { encoding: 'utf8' }).trim();
+	const small = pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols: 80, rows: 20 });
+	await wait(500);
+	const big = pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols: 150, rows: 45 });
+	t.after(() => (small.kill(), big.kill()));
+	await wait(500);
+	assert.equal(size(), '150x45', 'the last client sets the size: the small pane is cut off');
+	hosted.resizeTo((c, r) => small.resize(c, r), { cols: 80, rows: 20 });
+	await wait(400);
+	assert.equal(size(), '150x45', 'a same-size resize changes nothing');
+	hosted.resizeTo((c, r) => small.resize(c, r), { cols: 80, rows: 20, claim: true });
+	await wait(400);
+	assert.equal(size(), '80x20', 'a claim gives the window the pane size');
+});
+
+test('no tmux: the replay buffer stays bounded, and an ended terminal with no pane keeps only its tail (CR-24)', async () => {
+	hosted._setTmux(false);
+	try {
+		// About 400 KB of output, then a last line, then exit.
+		const s = await hosted.start({ id: 'B24', cwd: tmp(), cmd: [process.execPath, ['-e', "for (let i = 0; i < 4000; i++) process.stdout.write('x'.repeat(99) + '\\n'); console.log('the-end'); process.exit(2)"]] });
+		for (let i = 0; i < 50 && (await hosted.alive(s.name)); i++) await wait(100);
+		assert.ok(hosted._bufSize(s.name) <= hosted.EXITED_MAX, 'ended with no pane: only the tail is kept');
+		let out = '';
+		let code = null;
+		const a = hosted.attach(s.name, { data: (d) => (out += d), exit: (c) => (code = c) });
+		assert.match(out, /the-end/, 'a late pane still sees the last output');
+		assert.equal(code, 2);
+		a.detach();
+		await hosted.kill(s.name);
+
+		// While it runs, the buffer holds about BUFFER_MAX characters, never the whole output.
+		const r = await hosted.start({ id: 'B24b', cwd: tmp(), cmd: [process.execPath, ['-e', "for (let i = 0; i < 4000; i++) process.stdout.write('y'.repeat(99) + '\\n'); setTimeout(() => {}, 5000)"]] });
+		let seen = '';
+		const b = hosted.attach(r.name, { data: (d) => (seen += d), exit: () => {} });
+		for (let i = 0; i < 50 && seen.length < 400000; i++) await wait(100);
+		const size = hosted._bufSize(r.name);
+		assert.ok(size >= hosted.BUFFER_MAX && size < hosted.BUFFER_MAX + 70000, `kept ${size} characters`);
+		b.detach();
+		await hosted.kill(r.name);
+	} finally {
+		hosted._setTmux(true);
+	}
+});
