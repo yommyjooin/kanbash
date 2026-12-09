@@ -2201,6 +2201,15 @@ function maxedSet() {
 	if (m.kind === 'card') for (const p of panes.values()) if (p.kind === 'changes' && p.key === m.key) out.add(p.id);
 	return out;
 }
+/** UX10: the width a subtree needs so each Changes pane in it gets CHANGES_MIN_W; 0 when it holds none. */
+const CHANGES_MIN_W = 320;
+function changesMinWidth(n) {
+	if (n.t === 'pane') return (panes.get(n.id) || {}).kind === 'changes' ? CHANGES_MIN_W : 0;
+	const a = changesMinWidth(n.a);
+	const b = changesMinWidth(n.b);
+	if (!a && !b) return 0;
+	return n.dir === 'row' ? (a || 60) + (b || 60) + 4 : Math.max(a, b);
+}
 const holds = (node, ids) => (node.t === 'pane' ? ids.has(node.id) : holds(node.a, ids) || holds(node.b, ids));
 function buildNode(node, shown) {
 	if (node.t === 'pane') return panes.get(node.id).el;
@@ -2211,6 +2220,11 @@ function buildNode(node, shown) {
 	a.className = b.className = 'slot';
 	a.style.flex = `${node.r} 1 0`;
 	b.style.flex = `${1 - node.r} 1 0`;
+	// UX10: a Changes pane beside terminals keeps a readable width (also inside nested splits); terminals give up the space.
+	for (const [slot, n] of [[a, node.a], [b, node.b]]) {
+		const w = changesMinWidth(n);
+		slot.style.minWidth = w ? `min(${w}px, 75%)` : '';
+	}
 	// Maximized: a side without a shown pane hides; a split showing both sides keeps its ratio and divider.
 	if (shown.size) {
 		const inA = holds(node.a, shown);

@@ -447,3 +447,16 @@ test('Korean text breaks between words, and the page language follows the UI lan
 	assert.match(cssRules(css).find(([sel]) => sel === '.seg-btn')[1], /white-space: nowrap/);
 	assert.match(fnSource('i18n.js', 'setLang'), /document\.documentElement\.lang = lang/);
 });
+
+test('changesMinWidth: a Changes pane keeps 320 px, also inside nested row splits (UX10)', () => {
+	const kinds = { t1: 'card', t2: 'card', t3: 'card', c: 'changes' };
+	const panes = new Map(Object.entries(kinds).map(([id, kind]) => [id, { kind }]));
+	const { changesMinWidth } = sandbox('app.js', ['changesMinWidth'], { panes, CHANGES_MIN_W: 320 }).__fns;
+	const leaf = (id) => ({ t: 'pane', id });
+	const row = (a, b) => ({ t: 'split', dir: 'row', a, b });
+	assert.equal(changesMinWidth(leaf('t1')), 0);
+	assert.equal(changesMinWidth(leaf('c')), 320);
+	assert.equal(changesMinWidth(row(leaf('t3'), leaf('c'))), 384, 'the terminal beside it keeps 60 px');
+	assert.equal(changesMinWidth(row(leaf('t1'), row(leaf('t2'), leaf('t3')))), 0, 'terminals only: no minimum');
+	assert.equal(changesMinWidth({ t: 'split', dir: 'col', a: leaf('t1'), b: leaf('c') }), 320);
+});
