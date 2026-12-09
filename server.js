@@ -59,8 +59,6 @@ const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const EVENTS_TOKEN = events.loadEventsToken(store.DIR); // the agent token: /api/events and /mcp only (S1, S2)
-messages.init(store.DIR);
-automations.init();
 const PUBLIC = path.join(__dirname, 'public');
 const MODULES = path.join(__dirname, 'node_modules');
 
@@ -2163,13 +2161,7 @@ server.on('listening', () => {
 // over each other's port file. A port check alone misses a second board on another fixed port, so the data folder
 // holds board.lock: { pid, port } of the board that runs on it.
 const LOCK_FILE = path.join(store.DIR, 'board.lock');
-const alive = (pid) => {
-	try {
-		return process.kill(pid, 0), true;
-	} catch (e) {
-		return e.code === 'EPERM';
-	}
-};
+const procs = require('./lib/procs');
 async function takeLock() {
 	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
@@ -2179,12 +2171,20 @@ async function takeLock() {
 			if (e.code !== 'EEXIST') throw e;
 		}
 		let held = {};
+		let since = 0;
 		try {
+			since = fs.statSync(LOCK_FILE).mtimeMs;
 			held = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8'));
 		} catch {}
+		// A lock without a pid may be one another board is writing now: steal it only when it is old.
+		if (!held.pid && Date.now() - since < 2000) {
+			await new Promise((r) => setTimeout(r, 500));
+			continue;
+		}
 		// A live holder that answers as our board on its port is our board. One that does not answer may still be
-		// starting: ask again once. A dead holder, or a pid now used by another program, leaves a stale lock.
-		if (held.pid && held.pid !== process.pid && alive(held.pid)) {
+		// starting: ask again once. A dead holder, or a pid that started after the lock was written (reused by another
+		// program), leaves a stale lock. A live holder that never answers keeps the lock (CR-02).
+		if (held.pid && held.pid !== process.pid && procs.alive(held.pid)) {
 			for (let i = 0; i < 2; i++) {
 				if (await ourBoardOn(held.port)) {
 					PORT = held.port;
@@ -2194,6 +2194,10 @@ async function takeLock() {
 					process.exit(0);
 				}
 				if (i === 0) await new Promise((r) => setTimeout(r, 3000));
+			}
+			const started = procs.startedMs(held.pid);
+			if (!(started && since && started > since + 2000)) {
+				throw new Error(`Kanbash pid ${held.pid} holds ${LOCK_FILE} but does not answer on port ${held.port}. Stop that process, or delete the lock file when it is not Kanbash.`);
 			}
 		}
 		fs.rmSync(LOCK_FILE, { force: true });
@@ -2208,15 +2212,17 @@ function dropLock() {
 process.on('exit', dropLock);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
 
-takeLock().then(
-	() => {
+takeLock()
+	.then(() => {
+		// Only the lock holder touches the data folder (CR-02): a second start must not rewrite a live board's data.
+		messages.init(store.DIR);
+		automations.init();
 		// Turns are watched even with no board page open; the card list then refreshes here every 10 s.
 		turns.start(() => lastBoard.cards);
 		setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 		server.listen(PORT, HOST);
-	},
-	(e) => {
+	})
+	.catch((e) => {
 		console.error(e.message);
 		process.exit(1);
-	},
-);
+	});

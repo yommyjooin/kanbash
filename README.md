@@ -37,7 +37,7 @@ Open the printed URL once. A cookie keeps you signed in, so `http://127.0.0.1:47
 - `npm run service:status`, `service:restart`, `service:uninstall` manage it.
 - After you change or update the code: `npm run service:restart`.
 - With the service running, `npm start` finds the port in use, prints the URL, opens it and exits.
-- One board per data folder: a running board holds `~/.claude-board/board.lock`. A second start on the same folder, on any port, prints "Kanbash is already running on this data folder" with the running board's address and exits 0. A lock left by a board that died is removed at the next start.
+- One board per data folder: a running board holds `~/.claude-board/board.lock`. A second start on the same folder, on any port, prints "Kanbash is already running on this data folder" with the running board's address and exits 0. A lock left by a board that died is removed at the next start. A live board that holds the lock but does not answer keeps it: the second start prints an error and exits 1.
 - Board data: when `~/.claude-board/board.json` is not valid JSON, the board sets it aside as `board.json.corrupt-<ms>`, logs one line and starts empty. It never saves over the old file. Another read error (for example no permission) stops every write until you fix it.
 - Port: when another program (or another user's board) holds 4777, the board takes the next free port and remembers it in `~/.claude-board/port`; `npm run url` reads it. With `CLAUDE_BOARD_PORT` set, it never moves; the port file is still written, because hooks and the MCP tools read it.
 - The service uses a system node when your current node comes from nvm/fnm, because a version-manager path breaks when that version is removed.

@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { startBoard, freePort } = require('./helpers');
+const { spawn } = require('child_process');
+const { startBoard, freePort, tmp } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 const occupy = (port) => new Promise((resolve) => { const s = net.createServer().listen(port, '127.0.0.1', () => resolve(s)); });
@@ -51,4 +52,41 @@ test('CLAUDE_BOARD_PORT held by another program: the board does not move and exi
 	const board = await startBoard({}, { port: busy, wait: false });
 	assert.equal(board.exitCode(), 1);
 	assert.match(board.log(), /CLAUDE_BOARD_PORT is set/);
+});
+
+/** A data folder whose board.lock names pid, with one run the board's init would close ('running'). */
+function lockedHome(pid, lockAgeMs = 0) {
+	const home = tmp('kanbash-home-');
+	const data = path.join(home, '.claude-board');
+	fs.mkdirSync(data, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(data, 'board.json'), JSON.stringify({ runs: [{ id: 'aaaaaaaaaaaa', cardKey: 'card:x', trigger: 'review', cmd: 'true', state: 'running', startedAt: new Date().toISOString() }] }));
+	const lock = path.join(data, 'board.lock');
+	fs.writeFileSync(lock, JSON.stringify({ pid, port: 1 }));
+	if (lockAgeMs) fs.utimesSync(lock, new Date(Date.now() - lockAgeMs), new Date(Date.now() - lockAgeMs));
+	return { home, data, lock };
+}
+const runState = (data) => JSON.parse(fs.readFileSync(path.join(data, 'board.json'), 'utf8')).runs[0].state;
+
+test('a live lock holder that does not answer keeps the lock: the board exits 1 and writes nothing (CR-02)', { skip }, async (t) => {
+	const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+	t.after(() => holder.kill());
+	await new Promise((r) => setTimeout(r, 1200)); // the holder starts before its lock is written
+	const { home, data, lock } = lockedHome(holder.pid);
+	const lockBefore = fs.readFileSync(lock, 'utf8');
+	const board = await startBoard({}, { home, wait: false });
+	assert.equal(board.exitCode(), 1);
+	assert.match(board.log(), new RegExp(`pid ${holder.pid} holds .*board\\.lock but does not answer`));
+	assert.equal(fs.readFileSync(lock, 'utf8'), lockBefore, 'the lock is not stolen');
+	assert.equal(runState(data), 'running', 'automations.init did not run before the lock');
+});
+
+test('a lock whose pid started after the lock was written is stale: the board takes it (CR-02)', { skip }, async (t) => {
+	const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+	t.after(() => holder.kill());
+	const { home, data } = lockedHome(holder.pid, 60000);
+	const board = await startBoard({}, { home });
+	t.after(() => board.stop());
+	assert.equal((await board.req('GET', '/api/settings')).status, 200);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'board.lock'), 'utf8')).pid !== holder.pid, true);
+	assert.equal(runState(data), 'fail', 'the lock holder closes the old run');
 });
