@@ -569,3 +569,12 @@ test('inboxWhere: repository and branch, not the full path (UX20)', () => {
 	assert.equal(inboxWhere({ key: 'gone', cwd: '/Users/x/dev/third' }), 'third');
 	assert.match(read('app.js'), /class="muted small mono inbox-where" title="\$\{esc\(short\(i\.cwd\)\)\}"/, 'full path in the tooltip');
 });
+
+test('board cards: no chip repeats the column; Done cards do not say "ended" (UX22)', () => {
+	const { boardStateChip } = sandbox('app.js', ['boardStateChip', 'stateChip'], { t: (k) => k, esc: (s) => s }).__fns;
+	for (const column of ['working', 'needs', 'done', 'idle', 'backlog']) assert.equal(boardStateChip({ column }), '', column);
+	assert.match(boardStateChip({ column: 'needs', failed: 'boom' }), /state\.failed/);
+	assert.match(boardStateChip({ column: 'working', state: 'starting' }), /state\.starting/);
+	assert.match(fnSource('app.js', 'cardHtml'), /\$\{boardStateChip\(c\)\}/);
+	assert.match(fnSource('app.js', 'cardHtml'), /c\.live === false && c\.kind !== 'board' && c\.column !== 'done'/);
+});

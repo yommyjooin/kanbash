@@ -763,6 +763,10 @@ function stateText(c) {
 	if (c.state === 'starting') return t('state.starting');
 	return ['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? t('state.' + c.column) : c.state || '';
 }
+/** UX22: on the board the column already names the state; the card shows only what the column does not say. */
+function boardStateChip(c) {
+	return c.failed || c.state === 'starting' || !['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? stateChip(c) : '';
+}
 function stateChip(c) {
 	if (!c) return '';
 	if (c.failed) return `<span class="chip failed">${esc(t('state.failed'))}</span>`;
@@ -1071,7 +1075,7 @@ document.addEventListener('click', async (e) => {
 });
 
 function cardHtml(c, inPane) {
-	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
+	// A card not started sits in the Backlog column: no chip repeats the word.
 	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
 	// A hosted card says who started it instead of the terminal kind; its worktree chip names the branch, so the plain branch is not repeated.
 	const kindText = c.hosted ? t('card.hostedChip') : kind;
@@ -1085,7 +1089,7 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${boardStateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' && c.column !== 'done' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
