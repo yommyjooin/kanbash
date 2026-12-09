@@ -206,6 +206,14 @@
 						<h4 data-i18n="mcp.title">메시지 연결</h4>
 						<p class="muted small" data-i18n="mcp.help"></p>
 						<div id="setMcp"></div>
+						<label class="set-scope"
+							><span data-i18n="mcp.scope">에이전트가 볼 수 있는 세션</span>
+							<select class="input h8" id="setScope">
+								<option value="all" data-i18n="mcp.scopeAll">전체</option>
+								<option value="repo" data-i18n="mcp.scopeRepo">같은 저장소만</option>
+							</select>
+						</label>
+						<p class="muted small" data-i18n="mcp.scopeHelp"></p>
 						<div class="row-end"><button type="button" class="btn small" id="setAgentsFresh" data-i18n="inv.refresh">다시 읽기</button></div>
 					</section>
 					<section data-group="repos" data-sec="roots">

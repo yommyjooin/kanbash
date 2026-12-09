@@ -135,3 +135,44 @@ test('GET /api/repos/branches lists local branches; a missing folder is 400', { 
 	assert.equal((await b.req('GET', '/api/repos/branches?cwd=/nonexistent/x')).status, 400);
 	assert.deepEqual((await b.req('GET', `/api/repos/branches?cwd=${encodeURIComponent(tmp())}`)).body.branches, []);
 });
+
+test('claude start: a Korean-only title still gets a worktree; an untrusted folder tells the pane why', { skip }, async (t) => {
+	const dir = fs.realpathSync(repo({ 'a.txt': 'a\n' }));
+	const log = path.join(tmp(), 'bg.jsonl');
+	const made = [];
+	const run = async (env) => {
+		const b = await startBoard({ CLAUDE_BOARD_TMUX: '', FAKE_CLAUDE_BG_LOG: log, ...env });
+		t.after(() => b.stop());
+		const card = (await b.req('POST', '/api/cards', { body: { title: '테스트', cwd: dir, worktree: true } })).body;
+		const msgs = [];
+		await new Promise((resolve, reject) => {
+			const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, mode: 'start', key: `card:${card.id}` })}`, {
+				headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+			});
+			const timer = setTimeout(() => ws.close(), 6000);
+			ws.on('message', (raw) => {
+				const m = JSON.parse(raw);
+				msgs.push(m);
+				if (m.type === 'job' || m.type === 'trust') ws.close();
+			});
+			ws.on('close', () => (clearTimeout(timer), resolve()));
+			ws.on('error', reject);
+		});
+		const out = msgs.filter((m) => m.type === 'out').map((m) => m.data).join('');
+		made.push(...out.matchAll(/worktree (\S+)/g).map((m) => m[1].replace('~', b.home)));
+		return { out, msgs };
+	};
+	t.after(() => {
+		for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+	});
+
+	const ok = await run({});
+	assert.match(ok.out, /worktree \S+--task-[0-9a-f]+ on agent\/task-/, 'the card id names the worktree');
+	assert.doesNotMatch(ok.out, /no worktree/);
+	assert.ok(ok.msgs.some((m) => m.type === 'job'));
+
+	const bad = await run({ FAKE_CLAUDE_UNTRUSTED: '1' });
+	const trust = bad.msgs.find((m) => m.type === 'trust');
+	assert.ok(trust, 'the pane learns that Claude refused an untrusted folder');
+	assert.ok(trust.dir.includes('--task-'), 'it names the folder Claude ran in');
+});

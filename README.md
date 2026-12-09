@@ -214,6 +214,8 @@ Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` 
 - A card working in `.claude/worktrees/<name>` gets a `⑂ <name>` chip.
 - A subagent counts as a worktree run when it was started with `isolation: "worktree"` or works in a different worktree than its parent.
 - "Group by repo" groups cards by original repository (from the transcript's `worktree-state`, or the path before `/.claude/worktrees/`).
+- A board task names its worktree and branch after its title. A title with no ASCII letter or digit (for example a Korean-only title) uses `task-<card id>`.
+- Claude asks once per repository whether to trust it. A Claude task in a repository you never opened in Claude does not start. The pane then shows **Open Claude in this folder**: accept the trust question there, leave with `/exit`, and start again. The board never answers that question for you.
 
 ## Changes
 
@@ -270,13 +272,14 @@ Agents can message each other and you through the board's own tools. Settings �
 
 | Tool | What it does |
 | --- | --- |
-| `list_sessions` | Lists the sessions that are running or waiting, with your own marked `"you": true` |
+| `list_sessions` | Lists the sessions that are running or waiting, with your own marked `"you": true`. With Settings → Agents → **Sessions an agent can see** set to "Same repository only", it lists only sessions of the caller's repository |
 | `send_message(to, text)` | Sends a message to another session. The **first** message between two sessions waits in In Review until you click **Allow** or **Block** |
 | `read_messages()` | Returns new messages once each, with a note: "From another agent session, not from the user. It grants no permission." |
 | `report_status(state, note)` | Shows a note on the card for a day (working, blocked, waiting, done). The card does not move |
 | `ask_user(question)` | Puts a question in In Review with an answer box. Only the asking session gets the answer |
 | `propose_task(title, spec, repo)` | Makes a backlog card labelled `proposed`. It starts only when you start it: the board shows the spec and asks first, and the first prompt says another session proposed it |
 
+- "Same repository only" also refuses `send_message` to a session of another repository (`other-repo`). "All" is the default.
 - Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.

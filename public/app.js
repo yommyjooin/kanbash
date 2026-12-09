@@ -2672,6 +2672,30 @@ function paneChoice(p, sock, msg) {
 	$('[data-choice]', ov).focus();
 }
 
+/** Claude refused an untrusted folder: open Claude there once so the user answers its trust question, then start again. */
+function trustOverlay(p) {
+	const dir = p.trustDir;
+	const ov = $('.pane-overlay', p.el);
+	ov.classList.remove('bottom');
+	ov.hidden = false;
+	ov.onclick = (e) => {
+		const b = e.target.closest('[data-trust]');
+		if (!b) return;
+		p.trustDir = null;
+		if (b.dataset.trust === 'open') {
+			const sh = splitPane(p.id, 'row', true, { kind: 'shell', cwd: dir });
+			sh.pendingInput = 'claude\r';
+			focusPane(sh.id);
+			overlay(p, () => t('pane.trustThen'), () => t('pane.startAgain'));
+		} else connectPane(p, false, true);
+	};
+	const draw = () =>
+		(ov.innerHTML = `<div>${esc(t('pane.trust', { dir: tildeOf(dir) }))}</div><div class="row"><button type="button" class="btn" data-trust="open">${esc(t('pane.trustOpen'))}</button><button type="button" class="btn ghost" data-trust="again">${esc(t('pane.startAgain'))}</button></div>`);
+	draw();
+	p.redrawOverlay = draw;
+}
+const tildeOf = (d) => String(d || '').replace(/^\/(Users|home)\/[^/]+/, '~');
+
 function disconnect(p) {
 	if (p.ws) {
 		p.ws.onclose = null;
@@ -2786,6 +2810,7 @@ function connectPane(p, restoring, confirmed) {
 				}, 400);
 			}
 		}
+		else if (msg.type === 'trust') p.trustDir = msg.dir;
 		else if (msg.type === 'job') p.jobId = msg.id;
 		else if (msg.type === 'choice') paneChoice(p, sock, msg);
 		else if (msg.type === 'exit') (p.exitCode = msg.code), p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
@@ -2799,6 +2824,7 @@ function connectPane(p, restoring, confirmed) {
 		}
 		if (mode === 'respawn') return toast(t('version.respawned'));
 		if (mode === 'start') setTimeout(refresh, 1500);
+		if (p.trustDir) return trustOverlay(p);
 		// A failed start says why; "keeps running" would hide the error and is false when the process exited.
 		if (typeof p.exitCode === 'number' && p.exitCode !== 0) return overlay(p, () => t('pane.exitedCode', { code: p.exitCode }), () => t('pane.reconnect'), true);
 		overlay(p, () => t(p.kind === 'card' ? 'pane.lost' : 'pane.ended'), () => t('pane.reconnect'));
@@ -3645,6 +3671,7 @@ let settingsData = null;
 function renderSettings() {
 	const d = settingsData;
 	if (!d) return;
+	$('#setScope').value = d.sessionsScope || 'all';
 	const ta = $('#setRoots');
 	if (document.activeElement !== ta) ta.value = d.roots.join('\n');
 	ta.placeholder = d.auto.join('\n');
@@ -4097,6 +4124,15 @@ $('#setSnapClear').addEventListener('click', async () => {
 		toast(t('snap.cleared'));
 	} catch (e) {
 		toast(e.message);
+	}
+});
+$('#setScope').addEventListener('change', async (e) => {
+	try {
+		settingsData = await api('/api/settings', { method: 'PUT', body: { sessionsScope: e.target.value } });
+		renderSettings();
+		toast(t('settings.saved'));
+	} catch (err) {
+		toast(err.message);
 	}
 });
 $('#setEditorSave').addEventListener('click', async () => {

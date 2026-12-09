@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS; `--version` prints 9.9.9.
 // `mcp add|remove --scope user` edits mcpServers in $CLAUDE_CONFIG_DIR/.claude.json.
+// `--bg …` fails as untrusted when FAKE_CLAUDE_UNTRUSTED is set.
 // `--bg …` appends its args and folder to FAKE_CLAUDE_BG_LOG (one JSON line) and prints a job id, when that is set.
 // `-p` (the drafter) answers a JSON card.
 // Anything else fails, so a test that reaches an unexpected command sees an error instead of a real agent.
@@ -8,6 +9,10 @@
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
 	console.log('9.9.9 (Claude Code)');
+} else if (args[0] === '--bg' && process.env.FAKE_CLAUDE_UNTRUSTED) {
+	// The real CLI's answer for a folder whose trust question was never accepted (2.1.x).
+	console.error(`Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.`);
+	process.exit(1);
 } else if (args[0] === '--bg' && process.env.FAKE_CLAUDE_BG_LOG) {
 	require('fs').appendFileSync(process.env.FAKE_CLAUDE_BG_LOG, JSON.stringify({ args, cwd: process.cwd() }) + '\n');
 	console.log('backgrounded · abc123def');

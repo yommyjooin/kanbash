@@ -867,6 +867,8 @@ const folderName = (p) => (p ? path.basename(p) : '');
 const cardName = (c) => c.title || c.name || folderName(c.cwd);
 const peer = (c) => ({ key: c.key, name: cardName(c), agent: c.agent || 'claude' });
 const active = (c) => !c.archived && c.kind !== 'board' && c.column !== 'done' && c.column !== 'backlog';
+/** Decision U10: Settings can limit what an agent sees and messages to sessions of its own repository. */
+const visibleTo = (me, c) => store.load().settings.sessionsScope !== 'repo' || (me.repo || me.cwd) === (c.repo || c.cwd);
 /** One tool call from a verified session. Every answer carries the caller's unread count. */
 async function callTool(me, name, a, gone = () => false) {
 	if (gone()) throw Object.assign(new Error('The caller went away.'), { code: 'gone' });
@@ -879,12 +881,13 @@ async function runTool(me, name, a) {
 	if (name === 'list_sessions')
 		return {
 			sessions: lastBoard.cards
-				.filter((c) => active(c) || c.key === me.key)
+				.filter((c) => (active(c) && visibleTo(me, c)) || c.key === me.key)
 				.map((c) => ({ session: c.key, agent: c.agent || 'claude', name: cardName(c), folder: folderName(c.cwd), column: c.column, you: c.key === me.key || undefined })),
 		};
 	if (name === 'send_message') {
 		const to = typeof a.to === 'string' && findCard(a.to);
 		if (!to || to.kind === 'board') throw Object.assign(new Error('No such session. Use a session id from list_sessions.'), { code: 'not-found' });
+		if (!visibleTo(me, to)) throw Object.assign(new Error('That session works in another repository. The user allows messages only within the same repository.'), { code: 'other-repo' });
 		if (to.archived) throw Object.assign(new Error(`${cardName(to)} is archived; it will not read messages.`), { code: 'archived' });
 		const r = messages.send(peer(me), peer(to), a.text);
 		changedNow();
@@ -1236,7 +1239,8 @@ async function api(req, res, url) {
 	}
 	if (M === 'PUT' && p === '/api/settings') {
 		const b = await readBody(req);
-		if (!b || (b.roots === undefined && b.editor === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
+		if (!b || (b.roots === undefined && b.editor === undefined && b.sessionsScope === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
+		if (b.sessionsScope !== undefined && !['all', 'repo'].includes(b.sessionsScope)) return send(res, 400, { error: 'sessionsScope must be all or repo', code: 'bad-settings' });
 		if (b.editor !== undefined) {
 			// The editor command runs without a shell (lib/editor.js); one line, bounded length.
 			if (typeof b.editor !== 'string' || b.editor.length > 300 || /[\r\n\0]/.test(b.editor)) return send(res, 400, { error: 'editor must be one line of text', code: 'bad-editor' });
@@ -1250,6 +1254,7 @@ async function api(req, res, url) {
 			invalidateRepos();
 		}
 		if (b.editor !== undefined) store.setSettings({ editor: b.editor.trim() });
+		if (b.sessionsScope !== undefined) store.setSettings({ sessionsScope: b.sessionsScope });
 		return send(res, 200, settingsView());
 	}
 	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
@@ -1637,6 +1642,7 @@ function settingsView() {
 		repoCount: r.repos.length,
 		claude: { bin: CLAUDE_BIN, found: !!CLAUDE_FOUND },
 		editor: store.load().settings.editor || '',
+		sessionsScope: store.load().settings.sessionsScope === 'repo' ? 'repo' : 'all',
 		editorDefault: editor.DEFAULT,
 		platform: process.platform,
 		dataDir: tildify(store.DIR),
@@ -1744,7 +1750,9 @@ async function taskWorktree(bc, say) {
 		return bc.worktree;
 	}
 	try {
-		const w = await worktrees.add(bc.cwd, bc.title, { base: bc.options.base || undefined, submodules: bc.options.submodules !== false });
+		// A title with no ASCII letter or digit (e.g. Korean only) gives no branch name: fall back to the card id.
+		const name = /[a-z0-9]/i.test(bc.title || '') ? bc.title : `task-${bc.id.slice(0, 8)}`;
+		const w = await worktrees.add(bc.cwd, name, { base: bc.options.base || undefined, submodules: bc.options.submodules !== false });
 		say(`\x1b[2mworktree ${tildify(w.path)} on ${w.branch} (from ${w.base})${w.fallback ? ' — in the data folder: ../ paths differ' : ''}\x1b[0m\n`);
 		return { path: w.path, branch: w.branch, base: w.base };
 	} catch (e) {
@@ -2035,7 +2043,11 @@ async function openTerminal(ws, q) {
 		say(`\x1b[2m$ claude --bg -n "${bc.title}" … (spec as first prompt) in ${tildify(runCwd)}\x1b[0m\n`);
 		const r = await bgLaunch(a, runCwd);
 		say(r.text + '\n');
-		if (!r.id) return ws.close();
+		if (!r.id) {
+			// Claude asks once per repository whether to trust it; only the user answers that question, never the board.
+			if (/workspace not trusted/i.test(r.text) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'trust', dir: runCwd }));
+			return ws.close();
+		}
 		if (w) store.patchCard(bc.id, { worktree: w, runCwd });
 		store.markStarted(bc.id, r.id);
 		if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'job', id: r.id }));

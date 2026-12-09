@@ -57,8 +57,9 @@ function agentClient(t, data, agent, locks, env = {}) {
 	return { pid: p.pid, send, call: (name, args = {}) => send({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) };
 }
 
-async function setup(t, env = {}) {
+async function setup(t, env = {}, opts = {}) {
 	const dir = repo({ 'a.txt': 'a\n' });
+	const cDir = opts.codexInOtherRepo ? repo({ 'c.txt': 'c\n' }) : dir;
 	const log = path.join(tmp(), 'bg.jsonl');
 	const b = await startBoard({
 		FAKE_CLAUDE_BG_LOG: log,
@@ -71,7 +72,7 @@ async function setup(t, env = {}) {
 	});
 	t.after(() => b.stop());
 	const data = path.join(b.home, '.claude-board');
-	codexRollout(b.codexHome, C, [{ timestamp: iso(5000), type: 'session_meta', payload: { id: C, timestamp: iso(5000), cwd: dir, cli_version: '8.8.8', originator: 'codex_cli_rs', source: 'cli' } }]);
+	codexRollout(b.codexHome, C, [{ timestamp: iso(5000), type: 'session_meta', payload: { id: C, timestamp: iso(5000), cwd: cDir, cli_version: '8.8.8', originator: 'codex_cli_rs', source: 'cli' } }]);
 	const locks = path.join(b.codexHome, 'thread-writer-locks');
 	fs.mkdirSync(locks);
 	const lock = (id) => (fs.writeFileSync(path.join(locks, `${id}.lock`), ''), path.join(locks, `${id}.lock`));
@@ -410,4 +411,16 @@ test('a service PATH without /usr/sbin: the board still finds lsof for identity 
 	assert.ok(me.sessions.find((s) => s.session === A && s.you));
 	const cx = await call(as.c, 'list_sessions');
 	assert.ok(cx.sessions.find((s) => s.session === `codex:${C}` && s.you), JSON.stringify(cx));
+});
+
+test('U10: "Same repository only" hides other repositories from list_sessions and blocks messages to them', { skip }, async (t) => {
+	const { b, call, as } = await setup(t, {}, { codexInOtherRepo: true });
+	const names = async () => (await call(as.a, 'list_sessions')).sessions.map((x) => x.name);
+	assert.equal((await b.req('GET', '/api/settings')).body.sessionsScope, 'all', 'all is the default');
+	assert.ok((await names()).includes('Codex session'));
+	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'some' } })).status, 400);
+	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'repo' } })).body.sessionsScope, 'repo');
+	assert.deepEqual(await names(), ['alpha'], 'the Codex session works in another repository');
+	assert.equal((await call(as.a, 'send_message', { to: `codex:${C}`, text: 'hi' })).code, 'other-repo');
+	assert.equal((await call(as.a, 'send_message', { to: B, text: 'hi' })).status, 'held', 'the same repository still works');
 });

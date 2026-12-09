@@ -2971,3 +2971,23 @@ details.adv > summary:focus-visible {
 .ted-auto p {
 	margin: 0;
 }
+.pane-overlay .row {
+	display: flex;
+	gap: 8px;
+	justify-content: center;
+	flex-wrap: wrap;
+}
+.set-scope {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 10px;
+	margin-top: 12px;
+}
+.set-scope select {
+	width: auto;
+}
+.pane-overlay > div {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
