@@ -1282,7 +1282,6 @@ async function drawerAct(act) {
 			const got = await askDialog({
 				title: t('ask.title'),
 				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
-				body: t('ask.prompt'),
 				choices: picks.map((id) => ({ value: id, label: AGENT_LABELS[id] })),
 				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
 				choicesLabel: t('ask.reviewer'),
@@ -1398,11 +1397,13 @@ function closeModal(el) {
 // ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
 let dialogQueue = Promise.resolve();
 /**
- * One modal for every question. Options: title, body, input { placeholder, value, multiline, required },
+ * One modal for every question. Options: title, body, input { label, placeholder, value, multiline, required },
+ * fields [{ name, label, value, required, maxlength }] (more labelled one-line boxes), checks [{ name, label, checked }],
  * choices [{ value, label }] (+ `choice`: the preselected value), remember { key, label }, confirm, cancel (null: no
  * Cancel button, an alert), danger.
  * Resolves null on cancel; true when it only confirms; the text for an input; the value for choices; { input, choice }
- * for both. `remember`: a ticked box stores `key` and later calls resolve true without showing.
+ * for both; { fields, checks, choice } when fields or checks are given (fields and checks keyed by name).
+ * `remember`: a ticked box stores `key` and later calls resolve true without showing.
  * Dialogs queue, so two asked at once (several panes restoring) appear one after the other.
  */
 function askDialog(opts) {
@@ -1417,12 +1418,30 @@ function askDialog(opts) {
 			$('#askBody').textContent = opts.body || '';
 			$('#askBody').hidden = !opts.body;
 			$('#askText').hidden = $('#askMulti').hidden = true;
+			// UX4: a visible label names the box; a box without one keeps the title as its name.
+			const label = $('#askLabel');
+			label.hidden = !(input && opts.input.label);
+			label.textContent = (input && opts.input.label) || '';
+			$('#askText').removeAttribute('aria-label');
+			$('#askMulti').removeAttribute('aria-label');
 			if (input) {
 				input.hidden = false;
 				input.value = opts.input.value || '';
 				input.placeholder = opts.input.placeholder || '';
-				input.setAttribute('aria-label', opts.input.label || opts.title || '');
+				label.htmlFor = input.id;
+				if (!opts.input.label) input.setAttribute('aria-label', opts.title || '');
 			}
+			const fieldBox = $('#askFields');
+			fieldBox.innerHTML = (opts.fields || [])
+				.map((x, i) => `<label for="askField${i}">${esc(x.label)}</label><input class="input h10 ask-field" id="askField${i}" data-ask-field="${esc(x.name)}" autocomplete="off"${x.maxlength ? ` maxlength="${x.maxlength}"` : ''} />`)
+				.join('');
+			fieldBox.hidden = !(opts.fields && opts.fields.length);
+			const fields = [...fieldBox.querySelectorAll('[data-ask-field]')];
+			fields.forEach((el, i) => (el.value = opts.fields[i].value || ''));
+			const checkBox = $('#askChecks');
+			checkBox.innerHTML = (opts.checks || []).map((x) => `<label class="toggle"><input type="checkbox" data-ask-check="${esc(x.name)}"${x.checked ? ' checked' : ''} /> <span>${esc(x.label)}</span></label>`).join('');
+			checkBox.hidden = !(opts.checks && opts.checks.length);
+			const structured = !!(opts.fields || opts.checks);
 			const box = $('#askChoices');
 			box.hidden = !(opts.choices && opts.choices.length);
 			box.querySelectorAll('label').forEach((x) => x.remove());
@@ -1448,12 +1467,13 @@ function askDialog(opts) {
 			ok.classList.toggle('primary', !opts.danger);
 			cancel.textContent = opts.cancel || t('misc.cancel');
 			cancel.hidden = opts.cancel === null;
-			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
+			const sync = () => (ok.disabled = (!!input && required && !input.value.trim()) || fields.some((el, i) => opts.fields[i].required !== false && !el.value.trim()));
 			sync();
 			const done = (v) => {
 				form.removeEventListener('submit', onSubmit);
 				cancel.removeEventListener('click', onCancel);
 				if (input) input.removeEventListener('input', sync);
+				fieldBox.removeEventListener('input', sync);
 				closeModal(m);
 				resolve(v);
 			};
@@ -1463,6 +1483,12 @@ function askDialog(opts) {
 				if (opts.remember && $('#askRememberBox').checked) store.set(opts.remember.key, true);
 				const choice = opts.choices && opts.choices.length ? (box.querySelector('input:checked') || {}).value : undefined;
 				const text = input ? input.value.trim() : undefined;
+				if (structured)
+					return done({
+						fields: Object.fromEntries(fields.map((el) => [el.dataset.askField, el.value.trim()])),
+						checks: Object.fromEntries([...checkBox.querySelectorAll('[data-ask-check]')].map((el) => [el.dataset.askCheck, el.checked])),
+						choice,
+					});
 				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
 			};
 			const onCancel = () => done(null);
@@ -1476,8 +1502,10 @@ function askDialog(opts) {
 			form.addEventListener('submit', onSubmit);
 			cancel.addEventListener('click', onCancel);
 			if (input) input.addEventListener('input', sync);
+			fieldBox.addEventListener('input', sync);
 			openModal(m, { onEscape: onCancel, onKey });
 			if (input) input.focus();
+			else if (fields.length) fields[0].focus();
 			// A confirm that destroys something gets no default focus on its confirm button.
 			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
 			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
@@ -4845,18 +4873,31 @@ async function loadTemplates() {
 	renderTplChips();
 	renderTemplates();
 }
+// T2: one dialog with labelled fields. With a template chosen it can update that one; the goal goes in only when ticked.
 $('#btnSaveTpl').addEventListener('click', async () => {
 	const f = $('#newForm');
-	const name = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.saveName') }, confirm: t('settings.save') });
-	if (name === null) return;
-	if (name.length > TPL_MAX.name) return toast(t('tplset.err.nameLong', { n: TPL_MAX.name }));
-	const purpose = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.savePurpose'), required: false }, confirm: t('settings.save') });
-	if (purpose === null) return;
+	const cur = templates.find((x) => x.id === tplChosen) || null;
+	const got = await askDialog({
+		title: t('tpl.saveTitle'),
+		choices: cur ? [{ value: 'new', label: t('tpl.saveNew') }, { value: 'update', label: t('tpl.saveUpdate', { name: cur.name }) }] : null,
+		choicesLabel: t('tpl.saveHow'),
+		fields: [
+			{ name: 'name', label: t('tpl.saveName'), value: cur ? cur.name : '', maxlength: TPL_MAX.name },
+			{ name: 'purpose', label: t('tpl.savePurpose'), value: cur ? cur.purpose : '', required: false, maxlength: TPL_MAX.purpose },
+		],
+		checks: [{ name: 'goal', label: t('tpl.saveGoal') }],
+		confirm: t('settings.save'),
+	});
+	if (!got) return;
+	const update = !!cur && got.choice === 'update';
 	const worktree = $('#ownWorktree').checked && !$('#findRepo').checked;
-	const body = { name, purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal: f.goal.value, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null };
+	// Without the tick an update keeps the template's own goal; the automation is only edited in Settings.
+	const goal = got.checks.goal ? f.goal.value : update ? cur.goal : '';
+	const body = { name: got.fields.name, purpose: got.fields.purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null, automation: update ? cur.automation || null : null };
 	try {
-		const tpl = await api('/api/templates', { method: 'POST', body });
-		templates.push(tpl);
+		const tpl = await api(update ? `/api/templates/${encodeURIComponent(cur.id)}?lang=${LANG}` : '/api/templates', { method: update ? 'PUT' : 'POST', body });
+		if (update) templates = templates.map((x) => (x.id === tpl.id ? tpl : x));
+		else templates.push(tpl);
 		// The form already holds the template's values; they belong to it, so "None" or another choice replaces them.
 		tplTouched.clear();
 		tplOwned.clear();
@@ -4864,7 +4905,7 @@ $('#btnSaveTpl').addEventListener('click', async () => {
 		for (const k of TPL_FIELDS) if (tplDefined(k, tpl)) tplOwned.add(k);
 		renderTplChips();
 		renderTemplates();
-		toast(t('tpl.saved', { name: tpl.name }));
+		toast(t(update ? 'tpl.updated' : 'tpl.saved', { name: tpl.name }));
 	} catch (err) {
 		toast(err.message);
 	}

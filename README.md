@@ -595,7 +595,7 @@ Review the draft, then save. A new board card sends its spec to the session as t
 
 ## Task templates
 
-A template holds: name, purpose, agent, mode, labels, goal, the four lists (Done when, Do, Don't, How to verify), own worktree and base branch. Templates live in the board data (`board.json`), not in a repository.
+A template holds: name, description, agent, mode, labels, goal, the four lists (Done when, Do, Don't, How to verify), own worktree and base branch. Templates live in the board data (`board.json`), not in a repository.
 
 - The first read seeds five built-in templates in the interface language: Bug fix, Feature, Refactor, Investigate, Docs.
 - Built-in templates can be edited and reset to the default. They cannot be deleted. User templates can be deleted.
@@ -663,7 +663,7 @@ The drawer's Overview tab lists the runs of the task: when, command, state, time
 Top to bottom:
 
 1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
-2. **Templates**: None, or one template (radio chips). The purpose of the chosen template shows in one line. A new choice replaces the fields the previous template filled. A field you edited by hand stays. The changed fields flash for 600 ms. None clears the fields a template filled. "Save as template…" in the footer stores the form values as a new template and selects it. See Task templates.
+2. **Templates**: None, or one template (radio chips). The purpose of the chosen template shows in one line. A new choice replaces the fields the previous template filled. A field you edited by hand stays. The changed fields flash for 600 ms. None clears the fields a template filled. "Save as template…" in the footer opens one dialog: Template name, Description (one line, optional) and "Include the goal" (off by default). With a template chosen, it also offers "Update '<name>'", which replaces that template's fields and keeps its automation and, without the tick, its goal. The saved template is then selected. See Task templates.
 3. Agent, repository, title, **labels**, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
 4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
 5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree).

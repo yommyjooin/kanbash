@@ -2442,7 +2442,17 @@ body.resizing {
 	width: 100%;
 	margin-bottom: 12px;
 }
-#askRemember {
+#askRemember,
+#askChecks {
+	margin-bottom: 12px;
+}
+/* UX4: the input's label is visible, above it */
+.ask-label,
+#askFields label {
+	margin-bottom: 4px;
+}
+.ask-field {
+	width: 100%;
 	margin-bottom: 12px;
 }
 

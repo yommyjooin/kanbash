@@ -396,3 +396,16 @@ test('i18n KO: Backlog is "할 일" and Idle is "쉬는 중"; no KO string uses 
 	}
 	assert.doesNotMatch(read('index.html'), /대기열/);
 });
+
+test('Save as template: one dialog with labelled fields, Update for a chosen template, the goal only when ticked (T2, UX4)', () => {
+	const src = read('app.js');
+	const at = src.indexOf("$('#btnSaveTpl').addEventListener");
+	const handler = src.slice(at, src.indexOf('\n});', at));
+	assert.equal((handler.match(/askDialog\(/g) || []).length, 1, 'one dialog');
+	assert.match(handler, /fields: \[/);
+	assert.match(handler, /tpl\.saveUpdate/);
+	assert.match(handler, /checks\.goal \? f\.goal\.value/);
+	assert.match(handler, /method: update \? 'PUT' : 'POST'/);
+	assert.match(read('index.html'), /<label class="ask-label" id="askLabel"/, 'askDialog shows its label');
+	for (const lang of ['ko', 'en']) for (const k of ['tpl.saveName', 'tpl.savePurpose', 'tpl.saveNew', 'tpl.saveUpdate', 'tpl.saveGoal', 'tpl.updated']) assert.ok(i18nFns(lang).I18N[lang][k], `${lang} ${k}`);
+});
