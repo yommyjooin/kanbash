@@ -536,6 +536,9 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | 13 | No tool takes the caller's identity as an argument | `lib/mcp.js` | — |
 | 14 | The first message between two sessions waits for your Allow; messages are rate-limited | `lib/messages.js` | Held / tool error |
 | 15 | One start at a time per task. A second pane that starts the same task gets a message and starts nothing | `server.js` `lockStart` | — |
+| 16 | Text that the board types into a session loses its control characters, except newline and tab. Check output cannot end the paste and type keys | `lib/panes.js` `cleanTyped` | — |
+| 17 | A card title must not hold control characters (`POST /api/cards`, `propose_task`) | `server.js` | 400 `bad-title` |
+| 18 | Windows: an agent CLI that is a `.cmd` shim runs through `cmd.exe` with every argument quoted. An argument that holds `" & \| < > ^ % !` or a line break is refused, with an error in the pane | `lib/platform.js` `cmdLine` | The task does not start |
 
 ### Do not
 
@@ -613,6 +616,7 @@ Safety rules:
 5. A command runs with your login shell and environment. At the time limit the board stops the command and its child processes.
 6. Output goes to `<data folder>/runs/<run id>.log` (owner-only, at most 1 MB, the end is kept). The board keeps the last 200 runs.
 7. One command runs at a time per task and moment.
+8. A command never runs without a task folder. A check for a task whose folder is gone is skipped, with the note `no-folder`.
 
 What happens after a check:
 

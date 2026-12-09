@@ -433,9 +433,12 @@ async function reviewPipeline(c, bc, a, need) {
 		if (!automations.enabled()) return automations.record({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: '', cwd: taskDir(c, bc), state: 'skipped', note: 'off', ctx });
 		return autoReview(c, bc, a, ctx);
 	}
+	const cwd = taskDir(c, bc);
+	// No task folder: never run the check in the board's own folder (CR-09).
+	if (!cwd) return automations.record({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: a.check, cwd: null, state: 'skipped', note: 'no-folder', ctx });
 	let b;
 	try {
-		b = automations.begin({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: a.check, cwd: taskDir(c, bc), ctx });
+		b = automations.begin({ cardKey: c.key, boardCard: bc.id, trigger: 'review', cmd: a.check, cwd, ctx });
 	} catch {
 		return; // A10: a check for this task runs now
 	}
@@ -684,6 +687,7 @@ function send(res, code, body, type = 'application/json') {
 	res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 const BODY_MAX = 1e6;
+const CONTROL_CHAR = /[\x00-\x1f\x7f-\x9f]/;
 const httpError = (status, code, msg) => Object.assign(new Error(msg), { status, code });
 /**
  * The request body as JSON: {} when empty, null when it is not JSON. Rejects with 413 over BODY_MAX bytes, and when
@@ -959,6 +963,7 @@ async function runTool(me, name, a) {
 	if (name === 'propose_task') {
 		const title = String(a.title || '').trim();
 		if (!title || title.length > 80) throw bad('title is required, at most 80 characters');
+		if (CONTROL_CHAR.test(title)) throw bad('title must not hold control characters (tab, newline, escape)');
 		const spec = String(a.spec || '').trim();
 		if (spec.length > 4000) throw bad('spec is longer than 4000 characters');
 		const cwd = a.repo ? expandHome(String(a.repo)) : me.cwd;
@@ -1105,6 +1110,8 @@ async function api(req, res, url) {
 		const findRepo = !!(b && b.findRepo);
 		if (!b || !String(b.title || '').trim() || (!findRepo && !String(b.cwd || '').trim()))
 			return send(res, 400, { error: 'title and folder are required' });
+		// A title becomes a CLI argument (`claude -n`, a branch name): no control characters (CR-07).
+		if (CONTROL_CHAR.test(String(b.title).trim())) return send(res, 400, { error: 'title must not hold control characters (tab, newline, escape)', code: 'bad-title' });
 		// "Repository unknown": the session starts in the first repo folder and finds the repo itself (lib/spec.js).
 		const cwd = findRepo ? startDir() : expandHome(b.cwd);
 		if (!isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder', path: cwd });
@@ -1744,8 +1751,9 @@ function typeIntoSession(jobId, msg) {
 		const sendNow = () => {
 			if (sent || done) return;
 			sent = true;
-			// Lead typed, then ESC-CR (newline in Claude's input), then the card as one paste.
-			t.write(`${msg.lead}\x1b\r\x1b[200~${msg.body}\x1b[201~`);
+			// Lead typed, then ESC-CR (newline in Claude's input), then the card as one paste. Both are cleaned first:
+			// an ESC or CR inside the text could end the paste and type keys (CR-06).
+			t.write(`${panes.cleanTyped(msg.lead)}\x1b\r${panes.paste(msg.body)}`);
 			setTimeout(() => {
 				t.write('\r');
 				finish();
@@ -2083,8 +2091,7 @@ async function openTerminal(ws, q) {
 			return ws.close();
 		}
 		say(`\x1b[2m$ codex resume ${card.sessionId}\x1b[0m\n`);
-		// npm's Windows shim (codex.cmd) needs cmd.exe, like claude.cmd.
-		[file, args] = /\.(cmd|bat)$/i.test(cmd[0]) ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', cmd[0], ...cmd[1]]] : cmd;
+		[file, args] = cmd; // cliCommand already wrapped a Windows .cmd shim in cmd.exe
 	} else if (observedOf(card)) {
 		const p = observedOf(card);
 		const cmd = mode === 'resume' && p.resumeCommand(card);

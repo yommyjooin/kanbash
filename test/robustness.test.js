@@ -1,7 +1,7 @@
 'use strict';
 // Review batch 1b against a board of its own: a bad Host or URL never ends the board (CR-04), bodies over 1 MB and
 // bad % escapes answer 4xx (CR-39), a pane whose terminal ended ignores input and resize (CR-03), a closed pane starts
-// nothing (CR-16), one start per task (CR-08).
+// nothing (CR-16), one start per task (CR-08), titles (CR-07).
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
@@ -105,7 +105,7 @@ test('panes: input and resize after the terminal ended never end the board (CR-0
 	await alive(b);
 });
 
-test('start: a closed pane starts nothing; one start per task (CR-16, CR-08)', { skip }, async (t) => {
+test('start: a closed pane starts nothing; one start per task; titles without control characters (CR-16, CR-08, CR-07)', { skip }, async (t) => {
 	const dir = repo({ 'a.txt': 'a\n' });
 	const bgLog = path.join(tmp(), 'bg.jsonl');
 	const b = await startBoard({ ...ENV, FAKE_CLAUDE_BG_LOG: bgLog });
@@ -122,6 +122,10 @@ test('start: a closed pane starts nothing; one start per task (CR-16, CR-08)', {
 		return r.body.id;
 	};
 	const cardOf = (id) => JSON.parse(fs.readFileSync(path.join(b.home, '.claude-board', 'board.json'), 'utf8')).cards.find((c) => c.id === id);
+
+	// CR-07: control characters in a title are refused at the edge.
+	for (const title of ['a\x1bb', 'a\nb', 'tab\there', 'c1\x9b'])
+		assert.equal((await b.req('POST', '/api/cards', { body: { title, cwd: dir } })).body.code, 'bad-title', JSON.stringify(title));
 
 	// CR-16: the start command (slow, allowed) runs while the pane closes; then nothing starts, the worktree is kept.
 	const slow = `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 1200)"`;

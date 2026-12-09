@@ -104,6 +104,18 @@ test('runner: the log is 0600 and keeps its last 1 MB; bad commands are refused'
 	assert.equal(store.load().runs.length <= 200, true);
 });
 
+test('runner: a run with no folder is refused, never run in the board folder (CR-09)', { skip }, async () => {
+	automations.setEnabled(true);
+	const cmd = node('console.log(process.cwd())');
+	automations.allow(cmd);
+	const b = automations.begin({ cardKey: 'card:d1', boardCard: 'd1', trigger: 'review', cmd, cwd: null });
+	assert.equal(b.go, true);
+	const r = await automations.exec(b.run);
+	assert.deepEqual([r.state, r.exit], ['fail', 127]);
+	assert.match(automations.logTail(r.id), /no folder for this run/);
+	automations.forget(automations.sha(cmd));
+});
+
 // ---------- the board ----------
 /** A pane that answers the board's choices with answer(kind) and closes when until matches. Returns { out, choices }. */
 function pane(b, q, until, answer = () => null) {
@@ -348,6 +360,25 @@ test('review: a passing check, then the auto review asks the template reviewer o
 	assert.deepEqual(runs.map((r) => r.state), ['ok', 'ok']);
 	await wait(600);
 	assert.equal((await asks()).length, 2, 'once per result line');
+});
+
+test('review: a task whose folder is gone skips the check with note no-folder (CR-09)', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const b = await startBoard(ENV);
+	t.after(() => b.stop());
+	await putAuto(b, { enabled: true });
+	const check = node("require('fs').writeFileSync('ran-here', '')");
+	allowInFile(b, check);
+	const tpl = (await b.req('POST', '/api/templates', { body: { name: 'No folder', automation: { check } } })).body;
+	const card = (await b.req('POST', '/api/cards', { body: { title: 'Folder goes', cwd: dir, agent: 'codex', templateId: tpl.id } })).body;
+	await b.req('GET', '/api/board');
+	await pane(b, { mode: 'start', key: `card:${card.id}` }, /fake-codex start/);
+	const c = await hostedOf(b, card.id);
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.appendFileSync(newestRollout(b.codexHome), result(1, 'done'));
+	const x = await until(async () => (await boardCards(b)).find((y) => y.key === c.key && y.auto), 'a review run');
+	assert.deepEqual([x.auto.trigger, x.auto.state, x.auto.note], ['review', 'skipped', 'no-folder']);
+	assert.ok(!fs.existsSync(path.join(process.cwd(), 'ran-here')), 'never in the board folder');
 });
 
 test('review: with sendFailures, a failed check goes to a live hosted session (A7)', { skip }, async (t) => {
