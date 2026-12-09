@@ -2889,6 +2889,7 @@ async function connectPane(p, restoring, confirmed) {
 // A pane kind next to the terminals: done criteria, mode switch, file list, line diff, verify buttons.
 const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
+const TURN_PANE_IDLE_MS = 15000; // "last turn" of a session that did not move: reloaded only this often (CR-18)
 
 function openChangesPane(key, repo) {
 	const c = cardByKey(key);
@@ -2982,9 +2983,10 @@ async function loadChangesPane(p, force) {
 	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
 	const cv = p.cv;
 	if (!c) return drawChangesPane(p);
-	// A poll reloads only when the session moved, or for "last turn" (files change while the agent works).
+	// A poll reloads only when the session moved. "Last turn" also reloads every TURN_PANE_IDLE_MS: the user may edit files
+	// while the agent waits. Each reload snapshots the repository on the server (CR-18).
 	if (!force && Date.now() - cv.at < CHANGES_PANE_TTL) return;
-	if (!force && cv.seen === c.updatedAt && cv.mode !== 'turn') return;
+	if (!force && cv.seen === c.updatedAt && (cv.mode !== 'turn' || Date.now() - cv.at < TURN_PANE_IDLE_MS)) return;
 	const seq = ++cv.seq;
 	cv.at = Date.now();
 	cv.seen = c.updatedAt;

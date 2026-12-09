@@ -314,3 +314,31 @@ test('pollTick: a hidden tab skips the poll, unless notifications are on and HID
 	assert.equal(n, 2, 'with notifications: once per HIDDEN_POLL_MS');
 	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
 });
+
+test('loadChangesPane: "last turn" reloads on a moved card, else at most every TURN_PANE_IDLE_MS (CR-18)', async () => {
+	let now = 100000;
+	const calls = [];
+	const card = { key: 'k1', updatedAt: 'u1' };
+	const ctx = sandbox('app.js', ['loadChangesPane'], {
+		CHANGE_MODES: ['turn', 'uncommitted', 'branch'],
+		CHANGES_PANE_TTL: 4000,
+		TURN_PANE_IDLE_MS: 15000,
+		Date: { now: () => now },
+		cardByKey: () => card,
+		drawChangesPane: () => {},
+		encodeURIComponent,
+		api: async (url) => (calls.push(url), url.includes('/changes') ? { repo: '/r', repos: [], files: [] } : {}),
+	});
+	const p = { key: 'k1', mode: 'turn' };
+	await ctx.__fns.loadChangesPane(p, true);
+	assert.equal(calls.length, 1);
+	now += 5000;
+	await ctx.__fns.loadChangesPane(p);
+	assert.equal(calls.length, 1, 'the card did not move: no reload after CHANGES_PANE_TTL');
+	card.updatedAt = 'u2';
+	await ctx.__fns.loadChangesPane(p);
+	assert.equal(calls.length, 2, 'the card moved: reload');
+	now += 15000;
+	await ctx.__fns.loadChangesPane(p);
+	assert.equal(calls.length, 3, 'still: one reload per TURN_PANE_IDLE_MS');
+});

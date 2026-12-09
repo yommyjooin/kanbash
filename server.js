@@ -1133,7 +1133,7 @@ async function api(req, res, url) {
 		}
 		try {
 			if (m[2] === 'diff') return send(res, 200, await changes.patch(top, mode, file, turnOf(top), url.searchParams.get('all') === '1'));
-			const r = await changes.files(top, mode, turnOf(top));
+			const r = { ...(await changes.filesCached(top, mode, turnOf(top))) }; // shared with the tabs: copy before adding fields
 			r.repo = top;
 			r.repos = tabs;
 			// Mixed turn: another session working in the same repository was active after this turn's prompt (P2).
