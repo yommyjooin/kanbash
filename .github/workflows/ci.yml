@@ -48,7 +48,11 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example:4799' http://127.0.0.1:4799/)" = 421
           # With the token: the board answers
           T=$(cat "$KANBASH_DIR/token")
-          curl -s -c jar "http://127.0.0.1:4799/?t=$T" -o /dev/null
-          test "$(curl -s -b jar -o /dev/null -w '%{http_code}' http://127.0.0.1:4799/api/board)" = 200
+          # The token trades for a sign-in key (ADR 0006); the answer sets no cookie
+          curl -s -D headers -H 'Content-Type: application/json' -d "{\"token\":\"$T\"}" http://127.0.0.1:4799/api/signin -o signin.json
+          ! grep -qi '^set-cookie' headers
+          K=$(sed -n 's/.*"key":"\([^"]*\)".*/\1/p' signin.json)
+          test -n "$K"
+          test "$(curl -s -H "X-Kanbash-Key: $K" -o /dev/null -w '%{http_code}' http://127.0.0.1:4799/api/board)" = 200
           # The data folder is private
           test "$(stat -c %a "$KANBASH_DIR" 2>/dev/null || stat -f %Lp "$KANBASH_DIR")" = 700
