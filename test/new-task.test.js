@@ -12,8 +12,8 @@ const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 
 function pane(b, q, until) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const timer = setTimeout(() => ws.close(), 6000);
@@ -146,8 +146,8 @@ test('claude start: a Korean-only title gets a worktree; an untrusted folder is 
 	const open = (b, q, stop) =>
 		new Promise((resolve, reject) => {
 			const msgs = [];
-			const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-				headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+			const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+				headers: { Origin: `http://127.0.0.1:${b.port}` },
 			});
 			const timer = setTimeout(() => ws.close(), 6000);
 			ws.on('message', (raw) => {

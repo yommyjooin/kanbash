@@ -189,8 +189,8 @@ test('runner: a run with no folder is refused, never run in the board folder (CR
 /** A pane that answers the board's choices with answer(kind) and closes when until matches. Returns { out, choices }. */
 function pane(b, q, until, answer = () => null) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const choices = [];

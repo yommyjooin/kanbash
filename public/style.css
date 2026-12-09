@@ -1309,6 +1309,10 @@ tr.sub-more td {
 .modal.narrow {
 	width: min(640px, 94vw);
 }
+/* Sign-in (ADR 0006): above every panel and menu, since nothing works without it */
+.signin-backdrop {
+	z-index: 100;
+}
 .lead-text {
 	margin: 0 0 12px;
 	line-height: 1.55;

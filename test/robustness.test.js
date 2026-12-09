@@ -33,8 +33,8 @@ const alive = async (b) => {
 /** Opens a pane socket; resolves { ws, out(), closed } once it is open. */
 function openPane(b, q) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const msgs = [];
@@ -59,7 +59,7 @@ test('http: a bad Host or URL, big bodies, aborted bodies and bad % escapes neve
 	assert.match(await raw(b.port, 'GET /mcp HTTP/1.1\r\nHost: [::\r\n\r\n'), /^HTTP\/1\.1 421/);
 	await alive(b);
 	// The same on a WebSocket upgrade: refused, and the board stays up.
-	const up = (host) => `GET /pty HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://${host}\r\nCookie: cb_token=${b.token}\r\n\r\n`;
+	const up = (host) => `GET /pty HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://${host}\r\nX-Kanbash-Key: ${b.key}\r\n\r\n`;
 	assert.match(await raw(b.port, up('a b')), /^HTTP\/1\.1 403/);
 	assert.match(await raw(b.port, up('evil.example:80')), /^HTTP\/1\.1 403/);
 	await alive(b);
@@ -68,7 +68,7 @@ test('http: a bad Host or URL, big bodies, aborted bodies and bad % escapes neve
 
 	// A body over 1 MB: 413, and the connection closes.
 	const big = JSON.stringify({ title: 'x'.repeat(1.5e6), cwd: '/' });
-	const r413 = await raw(b.port, `POST /api/cards HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nCookie: cb_token=${b.token}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(big)}\r\n\r\n${big}`);
+	const r413 = await raw(b.port, `POST /api/cards HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nX-Kanbash-Key: ${b.key}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(big)}\r\n\r\n${big}`);
 	assert.match(r413, /^HTTP\/1\.1 413/);
 	assert.match(r413, /too-large/);
 	// The same on /api/events and /mcp, which used to run outside the error boundary.
@@ -76,7 +76,7 @@ test('http: a bad Host or URL, big bodies, aborted bodies and bad % escapes neve
 	const ev = await raw(b.port, `POST /api/events HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nAuthorization: Bearer ${agentToken}\r\nContent-Length: ${Buffer.byteLength(big)}\r\n\r\n${big}`);
 	assert.match(ev, /^HTTP\/1\.1 413/);
 	// A body that stops half way: the board answers nothing and stays up.
-	await raw(b.port, `POST /api/cards HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nCookie: cb_token=${b.token}\r\nContent-Length: 1000\r\n\r\n{"title":`, { end: false });
+	await raw(b.port, `POST /api/cards HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nX-Kanbash-Key: ${b.key}\r\nContent-Length: 1000\r\n\r\n{"title":`, { end: false });
 	await alive(b);
 
 	// A malformed % escape in a path parameter: 400, not 500.
@@ -94,16 +94,16 @@ test('sign-in: the probe proves the token without it; the one-time code signs in
 	assert.equal((await signin.probe(b.port, 'f'.repeat(48))).ok, false, 'another token cannot verify the answer');
 	assert.equal((await request(b.port, 'GET', '/favicon.ico', { headers: { 'X-Kanbash-Probe': 'nope' } })).status, 400);
 
+	// ADR 0006: the page posts the code to /api/signin and gets a key; no cookie.
 	const code = signin.mintCode(b.token);
-	const first = await request(b.port, 'GET', `/?c=${code}`);
-	assert.equal(first.status, 302);
-	assert.equal(first.headers.location, '/');
-	assert.match(first.headers['set-cookie'][0], /^cb_token=[a-f0-9]{48}; HttpOnly; SameSite=Strict/);
-	const again = await request(b.port, 'GET', `/?c=${code}`);
+	const first = await request(b.port, 'POST', '/api/signin', { body: { code } });
+	assert.equal(first.status, 200);
+	assert.ok(signin.checkKey(b.token, first.body.key));
+	assert.equal(first.headers['set-cookie'], undefined);
+	const again = await request(b.port, 'POST', '/api/signin', { body: { code } });
 	assert.equal(again.status, 401, 'a code works once');
 	assert.equal(again.headers['set-cookie'], undefined);
-	assert.equal((await b.req('GET', `/?c=${code}`)).status, 302, 'a used code with the cookie just goes on');
-	assert.equal((await request(b.port, 'GET', `/?c=${signin.mintCode('f'.repeat(48))}`)).status, 401, 'a code made with another token');
+	assert.equal((await request(b.port, 'POST', '/api/signin', { body: { code: signin.mintCode('f'.repeat(48)) } })).status, 401, 'a code made with another token');
 
 	// The board's own --open output never carries the token: the opened URL holds a code (stdout is not checked).
 	const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
@@ -123,9 +123,9 @@ test('npm run url: prints a one-time code link, never the token; the link signs 
 	assert.ok(!out.includes(b.token));
 	const link = out.split('\n')[0];
 	assert.match(link, new RegExp(`^http://127\\.0\\.0\\.1:${b.port}/\\?c=[0-9a-z]+\\.[a-f0-9]{32}\\.[a-f0-9]{64}$`));
-	const u = new URL(link);
-	assert.equal((await request(b.port, 'GET', u.pathname + u.search)).status, 302);
-	assert.equal((await request(b.port, 'GET', u.pathname + u.search)).status, 401, 'single use');
+	const code = new URL(link).searchParams.get('c');
+	assert.equal((await request(b.port, 'POST', '/api/signin', { body: { code } })).status, 200);
+	assert.equal((await request(b.port, 'POST', '/api/signin', { body: { code } })).status, 401, 'single use');
 });
 
 test('panes: input and resize after the terminal ended never end the board (CR-03)', { skip }, async (t) => {

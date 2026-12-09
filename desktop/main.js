@@ -13,6 +13,7 @@ const signin = require(path.join(APP_DIR, 'lib', 'signin'));
 const DATA = process.env.CLAUDE_BOARD_DIR || path.join(os.homedir(), '.claude-board');
 const ICON = path.join(APP_DIR, 'public', 'icons', 'icon-512.png');
 const POLL_MS = 10000;
+const RENEW_MS = 24 * 3600 * 1000; // the page key lives 30 days (ADR 0006); an app window stays open longer
 const HOTKEY = 'CommandOrControl+Shift+K';
 
 let win = null;
@@ -22,6 +23,7 @@ let child = null; // "Run while the app is open": a board this app started and s
 let quitting = false;
 let seen = null; // In Review item ids already shown; null until the first poll
 let count = 0;
+let key = null; // { value, at }: this app's sign-in key for its own polls
 
 const read = (name) => {
 	try {
@@ -130,10 +132,25 @@ function boardWindow(url, opts = {}) {
 	return w;
 }
 
+/** A sign-in key made from the token file (ADR 0006), new once a day. */
+function signKey() {
+	if (!key || Date.now() - key.at > RENEW_MS) key = { value: signin.mintKey(board.token), at: Date.now() };
+	return key.value;
+}
+/** Gives every open board window a fresh key, so a window open for weeks stays signed in. */
+function renewPageKeys() {
+	const k = JSON.stringify(signKey());
+	for (const w of BrowserWindow.getAllWindows()) {
+		if (w.isDestroyed() || !w.webContents.getURL().startsWith(board.origin + '/')) continue;
+		w.webContents.executeJavaScript(`localStorage.setItem('kanbash_key', ${k})`).catch(() => {});
+	}
+}
+
 function showWindow() {
 	if (!board) return;
 	if (!win || win.isDestroyed()) {
-		win = boardWindow(board.origin + '/');
+		// A one-time code, not the token: the page trades it for a key (ADR 0005, ADR 0006).
+		win = boardWindow(`${board.origin}/?c=${signin.mintCode(board.token)}`);
 		win.on('close', (e) => {
 			// Closing hides; the tray keeps the count and Quit is in its menu (rule 1).
 			if (!quitting) (e.preventDefault(), win.hide());
@@ -190,7 +207,7 @@ const KIND = { question: 'Question', approval: 'Approval needed', result: 'Resul
 async function poll() {
 	if (!board) return;
 	try {
-		const r = await fetch(board.origin + '/api/board', { headers: { Cookie: `cb_token=${board.token}` } });
+		const r = await fetch(board.origin + '/api/board', { headers: { 'X-Kanbash-Key': signKey() } });
 		if (!r.ok) return;
 		const items = (await r.json()).inbox || [];
 		count = items.length;
@@ -224,8 +241,8 @@ else {
 		const p = await connect();
 		if (!p) return app.quit();
 		board = { origin: `http://127.0.0.1:${p.port}`, token: p.token, port: p.port };
-		// The token goes in as a cookie for the board origin only: never in a URL (rule 6).
-		await session.defaultSession.cookies.set({ url: board.origin, name: 'cb_token', value: board.token, httpOnly: true, sameSite: 'strict' });
+		// Before ADR 0006 the app set the token as a cookie, which went to every 127.0.0.1 port: delete it.
+		await session.defaultSession.cookies.remove(board.origin, 'cb_token').catch(() => {});
 		// Only the notification permission, only for the board origin.
 		session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(perm === 'notifications' && new URL(details.requestingUrl || wc.getURL()).origin === board.origin));
 		session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => perm === 'notifications' && origin === board.origin);
@@ -236,5 +253,6 @@ else {
 		if (!process.argv.includes('--hidden') && !app.getLoginItemSettings().wasOpenedAsHidden) showWindow();
 		poll();
 		setInterval(poll, POLL_MS);
+		setInterval(renewPageKeys, RENEW_MS);
 	});
 }

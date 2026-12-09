@@ -115,7 +115,7 @@ test('/mcp security: agent token only, no browser, identity from the calling pro
 	const { b, data, rpc, call, as, lock, ownFile, agentToken } = await setup(t);
 	const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
 	assert.equal((await request(b.port, 'POST', '/mcp', { body: init })).status, 401, 'no token');
-	assert.equal((await b.req('POST', '/mcp', { body: init })).status, 401, 'the board cookie does not open /mcp');
+	assert.equal((await b.req('POST', '/mcp', { body: init })).status, 401, 'the board key does not open /mcp');
 	assert.equal((await rpc(init, null, { Origin: `http://127.0.0.1:${b.port}` })).status, 403, 'browsers are refused');
 	assert.equal((await request(b.port, 'GET', '/mcp', { headers: { Authorization: `Bearer ${agentToken}` } })).status, 405);
 	assert.equal((await request(b.port, 'GET', '/api/board', { headers: { Authorization: `Bearer ${agentToken}` } })).status, 401, 'S2: the agent token opens no user route');
@@ -342,8 +342,8 @@ test('Connect messages: the agent CLI writes its own config on the click; no tok
 
 function pane(b, q, until) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const timer = setTimeout(() => ws.close(), 6000);

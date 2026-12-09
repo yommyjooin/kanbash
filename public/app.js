@@ -54,13 +54,58 @@ function ago(iso) {
 	return rtf.format(-Math.floor(s / 86400), 'day');
 }
 
+// ---------- Sign-in (ADR 0006) ----------
+// The key lives in localStorage, which the browser keeps apart per origin, port included; a cookie went to every
+// 127.0.0.1 port (CR-55). Every request sends it in a header; EventSource and WebSocket, which cannot, use ?k=.
+const KEY_ITEM = 'kanbash_key';
+const signKey = () => localStorage.getItem(KEY_ITEM) || '';
+const signedIn = (async () => {
+	const q = new URLSearchParams(location.search);
+	const code = q.get('c');
+	const token = q.get('t');
+	if (code !== null || token !== null) {
+		q.delete('c');
+		q.delete('t');
+		const rest = q.toString();
+		history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
+	}
+	if (!code && !token && signKey()) return true;
+	// A code, an old ?t= bookmark, or none: then a cookie from before ADR 0006, which the board trades once.
+	try {
+		const res = await fetch('/api/signin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code ? { code } : token ? { token } : {}) });
+		const data = await res.json().catch(() => ({}));
+		if (res.ok && data.key) {
+			localStorage.setItem(KEY_ITEM, data.key);
+			return true;
+		}
+	} catch {}
+	// A used code with a key from an earlier visit just goes on.
+	if (signKey()) return true;
+	showSignIn(true);
+	return false;
+})();
+function showSignIn(on) {
+	$('#signinModal').hidden = !on;
+}
+/** Headers that carry the sign-in key; with a JSON body, its type too. */
+const keyHeaders = (json) => ({ 'X-Kanbash-Key': signKey(), ...(json ? { 'Content-Type': 'application/json' } : {}) });
+/** A 401 from the board: the key expired or the token was rotated. Another tab may have stored a newer key. */
+function keyRefused(sent) {
+	if (signKey() === sent) localStorage.removeItem(KEY_ITEM);
+	showSignIn(true);
+}
+
 async function api(path, opts = {}) {
+	await signedIn;
+	const key = signKey();
 	const res = await fetch(path, {
 		...opts,
-		headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+		headers: keyHeaders(!!opts.body),
 		body: opts.body ? JSON.stringify(opts.body) : undefined,
 	});
 	const data = await res.json().catch(() => ({}));
+	if (res.status === 401 && data.code === 'signin') keyRefused(key);
+	else if (res.ok && !$('#signinModal').hidden) showSignIn(false);
 	if (!res.ok) throw Object.assign(new Error(errText(data, `HTTP ${res.status}`)), { data });
 	return data;
 }
@@ -92,7 +137,8 @@ async function refresh() {
 		barError = board.error ? { type: 'read', msg: board.error } : null;
 		renderErrorBar();
 	} catch (e) {
-		barError = { type: 'conn', msg: e.message };
+		// Signed out is not a lost connection: the sign-in screen says what to do.
+		barError = e.data && e.data.code === 'signin' ? null : { type: 'conn', msg: e.message };
 		renderErrorBar();
 		return;
 	}
@@ -949,7 +995,7 @@ function syncAutoSec(c) {
 async function showRunLog(id, title) {
 	let text;
 	try {
-		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`);
+		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`, { headers: keyHeaders() });
 		if (!res.ok) throw new Error(t('auto.noLog'));
 		text = await res.text();
 	} catch (err) {
@@ -2802,6 +2848,7 @@ async function preflight(p, c, mode) {
 }
 
 async function connectPane(p, restoring, confirmed) {
+	await signedIn;
 	if (p.kind === 'empty') return showPicker(p);
 	if (p.kind === 'changes') {
 		overlay(p, null);
@@ -2833,6 +2880,7 @@ async function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
 	if (force) q.set('force', '1');
 	if (proposed) q.set('proposed', '1');
+	q.set('k', signKey());
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
@@ -5041,7 +5089,7 @@ function pollTick() {
 setInterval(pollTick, POLL_MS);
 document.addEventListener('visibilitychange', () => document.hidden || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
-if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
+if (window.EventSource) signedIn.then(() => (new EventSource(`/api/stream?k=${encodeURIComponent(signKey())}`).onmessage = () => refresh()));
 
 // ---------- Resizable right panels ----------
 // Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.

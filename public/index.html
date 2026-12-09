@@ -436,6 +436,14 @@
 			</div>
 		</div>
 
+		<!-- Sign-in (ADR 0006): shown when the page has no valid sign-in key -->
+		<div class="modal-backdrop signin-backdrop" id="signinModal" hidden>
+			<div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="signinTitle">
+				<div class="modal-head"><div class="title" id="signinTitle" data-i18n="signin.title">Kanbash 로그인</div></div>
+				<p class="lead-text" data-i18n-html="signin.body">Kanbash 폴더에서 <code>npm run url</code>을 실행하고, 나온 링크를 여세요.</p>
+			</div>
+		</div>
+
 		<!-- Menu of one pane's secondary actions (opened by the pane head's ⋯) -->
 		<div class="menu menu-pane" id="paneMenu" role="menu" hidden></div>
 		<div class="menu menu-pane" id="colMenu" role="menu" hidden></div>

@@ -145,7 +145,7 @@ test('openModal / closeModal: Esc closes the top modal only, Tab wraps inside, f
 
 test('index.html: every modal is a labelled modal dialog (CR-44)', () => {
 	const html = read('index.html');
-	for (const id of ['converseModal', 'newModal', 'askModal', 'logModal']) {
+	for (const id of ['converseModal', 'newModal', 'askModal', 'logModal', 'signinModal']) {
 		const at = html.indexOf(`id="${id}"`);
 		const inner = html.slice(at, html.indexOf('>', html.indexOf('class="modal', at)) + 1);
 		assert.match(inner, /role="dialog"/, id);

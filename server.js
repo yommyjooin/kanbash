@@ -1,6 +1,6 @@
 // Kanbash: a local kanban over every coding-agent session on this machine, with attachable terminals.
-// Binds 127.0.0.1 only. Every request needs the per-start token (cookie); WebSockets also need a same-origin Origin,
-// because any web page can open a WebSocket to localhost and this server spawns shells.
+// Binds 127.0.0.1 only. Every API request needs a sign-in key made from the token (ADR 0006); WebSockets also need a
+// same-origin Origin, because any web page can open a WebSocket to localhost and this server spawns shells.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -77,8 +77,8 @@ function loadToken() {
 	return t;
 }
 
-// Served without the sign-in cookie: browsers fetch the manifest and its icons without credentials (Phase 6a).
-// Nothing here is private. /favicon.ico stays behind the cookie; a probe without it gets only an HMAC proof (CR-05).
+// Served without a sign-in key, like STATIC: browsers fetch the manifest and its icons without credentials (Phase 6a).
+// Nothing here is private. /favicon.ico stays behind the key; a probe without it gets only an HMAC proof (CR-05).
 const OPEN_FILES = {
 	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
 	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
@@ -729,6 +729,7 @@ function draftTask(text) {
 }
 
 // ---------- HTTP ----------
+// The cookie from before ADR 0006: only /api/signin reads it, once, to trade it for a key.
 function cookieToken(req) {
 	const m = /(?:^|;\s*)cb_token=([a-f0-9]+)/.exec(req.headers.cookie || '');
 	return m && m[1];
@@ -810,14 +811,21 @@ function urlOf(req) {
 	}
 }
 const usedCodes = new Map(); // one-time sign-in codes already taken: nonce -> expiry (lib/signin.js)
-// 400 days (the browser maximum): an installed app window must still be signed in after a browser restart.
-const signInCookie = () => `cb_token=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`;
+/**
+ * The sign-in key (ADR 0006) in the X-Kanbash-Key header. The `k` query only where a browser cannot set a header:
+ * EventSource (/api/stream) and WebSocket (/pty). The cookie opens nothing but /api/signin.
+ */
+function keyOk(req, url, queryOk = false) {
+	return signin.checkKey(TOKEN, req.headers[signin.KEY_HEADER] || (queryOk ? url.searchParams.get('k') : null));
+}
+// A URL for a log line: no sign-in key, code or token in it.
+const logUrl = (u) => String(u).slice(0, 200).replace(/([?&](?:k|c|t)=)[^&]*/g, '$1…');
 
 // One error boundary for every route (CR-04): an unexpected error answers 500 and never ends the board.
 const server = http.createServer((req, res) =>
 	route(req, res).catch((e) => {
 		const status = e && e.status >= 400 && e.status < 600 ? e.status : 500;
-		if (status === 500) console.error('request:', req.method, String(req.url).slice(0, 200), (e && e.stack) || e);
+		if (status === 500) console.error('request:', req.method, logUrl(req.url), (e && e.stack) || e);
 		if (res.headersSent || res.destroyed) return res.destroy();
 		// A body over the limit is not read to its end: close the connection after the answer (CR-39).
 		if (status === 413) res.setHeader('Connection', 'close');
@@ -830,34 +838,20 @@ async function route(req, res) {
 	if (req.method !== 'GET') res.on('finish', () => boardGen++);
 	const url = urlOf(req);
 	if (!url) return send(res, 400, { error: 'bad url' });
-	if (url.searchParams.get('t') === TOKEN) {
-		res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
-		return res.end();
-	}
-	if (url.pathname === '/' && url.searchParams.has('c')) {
-		// The one-time code the board opened the browser with (CR-05, ADR 0005). A used code with a cookie just goes on.
-		if (signin.takeCode(TOKEN, url.searchParams.get('c'), usedCodes)) {
-			res.writeHead(302, { 'Set-Cookie': signInCookie(), Location: '/' });
-			return res.end();
-		}
-		if (cookieToken(req) === TOKEN) {
-			res.writeHead(302, { Location: '/' });
-			return res.end();
-		}
-		return send(res, 401, 'This sign-in link has expired or was used. Run `npm run url` for a new one.', 'text/plain');
-	}
 	if (url.pathname === '/api/events') return eventsRoute(req, res);
 	if (url.pathname === '/mcp') return mcpRoute(req, res);
-	const open = OPEN_FILES[url.pathname];
-	if (req.method === 'GET' && open) return fs.readFile(open[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, open[1])));
-	// "Is our board on this port?" without the cookie (CR-05): only a holder of the token can answer the nonce.
-	if (req.method === 'GET' && url.pathname === '/favicon.ico' && req.headers[signin.PROBE_HEADER] && cookieToken(req) !== TOKEN) {
+	if (url.pathname === '/api/signin') return signinRoute(req, res);
+	// The page, its scripts and icons hold no secret and no data (ADR 0006): the page signs itself in.
+	const file = OPEN_FILES[url.pathname] || STATIC[url.pathname];
+	if (req.method === 'GET' && file) return fs.readFile(file[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, file[1])));
+	// "Is our board on this port?" without a key (CR-05): only a holder of the token can answer the nonce.
+	if (req.method === 'GET' && url.pathname === '/favicon.ico' && req.headers[signin.PROBE_HEADER] && !keyOk(req, url)) {
 		const proof = signin.proof(TOKEN, req.headers[signin.PROBE_HEADER]);
 		if (!proof) return send(res, 400, { error: 'bad probe' });
 		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION, [signin.PROOF_HEADER]: proof });
 		return res.end();
 	}
-	if (cookieToken(req) !== TOKEN) return send(res, 401, 'Open the URL printed by `npm start` (it carries the token).', 'text/plain');
+	if (!keyOk(req, url, req.method === 'GET' && url.pathname === '/api/stream')) return send(res, 401, { error: 'Sign in: run `npm run url` and open the link.', code: 'signin' });
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
 
 	// The desktop app (ADR 0002 rule 5) compares this with its own version and restarts a service it installed.
@@ -865,11 +859,27 @@ async function route(req, res) {
 		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION });
 		return res.end();
 	}
-	const st = STATIC[url.pathname];
-	if (req.method === 'GET' && st) {
-		return fs.readFile(st[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, st[1])));
-	}
 	await api(req, res, url);
+}
+
+/**
+ * POST /api/signin (ADR 0006): { code } (a one-time code), { token } (an old ?t= bookmark), or a cb_token cookie
+ * from before ADR 0006, once. Answers 200 { key, expires } or 401. A request with the cookie always gets it deleted.
+ */
+async function signinRoute(req, res) {
+	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
+	if (!sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
+	const b = (await readBody(req)) || {};
+	const cookie = cookieToken(req);
+	const ok =
+		(typeof b.code === 'string' && signin.takeCode(TOKEN, b.code, usedCodes)) ||
+		(typeof b.token === 'string' && signin.same(b.token, TOKEN)) ||
+		(!!cookie && signin.same(cookie, TOKEN));
+	const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+	if (/(?:^|;\s*)cb_token=/.test(req.headers.cookie || '')) headers['Set-Cookie'] = 'cb_token=; Max-Age=0; Path=/';
+	const key = ok ? signin.mintKey(TOKEN) : null;
+	res.writeHead(ok ? 200 : 401, headers);
+	res.end(JSON.stringify(ok ? { key, expires: new Date(signin.keyExpiry(key)).toISOString() } : { error: 'This sign-in link has expired or was used. Run `npm run url` for a new one.', code: 'signin' }));
 }
 
 /**
@@ -1874,7 +1884,7 @@ server.on('upgrade', (req, socket, head) => {
 	try {
 		// Rule 3 here too (CR-04): the Host check comes first, and the URL is parsed against a fixed base.
 		const url = goodHost(req) && urlOf(req);
-		if (!url || url.pathname !== '/pty' || cookieToken(req) !== TOKEN || !req.headers.origin || !sameOrigin(req)) {
+		if (!url || url.pathname !== '/pty' || !keyOk(req, url, true) || !req.headers.origin || !sameOrigin(req)) {
 			socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
 			return socket.destroy();
 		}
