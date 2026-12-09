@@ -234,6 +234,7 @@ Settings → Agents → Connect status adds a hook to `~/.claude/settings.json` 
   2. Accept it. The board reads the answer in `~/.claude.json` (read only), ends that Claude, and starts the task.
   - The board never answers the trust question and never writes `~/.claude.json`.
 - A start that fails keeps its worktree. The next start uses it again.
+- Closing the pane before the agent starts (while the worktree or the start command runs) stops the start. The worktree is kept.
 
 ## Changes
 
@@ -521,7 +522,8 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | --- | --- | --- | --- |
 | 1 | The server listens on `127.0.0.1` only | `server.js` `listen` | Not reachable from the network |
 | 2 | Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`) | `server.js` request handler | 401 |
-| 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard) | `server.js` request handler | 421 |
+| 3 | The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard). It is checked before the URL is parsed | `server.js` request handler and `upgrade` | 421 (HTTP), 403 (WebSocket) |
+| 3a | An unexpected error answers 500. It never stops the board. A body over 1 MB answers 413. A malformed `%` escape in a path answers 400 | `server.js` error boundary, `readBody`, `decode` | 500 / 413 / 400 |
 | 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
 | 5 | A terminal WebSocket needs the token and a same-origin `Origin` | `server.js` `upgrade` | 403 |
 | 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
@@ -533,6 +535,7 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | 12 | `/mcp` refuses browsers. A tool call needs a session claim that matches the calling process: the board finds that process from the connection, then checks its parents (ADR 0003) | `server.js` `mcpRoute`, `identify`; `lib/peer.js` | 403 |
 | 13 | No tool takes the caller's identity as an argument | `lib/mcp.js` | — |
 | 14 | The first message between two sessions waits for your Allow; messages are rate-limited | `lib/messages.js` | Held / tool error |
+| 15 | One start at a time per task. A second pane that starts the same task gets a message and starts nothing | `server.js` `lockStart` | — |
 
 ### Do not
 
