@@ -523,3 +523,29 @@ test('muted text (--fg-3) reaches 4.5:1 on every surface, light and dark (UX16)'
 		for (const bg of ['bg', 'surface', 'surface-2']) assert.ok(ratio(v('fg-3'), v(bg)) >= 4.5, `--fg-3 on --${bg}: ${ratio(v('fg-3'), v(bg)).toFixed(2)}`);
 	}
 });
+
+test('side panels: Esc or ✕ returns the focus to the opener; R opens In Review (UX17)', () => {
+	const doc = { activeElement: null, body: { name: 'body' } };
+	const el = (name, parent) => {
+		const n = { name, hidden: false, isConnected: true, offsetParent: {}, attrs: {}, setAttribute: (k, v) => (n.attrs[k] = v), focus: () => (doc.activeElement = n), contains: (x) => x === n || (x && x.parent === n) };
+		n.parent = parent;
+		return n;
+	};
+	const inbox = el('inbox');
+	const inside = el('answer', inbox);
+	const btnInbox = el('btnInbox');
+	const card = el('card');
+	const els = { inbox, btnInbox, btnMore: el('btnMore') };
+	const ctx = sandbox('app.js', ['closePanelSide'], { document: doc, $: (s) => els[s.slice(1)], panelOpener: new Map([['inbox', card]]), PANEL_BUTTON: { inbox: 'btnInbox' } });
+	inside.focus();
+	ctx.__fns.closePanelSide('inbox');
+	assert.equal(inbox.hidden, true);
+	assert.equal(doc.activeElement, card, 'back to the card that opened it');
+	inbox.hidden = false;
+	card.isConnected = false; // the board re-rendered
+	inside.focus();
+	ctx.__fns.closePanelSide('inbox');
+	assert.equal(doc.activeElement, btnInbox, 'else the top bar button');
+	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r'\]/);
+	assert.match(fnSource('app.js', 'renderHelp'), /row\('r', 'help\.inbox'\)/, 'the help lists R');
+});

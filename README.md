@@ -150,6 +150,8 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 | Clear filters | Shown only while a filter is on. Resets agents, repository and labels |
 | Showing n of m | Cards shown out of all cards on the board |
 
+Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item. Esc or ✕ on a side panel returns the focus to where it was.
+
 Several values in one filter match any of them (OR). The filters together all apply (AND). Keys: arrows move, Space toggles a row, Esc closes. The filters apply to the Office view too and are saved in the browser.
 
 ### Office view

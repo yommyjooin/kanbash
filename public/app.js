@@ -2800,6 +2800,7 @@ function renderHelp() {
 		head('help.board'),
 		row('/', 'help.search'),
 		row('n', 'help.newTask'),
+		row('r', 'help.inbox'),
 		row('j / k', 'help.moveCard'),
 		row('Enter', 'help.openCard'),
 		row('i', 'help.openDetails'),
@@ -3705,7 +3706,7 @@ document.addEventListener(
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return closePanelSide(id);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -3714,7 +3715,7 @@ document.addEventListener(
 
 // Board shortcuts (PM-B12): only while no field, terminal or dialog has the keys.
 document.addEventListener('keydown', (e) => {
-	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k'].includes(e.key)) return;
+	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k', 'r'].includes(e.key)) return;
 	const a = document.activeElement;
 	if (a && a.closest('input, textarea, select, [contenteditable], .pane, .xterm')) return;
 	if ([...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden)) return;
@@ -3725,6 +3726,10 @@ document.addEventListener('keydown', (e) => {
 	if (e.key === 'n') {
 		e.preventDefault();
 		return $('#btnNew').click();
+	}
+	if (e.key === 'r') {
+		e.preventDefault();
+		return openInbox();
 	}
 	if (!$('#drawer').hidden) return;
 	const cards = [...document.querySelectorAll('#board .card')].filter((x) => x.offsetParent);
@@ -3837,9 +3842,31 @@ $('#inboxList').addEventListener('click', async (e) => {
 		refresh();
 	}
 });
+// UX17: the element that opened a side panel gets the focus back when the panel closes.
+const panelOpener = new Map();
+const PANEL_BUTTON = { inbox: 'btnInbox', comms: 'btnComms', help: 'btnHelp', settings: 'btnSettings', agentsMenu: 'btnAgents', moreMenu: 'btnMore' };
 function togglePanelSide(id) {
 	for (const x of ['inbox', 'comms', 'help', 'settings']) if (x !== id) $('#' + x).hidden = true;
-	$('#' + id).hidden = !$('#' + id).hidden;
+	const open = $('#' + id).hidden;
+	if (open) panelOpener.set(id, document.activeElement);
+	$('#' + id).hidden = !open;
+}
+/** Closes a side panel or menu and returns the focus to its opener (or its top bar button) when the focus was inside. */
+function closePanelSide(id) {
+	const el = $('#' + id);
+	const inside = el.contains(document.activeElement) || document.activeElement === document.body;
+	el.hidden = true;
+	if (PANEL_BUTTON[id]) $('#' + PANEL_BUTTON[id]).setAttribute('aria-expanded', 'false');
+	if (!inside) return;
+	const back = panelOpener.get(id);
+	const btn = PANEL_BUTTON[id] && $('#' + PANEL_BUTTON[id]);
+	(back && back.isConnected && back !== document.body && back.offsetParent ? back : btn && btn.offsetParent ? btn : $('#btnMore')).focus();
+}
+/** UX17: the R key: In Review opens with the focus on its first item. */
+function openInbox() {
+	showPanelSide('inbox');
+	const first = $('#inboxList .inbox-item');
+	(first ? first.querySelector('textarea, .btn.primary, .btn') || first : $('#inbox [data-close]')).focus();
 }
 /** Opens one side panel (never closes it), closing the others. */
 function showPanelSide(id) {
@@ -5287,7 +5314,8 @@ $('#newForm').addEventListener('submit', async (e) => {
 	}
 });
 
-document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal($('#' + b.dataset.close))));
+// A side panel's ✕ returns the focus like Esc does (UX17); a modal's goes through closeModal.
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => (PANEL_BUTTON[b.dataset.close] ? closePanelSide(b.dataset.close) : closeModal($('#' + b.dataset.close)))));
 
 setLang(LANG);
 applyPanel();
