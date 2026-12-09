@@ -168,6 +168,13 @@ body {
 	flex-direction: column;
 	overflow: hidden;
 }
+/* UX9: Korean breaks between words, not inside one ("있습/니다"); a very long token may still break anywhere. */
+html:lang(ko) body,
+html:lang(ko) .card-name,
+html:lang(ko) .ask-body {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
 button,
 input,
 select,
@@ -1368,6 +1375,7 @@ table.list td:nth-child(2) {
 	font: inherit;
 	font-size: 12px;
 	cursor: pointer;
+	white-space: nowrap;
 }
 .seg-btn + .seg-btn {
 	border-left: 1px solid var(--border);

@@ -438,3 +438,12 @@ test('In Review items: three types, and the approval sentence comes from the too
 	assert.doesNotMatch(read('i18n.js'), /'state\.need\./, 'the six old item names are gone');
 	assert.match(src, /data-changes-of=/, 'a result offers View changes (UX7)');
 });
+
+test('Korean text breaks between words, and the page language follows the UI language (UX9)', () => {
+	const css = read('style.css');
+	const rule = cssRules(css).find(([sel]) => sel.includes('html:lang(ko) body'));
+	assert.ok(rule, 'a KO rule');
+	assert.match(rule[1], /word-break: keep-all/);
+	assert.match(cssRules(css).find(([sel]) => sel === '.seg-btn')[1], /white-space: nowrap/);
+	assert.match(fnSource('i18n.js', 'setLang'), /document\.documentElement\.lang = lang/);
+});
