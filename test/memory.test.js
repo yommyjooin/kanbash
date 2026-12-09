@@ -58,3 +58,22 @@ test('collect: bounded messages and links, parse state only for listed transcrip
 	assert.ok(!collect._state.parsed.has(f1), 'parse state of a transcript no card shows is dropped');
 	assert.equal(collect._state.parsed.size, 1);
 });
+
+test('collect: a missing transcript rescans the project folders only after one changed, once a build (CR-22)', { skip }, async (t) => {
+	const S3 = '33333333-cccc-4ccc-8ccc-333333333333';
+	const cwd = tmp();
+	fs.writeFileSync(AGENTS, JSON.stringify([{ sessionId: S3, cwd, name: 'three' }]));
+	const projects = path.join(CLAUDE, 'projects');
+	let scans = 0;
+	const real = fs.readdirSync;
+	t.mock.method(fs, 'readdirSync', (d, ...rest) => (path.dirname(String(d)) === projects && scans++, real(d, ...rest)));
+	await collect.collectBoard();
+	const first = scans; // the folders did not change since the test above indexed them
+	await collect.collectBoard();
+	await collect.collectBoard();
+	assert.equal(scans, first, 'nothing changed: no rescan');
+	const file = claudeTranscript(CLAUDE, S3, cwd, [{ type: 'user', message: { content: 'late start' }, timestamp: iso(1000), cwd }]);
+	const b = await collect.collectBoard();
+	assert.ok(scans > first, 'a new transcript file: one rescan');
+	assert.equal(b.cards.find((c) => c.key === S3).transcript, file);
+});
