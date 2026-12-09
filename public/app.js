@@ -555,7 +555,9 @@ async function archiveDoneOlder() {
 		toast(tn('bulk.archived', r.archived), {
 			label: t('bulk.undo'),
 			run: async () => {
-				await Promise.all(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' }).catch(() => {})));
+				const res = await Promise.allSettled(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' })));
+				const failed = res.filter((x) => x.status === 'rejected').length;
+				if (failed) toast(tn('bulk.undoFailed', failed));
 				refresh();
 			},
 		});
@@ -1699,9 +1701,14 @@ function renderSpec(c, draft, quiet) {
 		};
 	if ($('#specCopy'))
 		$('#specCopy').onclick = async () => {
-			await save().catch(() => {});
-			await navigator.clipboard.writeText(specMessage(formSpec()));
-			$('#specMsg').textContent = t('spec.copied');
+			// The copy still helps when the save fails, but the user must see that the board kept the old spec (CR-49).
+			const saveErr = await save().then(() => null, (e) => e);
+			try {
+				await navigator.clipboard.writeText(specMessage(formSpec()));
+			} catch (e) {
+				return ($('#specMsg').textContent = t('spec.copyFail', { msg: e.message }));
+			}
+			$('#specMsg').textContent = saveErr ? t('spec.copiedNotSaved', { msg: saveErr.message }) : t('spec.copied');
 		};
 	const dr = $('#specDraft');
 	if (dr)
@@ -3505,6 +3512,10 @@ document.addEventListener('keydown', (e) => {
 // =====================================================================================
 // Inbox, comms, help
 // =====================================================================================
+let inboxHtml = '';
+let inboxComposing = false;
+$('#inboxList').addEventListener('compositionstart', () => (inboxComposing = true));
+$('#inboxList').addEventListener('compositionend', () => (inboxComposing = false));
 function renderInbox() {
 	const items = board.inbox || [];
 	const badge = $('#inboxCount');
@@ -3526,9 +3537,6 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
-	// The list re-renders on every refresh: keep a half-typed answer and its focus (Phase 4 ask_user).
-	const typed = new Map([...$('#inboxList').querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
-	const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.answerText : null;
 	const acts = (i) =>
 		i.run
 			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
@@ -3539,7 +3547,7 @@ function renderInbox() {
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
 			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
 				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
-	$('#inboxList').innerHTML =
+	const html =
 		items
 			.map(
 				(i) => `<div class="inbox-item">
@@ -3550,9 +3558,14 @@ function renderInbox() {
 		</div>`,
 			)
 			.join('') || `<div class="empty">${esc(t('inbox.empty'))}</div>`;
-	for (const x of $('#inboxList').querySelectorAll('textarea[data-answer-text]')) {
-		x.value = typed.get(x.dataset.answerText) || '';
-		if (x.dataset.answerText === focused) x.focus();
+	const list = $('#inboxList');
+	// A rebuild under the user's typing moves the caret and breaks Korean IME composition (CR-41): wait until they leave the box.
+	const typing = inboxComposing || (document.activeElement && list.contains(document.activeElement) && document.activeElement.matches('textarea'));
+	if (html !== inboxHtml && !typing) {
+		// Keep a half-typed answer across the rebuild (Phase 4 ask_user).
+		const typed = new Map([...list.querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
+		list.innerHTML = inboxHtml = html;
+		for (const x of list.querySelectorAll('textarea[data-answer-text]')) x.value = typed.get(x.dataset.answerText) || '';
 	}
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
@@ -3561,7 +3574,11 @@ $('#inboxList').addEventListener('click', async (e) => {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
-		await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		try {
+			await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		} catch (err) {
+			toast(err.message);
+		}
 		refresh();
 	} else if (e.target.dataset.allow || e.target.dataset.block || e.target.dataset.answer) {
 		// Phase 4: the user's side of agent messages. An answer goes to the asking session only.
