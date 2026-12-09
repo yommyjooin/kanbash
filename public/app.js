@@ -466,7 +466,10 @@ function labelInput(el, { value = [], onChange = () => {}, label = '' } = {}) {
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
-		.map((l) => `<span class="chip label ${labelFilter.some((x) => lc(x) === lc(l)) ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.map((l) => {
+			const on = labelFilter.some((x) => lc(x) === lc(l));
+			return `<button type="button" class="chip label ${on ? 'on' : ''}" data-label="${esc(l)}" aria-pressed="${on}" title="${esc(t('label.chipTip'))}">${esc(l)}</button>`;
+		})
 		.join('')}</div>`;
 }
 
@@ -586,8 +589,11 @@ function renderBoard() {
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
-	// The board redraws on every refresh: a card the keyboard sits on keeps its focus.
-	const focusedKey = document.activeElement && document.activeElement.classList.contains('card') && el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+	// The board redraws on every refresh: a card the keyboard sits on, or a button in it, keeps its focus.
+	const act = document.activeElement;
+	const inCard = act && el.contains(act) ? act.closest('.card') : null;
+	const focusedKey = inCard ? inCard.dataset.key : null;
+	const focusedAt = inCard && act !== inCard ? [...inCard.querySelectorAll('button, a[href]')].indexOf(act) : -1;
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
@@ -608,7 +614,7 @@ function renderBoard() {
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
 	if (focusedKey) {
 		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
-		if (again) again.focus({ preventScroll: true });
+		if (again) ((focusedAt >= 0 && again.querySelectorAll('button, a[href]')[focusedAt]) || again).focus({ preventScroll: true });
 	}
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
@@ -642,9 +648,9 @@ function subsHtml(c) {
 	if (!s || !s.total) return '';
 	const rows = s.active
 		.map(
-			(a) => `<div class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
+			(a) => `<button type="button" class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
 			<span class="dot ${a.status}"></span><span class="type">${esc(a.type)}</span><span class="desc">${a.worktree ? '⑂ ' : ''}${esc(a.description)}</span>
-			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></div>`,
+			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></button>`,
 		)
 		.join('');
 	const parts = [];
@@ -652,7 +658,7 @@ function subsHtml(c) {
 	if (s.failed) parts.push(`<span class="fail">${esc(t('card.subFail', { n: s.failed }))}</span>`);
 	if (s.stopped) parts.push(`<span>${esc(t('card.subStop', { n: s.stopped }))}</span>`);
 	parts.push(`<span>${esc(t('card.subDone', { n: s.done }))}</span>`);
-	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
+	return `<div class="subs">${rows}<button type="button" class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></button></div>`;
 }
 
 /** ✓ after "Mark reviewed", until the session does anything new. */
@@ -730,7 +736,7 @@ function diffstatHtml(c) {
 	const tip = multi
 		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${tn('changes.files', r.files)}`).join('\n')
 		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</span>`;
+	return `<button type="button" class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</button>`;
 }
 
 // ---------- base branch (plan changes-view P7) ----------
@@ -985,7 +991,7 @@ function cardHtml(c, inPane) {
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
 		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>

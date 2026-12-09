@@ -1460,6 +1460,16 @@ body.popout .term-panel {
 .diffstat:hover {
 	text-decoration: underline;
 }
+/* The clickable parts of a card are real buttons (CR-45). :where() keeps this reset below every class rule. */
+:where(button.chip.label, button.diffstat, button.sub-row) {
+	border: 0;
+	background: none;
+	padding: 0;
+	margin: 0;
+	color: inherit;
+	line-height: inherit;
+	text-align: inherit;
+}
 .add {
 	color: var(--done);
 }

@@ -155,3 +155,27 @@ test('index.html: every modal is a labelled modal dialog (CR-44)', () => {
 	}
 	assert.doesNotMatch(read('app.js'), /\$\('#(converseModal|newModal|logModal)'\)\.hidden = (true|false)/, 'open and close through openModal / closeModal');
 });
+
+test('cards: no role=button around controls; label, diff and sub-agent chips are real buttons (CR-45)', () => {
+	const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+	const { labelsHtml, diffstatHtml, subsHtml } = sandbox('app.js', ['labelsHtml', 'diffstatHtml', 'subsHtml'], {
+		esc,
+		lc: (x) => String(x).toLowerCase(),
+		labelFilter: ['ui'],
+		t: (k) => k,
+		tn: (k) => k,
+		view: { numbers: true },
+		since: () => '1m',
+		subLabel: (x) => x,
+	}).__fns;
+	const labels = labelsHtml({ labels: ['ui', 'api'] });
+	assert.equal((labels.match(/<button type="button" class="chip label/g) || []).length, 2);
+	assert.match(labels, /data-label="ui" aria-pressed="true"/);
+	assert.match(labels, /data-label="api" aria-pressed="false"/);
+	assert.match(diffstatHtml({ key: 'k', changes: { add: 1, del: 2, files: 3 } }), /^<button type="button" class="diffstat mono" data-changes="k"/);
+	const subs = subsHtml({ key: 'k', subagents: { total: 1, done: 0, running: 1, active: [{ toolUseId: 't1', type: 'Explore', description: 'look', status: 'running', startedAt: '' }] } });
+	assert.equal((subs.match(/<button type="button" class="sub(-sum)? ?sub-row"|<button type="button" class="sub-row"/g) || []).length, 2, 'each sub-agent row and the summary');
+	assert.doesNotMatch(subs, /<div class="sub-row/);
+	assert.doesNotMatch(fnSource('app.js', 'cardHtml'), /role="button"/);
+	assert.match(fnSource('app.js', 'cardHtml'), /class="card [^`]*tabindex="0"/);
+});
