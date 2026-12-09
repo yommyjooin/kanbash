@@ -19,10 +19,10 @@ Formerly "Claude Board". These names stay, so existing installs keep working: th
 ```bash
 unzip kanbash-<version>.zip && cd kanbash
 npm install              # once; builds or unpacks node-pty for this OS
-npm start                # prints the board URL (with a token) and opens the board
+npm start                # prints a sign-in link and opens the board
 ```
 
-`npm start` opens the board with a one-time sign-in code. The code works once, for 60 seconds. You can also open the printed URL. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the URL again.
+`npm start` opens the board with a one-time sign-in code. The code works once, for 60 seconds. You can also open the printed link: it holds a one-time code too, which works once, within 10 minutes. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints a new link.
 
 > **Warning — the board is a shell.** Anyone who has the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`), and never paste the sign-in link into chat, tickets or screenshots. See [Security](#security).
 
@@ -532,7 +532,7 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 | 4 | POST/PUT/DELETE from another origin are refused | `server.js` `sameOrigin` | 403 |
 | 5 | A terminal WebSocket needs the token and a same-origin `Origin` | `server.js` `upgrade` | 403 |
 | 6 | The data folder is 0700 and its files 0600 (token, board data, service log), checked at every start | `lib/store.js` `secureDir` | — |
-| 7 | The token is printed only to an interactive terminal; a service log gets the address without it | `server.js` `shownUrl` | — |
+| 7 | The token is never printed. An interactive terminal and `npm run url` get a link with a one-time code (single use, 10 minutes); a service log gets the address only. An old `?t=<token>` bookmark still signs in | `server.js` `shownUrl`, `scripts/url.js`, `lib/signin.js` `signInLink` | — |
 | 8 | Session text is escaped before it is shown | `public/app.js` `esc` | — |
 | 9 | The board writes no agent file by itself. Status hooks edit `~/.claude/settings.json` and `~/.codex/hooks.json` only after two clicks on Apply, with a backup first. Message tools run the agent's own `mcp add` | `lib/hookconfig.js`, `lib/mcpconfig.js` | — |
 | 10 | "Stop session" and "Restart all background sessions" ask first | `public/app.js` | — |
@@ -548,7 +548,7 @@ The board opens terminals and runs `claude` as you. Treat the token like an SSH 
 ### Do not
 
 - Expose the port: no ngrok, tunnels, port forwarding, reverse proxy, or binding to `0.0.0.0`. The board has no TLS and no user accounts.
-- Share the sign-in link (`?t=…`) or the `token` file. Browser history keeps the first sign-in link; clear it on a shared computer.
+- Share a sign-in link (`?c=…`, or an old `?t=…` bookmark) or the `token` file. A printed link works once, within 10 minutes; an old `?t=` link holds the token itself.
 - Run the board on a machine other people log in to, unless only you can read your home folder.
 
 ### Rotate the token

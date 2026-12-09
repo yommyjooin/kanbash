@@ -2257,8 +2257,9 @@ async function openTerminal(ws, q) {
 
 // The URL the browser opens: a one-time sign-in code (ADR 0005), never the token, which `open` would show in ps (CR-05).
 const boardUrl = () => `http://${HOST}:${PORT}/?c=${signin.mintCode(TOKEN)}`;
-// The sign-in link carries the token: print it only to a terminal. Under a service, stdout is a log file.
-const shownUrl = () => (process.stdout.isTTY ? `http://${HOST}:${PORT}/?t=${TOKEN}` : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
+// The printed link holds a one-time code (10 min), never the token: scrollback and browser history keep it. Under a
+// service, stdout is a log file: the address only.
+const shownUrl = () => (process.stdout.isTTY ? signin.signInLink(PORT, TOKEN) : `http://${HOST}:${PORT}/ (sign-in link: npm run url)`);
 
 /** Whether this user's board already answers on port. The probe proves the token without sending it (CR-05). */
 async function ourBoardOn(port) {

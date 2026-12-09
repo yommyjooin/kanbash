@@ -108,6 +108,24 @@ test('sign-in: the probe proves the token without it; the one-time code signs in
 	// The board's own --open output never carries the token: the opened URL holds a code (stdout is not checked).
 	const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 	assert.match(src, /const boardUrl = \(\) => `http:\/\/\$\{HOST\}:\$\{PORT\}\/\?c=\$\{signin\.mintCode\(TOKEN\)\}`;/);
+	// The start line on a terminal prints a code link too (SEC ②).
+	assert.match(src, /process\.stdout\.isTTY \? signin\.signInLink\(PORT, TOKEN\)/);
+	assert.ok(!b.log().includes(b.token), 'the start line never shows the token');
+});
+
+test('npm run url: prints a one-time code link, never the token; the link signs in once (SEC ②)', { skip }, async (t) => {
+	const b = await startBoard(ENV);
+	t.after(() => b.stop());
+	const out = require('child_process').execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'url.js')], {
+		env: { ...process.env, CLAUDE_BOARD_DIR: path.join(b.home, '.claude-board'), CLAUDE_BOARD_PORT: '' },
+		encoding: 'utf8',
+	});
+	assert.ok(!out.includes(b.token));
+	const link = out.split('\n')[0];
+	assert.match(link, new RegExp(`^http://127\\.0\\.0\\.1:${b.port}/\\?c=[0-9a-z]+\\.[a-f0-9]{32}\\.[a-f0-9]{64}$`));
+	const u = new URL(link);
+	assert.equal((await request(b.port, 'GET', u.pathname + u.search)).status, 302);
+	assert.equal((await request(b.port, 'GET', u.pathname + u.search)).status, 401, 'single use');
 });
 
 test('panes: input and resize after the terminal ended never end the board (CR-03)', { skip }, async (t) => {

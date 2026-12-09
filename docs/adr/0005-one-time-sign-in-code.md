@@ -12,7 +12,7 @@ The board opens the browser with a one-time sign-in code, not with the token. Th
 | Term | Meaning |
 | --- | --- |
 | Token | The 48-hex secret in `<data>/token`. It opens the whole board |
-| Sign-in link | `http://127.0.0.1:<port>/?t=<token>`. Printed to an interactive terminal and by `npm run url` |
+| Sign-in link | ~~`http://127.0.0.1:<port>/?t=<token>`. Printed to an interactive terminal and by `npm run url`~~ 2026-12-09 (SEC ②): `http://127.0.0.1:<port>/?c=<code>` with a code that lives 10 minutes. Printed to an interactive terminal and by `npm run url`. `?t=<token>` is still accepted for old bookmarks |
 | One-time code | `<expiry>.<nonce>.<mac>`: expiry in base 36 (ms), 32 hex nonce, mac = HMAC-SHA256(token, `signin:<expiry>.<nonce>`) |
 | Probe | `GET /favicon.ico` with header `X-Kanbash-Probe: <32 hex nonce>` and no cookie |
 | Proof | Header `X-Kanbash-Proof` = HMAC-SHA256(token, `probe:<nonce>`) |
@@ -28,7 +28,7 @@ The board opens the browser with a one-time sign-in code, not with the token. Th
 | # | Rule | Where enforced | Status / failure |
 | --- | --- | --- | --- |
 | C1 | The URL that the board opens holds a one-time code, never the token | `server.js` `boardUrl` | — |
-| C2 | A code is accepted once, before its expiry, and at most 60 s ahead of the board's clock | `lib/signin.js` `takeCode` | 401 |
+| C2 | A code is accepted once, before its expiry, and at most ~~60 s~~ 10 min (2026-12-09, SEC ②: printed links) ahead of the board's clock. The opened code still expires after 60 s | `lib/signin.js` `takeCode` | 401 |
 | C3 | A good code answers 302 to `/` with the cookie (`HttpOnly`, `SameSite=Strict`, 400 days) | `server.js` request handler | 302 |
 | C4 | A used or expired code with a good cookie goes on to `/`. Without a cookie it answers 401 with a hint | `server.js` request handler | 302 / 401 |
 | C5 | Used codes are kept in memory until they expire. A restart forgets them; their expiry still limits them to 60 s | `server.js` `usedCodes` | — |
@@ -51,7 +51,8 @@ The board opens the browser with a one-time sign-in code, not with the token. Th
 | --- | --- |
 | The code is stateless (an HMAC with an expiry), not a list kept by the board | A second `npm start` finds a running board and must open it. Any process that can read the token file can make a code, so no request to the board is needed |
 | The board keeps used nonces in memory only | A code lives 60 s. A restart within those 60 s is rare, and the code then still needs the token to make |
-| The printed `?t=` link stays | stdout of an interactive terminal is private to the user. `npm run url` and bookmarks depend on it. A service log gets the address without the token (security rule 7) |
+| ~~The printed `?t=` link stays~~ | ~~stdout of an interactive terminal is private to the user. `npm run url` and bookmarks depend on it. A service log gets the address without the token (security rule 7)~~ |
+| 2026-12-09 (Gini, SEC ②): the start line and `npm run url` print a one-time code link that lives 10 minutes; the token is never printed. `?t=` stays accepted | The token in a link stays in browser history and terminal scrollback. A person copies a printed link, so 60 s is too short; 10 minutes and single use keep the risk small |
 | The probe uses HMAC with a nonce, not a fixed header | A fixed answer can be copied. A nonce answer proves the token now, and shows nothing about it |
 | The desktop app uses the same probe | It had the same flaw: it sent the cookie to the saved port |
 
@@ -59,7 +60,7 @@ The board opens the browser with a one-time sign-in code, not with the token. Th
 
 - `ps` no longer shows the token when the board opens the browser.
 - A program on a taken port no longer receives the token.
-- A sign-in link opened after 60 s, or a second time, answers 401. Run `npm run url` for a link that does not expire.
+- A sign-in link opened after 60 s, or a second time, answers 401. ~~Run `npm run url` for a link that does not expire.~~ Run `npm run url` for a new link (2026-12-09: it also works once, within 10 minutes).
 - The cookie still goes to every port on `127.0.0.1` (README "Known risks", CR-55). This ADR does not change that.
 
 ## How to check

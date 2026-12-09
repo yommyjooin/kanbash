@@ -131,3 +131,19 @@ test('signin: the probe proof needs the token; a code works once, within its tim
 	signin.takeCode(token, signin.mintCode(token, now), used, now + 10 * signin.CODE_TTL_MS);
 	assert.equal(used.size, 0);
 });
+
+test('signin: a printed link holds a code for 10 minutes, single use, never the token (SEC ②)', () => {
+	const token = 'a'.repeat(48);
+	const now = Date.now();
+	const link = signin.signInLink(4799, token, now);
+	assert.match(link, /^http:\/\/127\.0\.0\.1:4799\/\?c=[0-9a-z]+\.[a-f0-9]{32}\.[a-f0-9]{64}$/);
+	assert.ok(!link.includes(token));
+	const code = new URL(link).searchParams.get('c');
+	assert.equal(signin.takeCode(token, code, new Map(), now + signin.LINK_TTL_MS + 1), false, 'expired after 10 minutes');
+	const used = new Map();
+	assert.equal(signin.takeCode(token, code, used, now + signin.LINK_TTL_MS - 1000), true, 'still good after 9 minutes');
+	assert.equal(signin.takeCode(token, code, used, now + signin.LINK_TTL_MS - 500), false, 'used once already');
+	// A code never lives longer than a printed link, whatever ttl a caller asks for.
+	const long = signin.mintCode(token, now, 100 * signin.LINK_TTL_MS);
+	assert.equal(parseInt(long.split('.')[0], 36), now + signin.LINK_TTL_MS);
+});
