@@ -165,7 +165,7 @@ Top bar → Office shows the same cards as a walkable office. The board stays th
 | Double-click a character | Open its terminal |
 | Tab, Shift+Tab | Walk to the next character, nearest first |
 | X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
-| E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back |
+| E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back. With a pet, near a session that has none: give it the pet |
 | I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
 | Esc | Close the card |
 
@@ -185,6 +185,7 @@ Cast and pets:
 | My pet (map box → My pet) | None, Cat, Dog or Parrot. A cat or a dog walks behind you and sits beside your chair. A parrot flies around you and lands on your shoulder or desk when you stand still. Saved in the browser (`cb_office_pet`) |
 | Agent pets | About one session in three has a cat, a dog or a parrot beside its desk. It sleeps while the session works and hops while the session waits for you |
 | A taken pet | E takes an agent's pet; it follows you. E puts it down. E beside its owner's desk gives it back. One taken pet at a time. It goes home when its owner leaves (session gone or done). Saved in the browser (`cb_office_borrow`) |
+| A given pet | With a pet (a taken one or your own), stand next to a session or its desk and press E: "Give the cat to <session>". The session keeps it beside its desk like its own pet. A session that has a pet (its own or a given one) is not offered. E beside it takes it back. When the session leaves (gone or done), a taken pet goes home to its owner and your own pet comes back to you. The My pet picker keeps your pet while a session has it; None ends the gift. Saved in the browser (`cb_office_borrow`, `cb_office_given`) |
 - Everything is drawn in code. There are no image files and no network requests.
 
 ### Stale signals and long Done lists

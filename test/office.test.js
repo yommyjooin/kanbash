@@ -280,3 +280,73 @@ test('office cast and agent pets: fixed per key and roughly balanced over 200 ke
 	}
 	assert.equal(w.pets.length, [...w.homes].filter(([k, h]) => h.zone === 'desk' && W.petOf(k)).length);
 });
+
+// ---------- G3-7: giving a pet to another session ----------
+test('office gifts: who can receive a pet and where a given pet sits (G3-7)', () => {
+	const cards = Array.from({ length: 24 }, (_, i) => card(i % 6 === 5 ? 'done' : 'working', `g${i % 3}`));
+	const w = W.buildWorld([...cards, card('backlog', 'g0')]);
+	const desk = [...w.homes].filter(([, h]) => h.zone === 'desk').map(([k]) => k);
+	const free = desk.filter((k) => !W.petOf(k));
+	const owners = desk.filter((k) => W.petOf(k));
+	assert.ok(free.length >= 2 && owners.length >= 1, 'the sample has sessions with and without a pet');
+	for (const k of free) {
+		assert.equal(W.canReceive(w, k), true, 'a session at a desk with no pet can receive one');
+		const at = W.giftSpot(w, k);
+		assert.ok(!W.isSolid(w, at.x, at.y), 'a given pet sits on an open tile');
+		assert.equal(Math.abs(at.x - w.homes.get(k).x), 1, 'beside the receiver');
+		assert.equal(at.y, w.homes.get(k).y);
+	}
+	// Own pets sit on the same spot a given pet would.
+	for (const p of w.pets) assert.deepEqual(W.giftSpot(w, p.owner), { x: p.x, y: p.y, face: p.face });
+	for (const k of owners) assert.equal(W.canReceive(w, k), false, 'one pet per session: its own pet counts');
+	assert.equal(W.canReceive(w, free[0], [free[0]]), false, 'one pet per session: a given pet counts');
+	assert.equal(W.canReceive(w, free[1], [free[0]]), true);
+	for (const c of cards.filter((x) => x.column === 'done')) assert.equal(W.canReceive(w, c.key), false, 'a session in the lounge has left');
+	assert.equal(W.canReceive(w, 'nobody'), false);
+	assert.equal(W.giftSpot(w, 'nobody'), null);
+});
+
+test('office gifts: the nearest session that can receive, by its desk or its character (G3-7)', () => {
+	const cards = Array.from({ length: 24 }, (_, i) => card(i % 2 ? 'needs' : 'working', `n${i % 2}`, { needs: i % 2 ? [{ kind: 'question', text: 'q' }] : [] }));
+	const w = W.buildWorld(cards);
+	const desk = [...w.petSpots.keys()];
+	const free = desk.filter((k) => !W.petOf(k));
+	const owner = desk.find((k) => W.petOf(k));
+	const k = free[0];
+	const seat = w.homes.get(k);
+	const pos = { x: seat.x + 0.5, y: seat.y + 0.5 };
+	assert.equal(W.receiverNear(w, pos, new Map()), k, 'at the desk');
+	assert.notEqual(W.receiverNear(w, pos, new Map(), { taken: [k] }), k, 'a session with a given pet is not offered');
+	assert.notEqual(W.receiverNear(w, pos, new Map(), { except: k }), k, 'the borrowed pet\'s owner gets it back, not as a gift');
+	if (owner) {
+		const o = w.homes.get(owner);
+		const r = W.receiverNear(w, { x: o.x + 0.5, y: o.y + 0.5 }, new Map());
+		assert.notEqual(r, owner, 'a session with its own pet is not offered');
+	}
+	// Away from its desk (at the user's desk with a question), the character itself counts.
+	const far = { x: 1.5, y: 1.5 };
+	assert.equal(W.receiverNear(w, far, new Map()), null, 'nobody near');
+	assert.equal(W.receiverNear(w, far, new Map([[k, { x: 2.2, y: 1.5 }]])), k, 'next to the character');
+	assert.equal(W.receiverNear(w, far, new Map([[owner || 'none', { x: 2.2, y: 1.5 }]])), null);
+});
+
+test('office gifts: when a receiver leaves, a borrowed pet goes home and my pet comes back; old stored values work (G3-7)', () => {
+	const gone = (set) => (key) => set.has(key);
+	const borrow = { owner: 'a', kind: 'cat', at: null, to: 'b' };
+	// Nobody left: nothing changes, and the same objects come back.
+	const same = W.settleGifts({ borrow, given: 'c' }, gone(new Set()));
+	assert.equal(same.borrow, borrow);
+	assert.equal(same.given, 'c');
+	assert.deepEqual(same.back, []);
+	// The receiver of the borrowed pet left: the pet goes home to its owner, the borrow ends.
+	assert.deepEqual(W.settleGifts({ borrow, given: 'c' }, gone(new Set(['b']))), { borrow: null, given: 'c', back: ['borrowed'] });
+	// The receiver of my pet left: it comes back to me.
+	assert.deepEqual(W.settleGifts({ borrow, given: 'c' }, gone(new Set(['c']))), { borrow, given: null, back: ['mine'] });
+	// The owner left: the borrow ends as before (G3-4), with nothing to announce.
+	assert.deepEqual(W.settleGifts({ borrow, given: null }, gone(new Set(['a', 'b']))), { borrow: null, given: null, back: [] });
+	// Old stored values: a borrow with no receiver, following or put down; no given pet at all.
+	const old = { owner: 'a', kind: 'dog', at: { x: 3, y: 4 } };
+	assert.equal(W.settleGifts({ borrow: old }, gone(new Set(['b']))).borrow, old);
+	assert.deepEqual(W.settleGifts({}, gone(new Set())), { borrow: null, given: null, back: [] });
+	assert.deepEqual(W.settleGifts(undefined, gone(new Set())), { borrow: null, given: null, back: [] });
+});

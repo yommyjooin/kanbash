@@ -245,11 +245,15 @@ const OfficeWorld = (() => {
 		for (const [k, h] of homes) if (!targets.has(k)) targets.set(k, h);
 		for (const p of pods) delete p.people;
 		// Agent pets live beside their owner's desk, on the pod's outer margin; an owner in the lounge has left.
+		// Every desk has that spot: a pet given to a session sits there too.
 		const pets = [];
+		const petSpots = new Map();
 		for (const p of pods)
 			for (const d of p.desks) {
+				const spot = { x: d.seat.face === 'e' ? p.x : p.x + POD_W - 1, y: d.seat.y, face: d.seat.face === 'e' ? 'e' : 'w' };
+				petSpots.set(d.key, spot);
 				const kind = petOf(d.key);
-				if (kind) pets.push({ owner: d.key, kind, x: d.seat.face === 'e' ? p.x : p.x + POD_W - 1, y: d.seat.y, face: d.seat.face === 'e' ? 'e' : 'w' });
+				if (kind) pets.push({ owner: d.key, kind, ...spot });
 			}
 
 		const objects = [
@@ -279,6 +283,7 @@ const OfficeWorld = (() => {
 			waiting: visitors.length,
 			meeting: { ...meeting, screen, spot: presenterSpot, seats: meetSeats, presenter: queue[0] || null, queue, count: results.length, more: Math.max(0, results.length - queue.length) },
 			pets,
+			petSpots,
 			petSpot: { x: dcx + 1, y: RY + 4, face: 'w' }, // beside the user's chair
 			objects,
 			start: { x: dcx, y: RY + 4, face: 'n' },
@@ -397,6 +402,47 @@ const OfficeWorld = (() => {
 		return opts.sort((a, b) => Math.hypot(a.x - near.x, a.y - near.y) - Math.hypot(b.x - near.x, b.y - near.y))[0];
 	}
 
+	// ---------- given pets (G3-7) ----------
+	/** A session can receive a pet when it has a desk, no pet of its own and no given pet. `taken` lists the receivers in use. */
+	const canReceive = (w, key, taken = []) => !!key && w.petSpots.has(key) && !petOf(key) && !taken.includes(key);
+	/** A given pet sits where the receiver's own pet would: beside its desk. Null while the desk is not on the floor. */
+	const giftSpot = (w, key) => w.petSpots.get(key) || null;
+	/**
+	 * The nearest session that can receive a pet: its character or its desk is within `near` tiles of `pos`.
+	 * `where` maps a card key to its character's place (tile centres); `except` is the borrowed pet's owner.
+	 */
+	function receiverNear(w, pos, where, { taken = [], except = null, near = 1.6 } = {}) {
+		let best = null;
+		for (const [key, seat] of w.petSpots) {
+			if (key === except || !canReceive(w, key, taken)) continue;
+			const home = w.homes.get(key);
+			const ds = [home ? Math.hypot(pos.x - home.x - 0.5, pos.y - home.y - 0.5) : Infinity, Math.hypot(pos.x - seat.x - 0.5, pos.y - seat.y - 0.5)];
+			const at = where && where.get(key);
+			if (at) ds.push(Math.hypot(pos.x - at.x, pos.y - at.y));
+			const d = Math.min(...ds);
+			if (d <= near && (!best || d < best.d)) best = { key, d };
+		}
+		return best && best.key;
+	}
+	/**
+	 * Gifts when sessions leave. `borrow` is { owner, kind, at, to? } (to: the receiver), `given` the receiver of the
+	 * user's own pet; `gone(key)` says a card is off the board or done. A borrowed pet goes home to its owner's desk
+	 * (the borrow ends); the user's own pet comes back. `back` names what came back, for the announcement.
+	 */
+	function settleGifts({ borrow = null, given = null } = {}, gone) {
+		const back = [];
+		if (borrow && gone(borrow.owner)) borrow = null;
+		else if (borrow && borrow.to && gone(borrow.to)) {
+			borrow = null;
+			back.push('borrowed');
+		}
+		if (given && gone(given)) {
+			given = null;
+			back.push('mine');
+		}
+		return { borrow, given, back };
+	}
+
 	const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
 
 	/**
@@ -420,7 +466,7 @@ const OfficeWorld = (() => {
 		return placed;
 	}
 
-	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, MEET_SEATS, PETS, hash, clip, castOf, petOf, presents, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps };
+	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, MEET_SEATS, PETS, hash, clip, castOf, petOf, presents, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps, canReceive, giftSpot, receiverNear, settleGifts };
 })();
 
 if (typeof module !== 'undefined') module.exports = OfficeWorld;

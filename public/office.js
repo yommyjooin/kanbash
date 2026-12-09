@@ -59,7 +59,9 @@ const Office = (() => {
 	let pendingPeek = null;
 	// Pets (G3): my own (picker, per browser) and at most one borrowed agent pet (per browser).
 	let myPetKind = store.get('cb_office_pet', 'none');
-	let borrow = store.get('cb_office_borrow', null); // { owner, kind, at: { x, y } | null (following) }
+	let borrow = store.get('cb_office_borrow', null); // { owner, kind, at: { x, y } | null (following or given), to?: receiver key }
+	let given = store.get('cb_office_given', null); // the session my own pet stays with (G3-7), or null
+	if (typeof given !== 'string') given = null;
 	const followers = new Map(); // 'mine' | 'borrowed' -> moving pet
 	let stillSince = 0;
 	let eSig = '';
@@ -254,21 +256,26 @@ const Office = (() => {
 		const at = from ? centre(WD.nearestOpen(world, from.x, from.y) || world.start) : { x: player.x, y: player.y };
 		return { kind, ...at, z: kind === 'parrot' ? 24 : 0, face: 'e', path: [], dist: 0, moving: false, lastTile: '' };
 	}
+	const hasPet = () => myPetKind !== 'none' && WD.PETS.includes(myPetKind);
 	function saveBorrow() {
 		store.set('cb_office_borrow', borrow);
+		store.set('cb_office_given', given);
 	}
-	/** Keeps the followers in step with the picker and the borrowed pet; a borrowed pet goes home when its owner leaves. */
+	/** Keeps the followers in step with the picker, the borrowed pet and the given pets; gifts go home when a session leaves. */
 	function syncPets() {
-		const mine = followers.get('mine');
-		if (myPetKind === 'none' || !WD.PETS.includes(myPetKind)) followers.delete('mine');
-		else if (!mine || mine.kind !== myPetKind) followers.set('mine', newFollower(myPetKind, playerSeated() ? world.petSpot : null));
-		if (borrow && ownerGone(borrow.owner)) {
-			borrow = null;
+		// Before the first board read every card looks gone: settle only on a real board.
+		const s = board.at ? WD.settleGifts({ borrow, given: hasPet() ? given : null }, ownerGone) : { borrow, given, back: [] };
+		if (s.borrow !== borrow || s.given !== given) {
+			({ borrow, given } = s);
 			saveBorrow();
 		}
+		if (s.back.length && el.live) el.live.textContent = t(s.back.includes('mine') ? 'office.petCameBack' : 'office.petWentHome');
+		const mine = followers.get('mine');
+		if (!hasPet() || given) followers.delete('mine');
+		else if (!mine || mine.kind !== myPetKind) followers.set('mine', newFollower(myPetKind, playerSeated() ? world.petSpot : null));
 		const home = borrow && world.pets.find((p) => p.owner === borrow.owner);
 		// An owner hidden by a filter keeps the borrow; its pet only hides with it.
-		if (!home || borrow.at) followers.delete('borrowed');
+		if (!home || borrow.at || borrow.to) followers.delete('borrowed');
 		else if (!followers.has('borrowed')) followers.set('borrowed', newFollower(home.kind, home));
 		if (borrow && borrow.at && WD.isSolid(world, borrow.at.x, borrow.at.y)) borrow.at = WD.nearestOpen(world, borrow.at.x, borrow.at.y);
 	}
@@ -341,24 +348,49 @@ const Office = (() => {
 		}
 	}
 
-	/** What E does here: open the presented result, give back or put down the borrowed pet, or take a pet. */
+	/** The pets given to sessions (G3-7): { slot, to, kind, fur }. */
+	function gifts() {
+		const out = [];
+		if (borrow && borrow.to) out.push({ slot: 'borrowed', to: borrow.to, kind: borrow.kind, fur: colors.hair[WD.hash('fur:' + borrow.owner) % 4] });
+		if (given && hasPet()) out.push({ slot: 'mine', to: given, kind: myPetKind, fur: colors.hair[myPetKind === 'cat' ? 2 : 3] });
+		return out;
+	}
+	const petNoun = (kind) => t('office.petNoun.' + kind);
+	/** What E does here: open the presented result, give back, give away or put down the carried pet, or take a pet. */
 	function eAction() {
 		if (peek && peek.type === 'obj' && peek.obj.kind === 'screen') return world.meeting.presenter ? { kind: 'result', key: world.meeting.presenter } : null;
-		if (borrow && !borrow.at && followers.has('borrowed')) {
+		const carried = followers.has('borrowed') ? 'borrowed' : followers.has('mine') ? 'mine' : null;
+		if (carried === 'borrowed') {
 			const home = world.pets.find((p) => p.owner === borrow.owner);
 			if (home && dist(player, centre(home)) <= 1.6) return { kind: 'return', at: home };
-			return { kind: 'drop', at: followers.get('borrowed') };
 		}
+		// Near a session with no pet: give it the carried pet, the borrowed one first.
+		if (carried) {
+			const to = WD.receiverNear(world, player, actors, { taken: gifts().map((g) => g.to), except: borrow && borrow.owner });
+			if (to) return { kind: 'give', slot: carried, to, at: followers.get(carried), pet: followers.get(carried).kind };
+		}
+		if (carried === 'borrowed') return { kind: 'drop', at: followers.get('borrowed') };
 		let best = null;
+		for (const g of gifts()) {
+			const at = WD.giftSpot(world, g.to);
+			if (!at || !world.cards.get(g.to)) continue;
+			const d = dist(player, centre(at));
+			if (d <= PET_NEAR && (!best || d < best.d)) best = { kind: 'takeBack', slot: g.slot, at, d, pet: g.kind };
+		}
 		for (const p of world.pets) {
-			const at = borrow && borrow.owner === p.owner ? borrow.at : p;
+			const mine = borrow && borrow.owner === p.owner;
+			if (mine && borrow.to) continue; // given away: taken back above
+			const at = mine ? borrow.at : p;
 			if (!at) continue;
 			const d = dist(player, centre(at));
 			if (d <= PET_NEAR && (!best || d < best.d)) best = { kind: 'take', pet: p, at, d };
 		}
 		return best;
 	}
-	const E_LABEL = { result: 'office.screenAct', take: 'office.petTake', drop: 'office.petDrop', return: 'office.petReturn' };
+	const E_LABEL = { result: 'office.screenAct', take: 'office.petTake', drop: 'office.petDrop', return: 'office.petReturn', give: 'office.petGive', takeBack: 'office.petTakeBack' };
+	const nameOf = (key) => WD.clip(titleOf(world.cards.get(key) || {}), 24);
+	/** The E hint and its announcement; a gift names the pet and the session. */
+	const eLabel = (a) => t(E_LABEL[a.kind], { pet: a.pet ? petNoun(a.pet) : '', name: a.to ? nameOf(a.to) : '' });
 	function doE() {
 		const a = eAction();
 		if (!a) return false;
@@ -366,8 +398,19 @@ const Office = (() => {
 			openDetails(a.key, 'overview');
 			return true;
 		}
-		if (a.kind === 'take') {
-			// At most one borrowed pet: one put down elsewhere goes home.
+		if (a.kind === 'give') {
+			// The hand-over is instant: the pet leaves the user and sits at the receiver's desk.
+			if (a.slot === 'borrowed') borrow = { owner: borrow.owner, kind: borrow.kind, at: null, to: a.to };
+			else given = a.to;
+			followers.delete(a.slot);
+			el.live.textContent = t('office.petGiven', { pet: petNoun(a.pet), name: nameOf(a.to) });
+		} else if (a.kind === 'takeBack') {
+			if (a.slot === 'borrowed') borrow = { owner: borrow.owner, kind: borrow.kind, at: null };
+			else given = null;
+			followers.set(a.slot, newFollower(a.pet, a.at));
+			el.live.textContent = t('office.petTakenBack', { pet: petNoun(a.pet) });
+		} else if (a.kind === 'take') {
+			// At most one borrowed pet: one put down elsewhere, or given away, goes home.
 			borrow = { owner: a.pet.owner, kind: a.pet.kind, at: null };
 			followers.set('borrowed', newFollower(a.pet.kind, a.at));
 			el.live.textContent = t('office.petTaken');
@@ -382,7 +425,8 @@ const Office = (() => {
 			el.live.textContent = t('office.petReturned');
 		}
 		saveBorrow();
-		eSig = (eAction() || {}).kind || ''; // keep the announcement above; the next hint comes when the place changes
+		const next = eAction();
+		eSig = next ? next.kind + (next.to || '') : ''; // keep the announcement above; the next hint comes when the place changes
 		kick();
 		return true;
 	}
@@ -392,7 +436,7 @@ const Office = (() => {
 		const still = reduce.matches;
 		for (const p of world.pets) {
 			const placed = borrow && borrow.owner === p.owner;
-			if (placed && !borrow.at) continue;
+			if (placed && !borrow.at) continue; // following or given: drawn below
 			const at = placed ? borrow.at : p;
 			const owner = world.cards.get(p.owner);
 			// At its desk it sleeps while the owner works and hops while the owner waits for the user.
@@ -400,6 +444,16 @@ const Office = (() => {
 			const hop = pose === 'hop' && !still ? Math.abs(Math.sin(now / 1000 * 6 + p.x)) * 5 : 0;
 			const stand = p.kind === 'parrot' && !placed;
 			out.push({ kind: p.kind, x: at.x + 0.5, y: at.y + 0.5, face: placed ? 'e' : p.face, pose, z: (stand ? 15 : 0) + hop, stand, still, fur: colors.hair[WD.hash('fur:' + p.owner) % 4], t: now / 1000 + p.x, owner: p.owner });
+		}
+		// A given pet keeps the receiver's desk like its own: it sleeps while the receiver works and hops while it waits.
+		for (const g of gifts()) {
+			const at = WD.giftSpot(world, g.to);
+			const rc = world.cards.get(g.to);
+			if (!at || !rc) continue;
+			const pose = rc.column === 'working' ? 'sleep' : rc.column === 'needs' ? 'hop' : 'sit';
+			const hop = pose === 'hop' && !still ? Math.abs(Math.sin(now / 1000 * 6 + at.x)) * 5 : 0;
+			const stand = g.kind === 'parrot';
+			out.push({ kind: g.kind, x: at.x + 0.5, y: at.y + 0.5, face: at.face, pose, z: (stand ? 15 : 0) + hop, stand, still, fur: g.fur, t: now / 1000 + at.x, owner: g.to });
 		}
 		for (const [slot, f] of followers) {
 			const fur = slot === 'borrowed' ? colors.hair[WD.hash('fur:' + borrow.owner) % 4] : colors.hair[f.kind === 'cat' ? 2 : 3];
@@ -1436,16 +1490,17 @@ const Office = (() => {
 			const s = toScreen(o.x, o.kind === 'board' ? o.y - 0.9 : o.kind === 'screen' ? o.y - 1.45 : o.y - 1);
 			if (o.kind !== 'screen' || world.meeting.presenter) keyCap(s.x, s.y, objAction(o), o.kind === 'screen' ? 'E' : 'X');
 		}
-		// The pet hint: E takes, puts down or gives back a pet.
+		// The pet hint: E takes, puts down, gives back or gives away a pet. A carried pet's hint sits on the pet.
 		const ea = eAction();
-		if (ea && ea.kind !== 'result' && !(ea.kind === 'drop' && player.moving)) {
-			const s = toScreen(ea.at.x + (ea.kind === 'drop' ? 0 : 0.5), ea.at.y + (ea.kind === 'drop' ? 0 : 0.5));
-			keyCap(s.x, s.y - 30 * z, t(E_LABEL[ea.kind]), 'E');
+		const onPet = ea && (ea.kind === 'drop' || ea.kind === 'give');
+		if (ea && ea.kind !== 'result' && !(onPet && player.moving)) {
+			const s = toScreen(ea.at.x + (onPet ? 0 : 0.5), ea.at.y + (onPet ? 0 : 0.5));
+			keyCap(s.x, s.y - 30 * z, eLabel(ea), 'E');
 		}
-		const sig = ea ? ea.kind : '';
+		const sig = ea ? ea.kind + (ea.to || '') : '';
 		if (sig !== eSig) {
 			eSig = sig;
-			if (ea && ea.kind !== 'result') el.live.textContent = 'E: ' + t(E_LABEL[ea.kind]);
+			if (ea && ea.kind !== 'result') el.live.textContent = 'E: ' + eLabel(ea);
 		}
 	}
 
