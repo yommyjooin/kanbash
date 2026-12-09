@@ -27,8 +27,16 @@ All notable changes to Kanbash. The format follows [Keep a Changelog](https://ke
 - **Office**: a meeting room where results are presented, people and dinosaurs, and pets.
 - Multi-select filters for repositories and labels; a label chip input; a grouped drawer menu.
 - Claude's trust question for a new repository is answered in the task's pane ("Trust here and start").
+- **Terminal links.** ⌘-click or Ctrl-click a link or file path in a pane: web addresses open in a tab, files and folders only in your editor (never with the OS default app), with `file:line` for VS Code, Cursor, Windsurf, Zed and Sublime Text. Security rule 19.
+- **Give a pet to a session** in the office, and take it back.
+- **In Review items in three types** (question, permission, result) with one set of actions; an Answer button on the card and in the drawer; "Close unanswered" for questions; a key `r` for the In Review panel and `/`, `n`, `j`, `k`, `?` board keys.
 
 ### Changed
+
+- **Sign-in key instead of a cookie** ([ADR 0006](docs/adr/0006-sign-in-key-in-local-storage.md)): the page trades the one-time code (or a printed link, 10 minutes) for a key kept in `localStorage` for 30 days and sent in `X-Kanbash-Key`. No answer sets a cookie any more, so no other local program on `127.0.0.1` can receive it. An old `cb_token` cookie is traded once and deleted. `npm run url` prints a link with a one-time code, and the install no longer prints the token.
+- Failed check output goes to the session in a fenced block, marked as repository data.
+- The server's routes moved into modules under `lib/routes/` behind a route table; the automation flow is in `lib/automation-flow.js`.
+- UX: the top bar fits 1024 px, the office fits its view, muted text has more contrast, drawer tabs are a real tablist, the Changes pane keeps 320 px, an expired sign-in link says why, and a template shows what it sets.
 
 - A code review (CR-01 to CR-55) fixed robustness, security and speed: atomic `board.json` and `turns.json` writes that keep a corrupt file aside, an error boundary (500 / 413 / 400 instead of a crash), control characters stripped from typed text, `cmd.exe` argument quoting on Windows, bounded caches, a cached board build shared by open tabs, and polling paused in hidden tabs.
 - The background service code moved to `lib/service.js`; `scripts/service.js` is a thin wrapper.

@@ -22,7 +22,7 @@ test('service units: the app binary runs server.js with ELECTRON_RUN_AS_NODE; a 
 	assert.doesNotMatch(service.plistText('/opt/homebrew/bin/node', '/src/kanbash', plain), /ELECTRON_RUN_AS_NODE/);
 });
 
-test('the board sends its version on /favicon.ico (only with the cookie)', { skip: process.platform === 'win32' && 'the stand-in CLIs are #! scripts' }, async (t) => {
+test('the board sends its version on /favicon.ico (only with the key)', { skip: process.platform === 'win32' && 'the stand-in CLIs are #! scripts' }, async (t) => {
 	const b = await startBoard();
 	t.after(() => b.stop());
 	const r = await b.req('GET', '/favicon.ico');

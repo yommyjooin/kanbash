@@ -17,8 +17,8 @@ const BUSY = 'eeeeeeee-ffff-4000-8111-222222222222';
 
 function startPane(b, key) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?mode=start&key=${encodeURIComponent(key)}&cols=100&rows=30`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?mode=start&key=${encodeURIComponent(key)}&cols=100&rows=30&k=${b.key}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const timer = setTimeout(() => ws.close(), 6000);

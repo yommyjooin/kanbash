@@ -26,8 +26,8 @@ It runs on `127.0.0.1` and reads what the agents already write to disk. It chang
 
 - **Every session, one board.** Backlog, In Progress, In Review, Idle and Done · Stopped. Tasks, subagents, branch, worktree, labels and a done-when checklist on each card. Filter by agent, repository or label.
 - **Four agents.** Claude Code in full; Codex, opencode and Antigravity as cards you can open, continue and start. Each card shows its agent, model and version. Settings → Agents lists versions, sign-in, token usage and instruction files per agent.
-- **Attachable terminals.** Click a card to attach. Drag cards or pane titles to split and rearrange, maximize one, or move every terminal to its own window.
-- **In Review.** Unanswered questions, approvals, `needs input:` lines and results from every agent, with "Reply in terminal" and "Mark all results reviewed". Optional status hooks move a waiting session there within a second.
+- **Attachable terminals.** Click a card to attach. Drag cards or pane titles to split and rearrange, maximize one, or move every terminal to its own window. ⌘/Ctrl-click a link or file path in a pane to open it in the browser or your editor.
+- **In Review.** Questions, permission requests and results from every agent in one panel, with Answer, "Reply in terminal", "Close unanswered" and "Mark all results reviewed". Optional status hooks move a waiting session there within a second.
 - **Code changes per session.** `+added −deleted · files` on the card; a Changes pane with last-turn, uncommitted and whole-branch diffs next to the terminal, with the spec's verify commands one click away.
 - **Same-file warning.** Sessions in different worktrees of one repository that change the same files or lines get a chip. It turns red when the other branch already has an open pull request (opt-in, read-only GitHub, GitLab and Bitbucket).
 - **Tasks with a contract.** Describe the task and let an agent draft the card, or start from a template you can edit: goal, do, don't, done when, how to verify. Edit or read-only mode, and an own worktree and branch per task. "Ask for a review" hands a card's changes to Claude or Codex, read-only, for a second opinion.
@@ -71,7 +71,7 @@ npm install     # builds or unpacks node-pty for your OS
 npm start       # opens the board, signed in with a one-time code
 ```
 
-`npm start` opens the board with a one-time sign-in code that works once, for 60 seconds; you can also open the printed URL. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the sign-in URL again. If another program holds port 4777, the board takes the next free port and remembers it.
+`npm start` opens the board with a one-time sign-in code that works once, for 60 seconds; you can also open the printed link, which holds a one-time code too (works once, within 10 minutes). The page then keeps a sign-in key in the browser for 30 days, so `http://127.0.0.1:4777/` works as a bookmark and in new tabs. `npm run url` prints a new link. If another program holds port 4777, the board takes the next free port and remembers it.
 
 > [!WARNING]
 > **The board is a shell.** Anyone with the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`) and never paste the sign-in link anywhere. See [Security](#security).
@@ -163,7 +163,7 @@ The background service copies these when it is installed: after a change, run `n
 
 The board opens terminals and runs agents as you. Treat its token like an SSH key.
 
-- Listens on `127.0.0.1` only, checks the `Host` header (DNS-rebinding guard), and refuses cross-origin writes and WebSockets. Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`). The browser the board opens gets a one-time code, never the token.
+- Listens on `127.0.0.1` only, checks the `Host` header (DNS-rebinding guard), and refuses cross-origin writes and WebSockets. Every API request needs a sign-in key (no cookie is set). The browser the board opens gets a one-time code, never the token.
 - Agents never get the board token: hooks and MCP tools use a separate agent token that opens only `/api/events` and `/mcp`. The board checks which process is calling, so a model cannot pick who it speaks as.
 - The board changes no agent settings on its own: status hooks and message tools need two clicks on Apply, with a backup first.
 - Hosting services are off until you turn a host on, and read only. Automations are off until you turn them on, and never read a command from a repository.

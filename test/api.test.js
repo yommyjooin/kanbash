@@ -38,28 +38,28 @@ test('board API', { skip }, async (t) => {
 		{ timestamp: iso(6000), type: 'event_msg', payload: { type: 'task_complete', turn_id: 't1', last_agent_message: 'Fixed.\nresult: the bug is fixed' } },
 	]);
 
-	await t.test('sign-in: no cookie 401; the token link sets the cookie; a foreign Host 421', async () => {
+	await t.test('sign-in: no key 401; the token cookie opens nothing; a foreign Host 421', async () => {
 		assert.equal((await request(board.port, 'GET', '/api/board')).status, 401);
-		assert.equal((await request(board.port, 'GET', '/api/board', { cookie: 'deadbeef' })).status, 401);
-		const r = await request(board.port, 'GET', `/?t=${board.token}`);
-		assert.equal(r.status, 302);
-		assert.match(r.headers['set-cookie'][0], /cb_token=[a-f0-9]+; HttpOnly; SameSite=Strict/);
+		assert.equal((await request(board.port, 'GET', '/api/board', { cookie: board.token })).status, 401);
+		assert.equal((await board.req('GET', '/api/board')).status, 200);
 		assert.equal((await board.req('GET', '/api/board', { headers: { Host: 'evil.example:80' } })).status, 421);
 	});
 
-	await t.test('app install (6a): manifest and icons need no cookie; the favicon and pages still do; the cookie lasts', async () => {
+	await t.test('app install (6a): manifest, icons and the page need no key; the favicon and the API do', async () => {
 		const m = await request(board.port, 'GET', '/manifest.webmanifest');
 		assert.equal(m.status, 200);
 		assert.match(m.headers['content-type'], /application\/manifest\+json/);
 		assert.equal(m.body.name, 'Kanbash');
 		for (const i of m.body.icons) assert.equal((await request(board.port, 'GET', i.src)).status, 200, i.src);
-		assert.equal((await request(board.port, 'GET', '/favicon.ico')).status, 401, 'the favicon stays behind the cookie (a probe gets only a proof, ADR 0005)');
+		assert.equal((await request(board.port, 'GET', '/favicon.ico')).status, 401, 'the favicon stays behind the key (a probe gets only a proof, ADR 0005)');
 		assert.equal((await request(board.port, 'GET', '/icons/nope.png')).status, 401);
-		const r = await request(board.port, 'GET', `/?t=${board.token}`);
-		assert.match(r.headers['set-cookie'][0], /Max-Age=\d{7,}/);
+		const page = await request(board.port, 'GET', `/?t=${board.token}`);
+		assert.equal(page.status, 200, 'the page signs itself in (ADR 0006)');
+		assert.equal(page.headers['set-cookie'], undefined);
+		assert.ok(!page.body.includes(board.token), 'the page holds no token');
 	});
 
-	await t.test('a write from another origin is 403, even with the cookie', async () => {
+	await t.test('a write from another origin is 403, even with the key', async () => {
 		const r = await board.req('PUT', '/api/settings', { headers: { Origin: 'http://evil.example' }, body: { editor: 'x' } });
 		assert.equal(r.status, 403);
 	});
@@ -165,6 +165,23 @@ test('board API', { skip }, async (t) => {
 		assert.equal(bad.status, 400);
 	});
 
+	await t.test('CR-56 to CR-59: unknown cards 404, a backlog force is 400, template reads write nothing, HEAD is GET', async () => {
+		for (const [m, p] of [['PUT', '/api/cards/card:nope/spec'], ['POST', '/api/cards/card:nope/archive'], ['POST', '/api/cards/card:nope/unarchive']])
+			assert.equal((await board.req(m, p, { body: {} })).status, 404, `${m} ${p}`);
+		const r = await board.req('POST', '/api/cards', { body: { title: 'force', cwd: codexRepo } });
+		const key = 'card:' + r.body.id;
+		assert.equal((await board.req('PUT', `/api/cards/${encodeURIComponent(key)}/spec`, { body: { goal: 'g' } })).status, 200, 'a new card is found');
+		assert.equal((await board.req('POST', `/api/cards/${encodeURIComponent(key)}/remove`, { body: { force: 'x' } })).status, 400);
+		assert.equal((await board.req('POST', `/api/cards/${encodeURIComponent(key)}/remove`, { body: {} })).status, 200);
+		const data = path.join(board.home, '.kanbash', 'board.json');
+		const before = fs.existsSync(data) && JSON.parse(fs.readFileSync(data, 'utf8')).templates;
+		const g = await board.req('PATCH', '/api/templates/not-a-template');
+		assert.deepEqual([g.status, g.body.code], [404, 'no-template']);
+		if (!before) assert.equal(JSON.parse(fs.readFileSync(data, 'utf8')).templates || null, null, 'no templates were written');
+		const h = await request(board.port, 'HEAD', '/api/version', { key: board.key });
+		assert.equal(h.status, 200);
+	});
+
 	await t.test('new task: a model name the board cannot pass on is a 400 bad-model, not a silent default', async () => {
 		const post = (model) => board.req('POST', '/api/cards', { body: { title: 'm', cwd: codexRepo, model } });
 		for (const bad of ['has space', '--x;rm', 'a'.repeat(61), '$(x)']) {
@@ -213,7 +230,7 @@ test('board API', { skip }, async (t) => {
 		const approval = { agent: 'claude', event: 'PermissionRequest', session: SID, tool: 'Bash' };
 		assert.equal((await ev(approval, {})).status, 401);
 		assert.equal((await ev(approval, { Authorization: `Bearer ${board.token}` })).status, 401, 'the board token is not an events token');
-		assert.equal((await board.req('POST', '/api/events', { body: approval })).status, 401, 'the cookie is not enough');
+		assert.equal((await board.req('POST', '/api/events', { body: approval })).status, 401, 'the board key is not enough');
 		assert.equal((await ev(approval, { Authorization: `Bearer ${et}`, Origin: `http://127.0.0.1:${board.port}` })).status, 403);
 		assert.equal((await ev({ ...approval, event: 'Nope' })).status, 400);
 		assert.equal((await ev({ ...approval, session: '../x' })).status, 400);
@@ -241,11 +258,12 @@ test('board API', { skip }, async (t) => {
 		await request(board.port, 'POST', '/api/events', { headers: { Authorization: `Bearer ${fs.readFileSync(path.join(board.home, '.kanbash', 'events-token'), 'utf8').trim()}` }, body: { agent: 'claude', event: 'Stop', session: SID } });
 	});
 
-	await t.test('stream (3): /api/stream needs the cookie and says "changed" after an event', async () => {
-		assert.equal((await request(board.port, 'GET', '/api/board')).status, 401);
+	await t.test('stream (3): /api/stream needs the key (?k=) and says "changed" after an event', async () => {
+		assert.equal((await request(board.port, 'GET', '/api/stream')).status, 401);
+		assert.equal((await request(board.port, 'GET', '/api/stream', { cookie: board.token })).status, 401);
 		const http = require('http');
 		const got = await new Promise((resolve, reject) => {
-			const req = http.get({ host: '127.0.0.1', port: board.port, path: '/api/stream', headers: { Host: `127.0.0.1:${board.port}`, Cookie: `cb_token=${board.token}` } }, (res) => {
+			const req = http.get({ host: '127.0.0.1', port: board.port, path: `/api/stream?k=${board.key}`, headers: { Host: `127.0.0.1:${board.port}` } }, (res) => {
 				let b = '';
 				res.on('data', (d) => {
 					b += d;

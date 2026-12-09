@@ -29,7 +29,7 @@ The board runs commands that the user typed in the board, at three moments of a 
 | A4 | A command runs in the task's worktree (else its folder) with the user's shell and environment, with a time limit: start 10 min, check 15 min, cleanup 2 min | `lib/automations.js` | Exit "timeout"; the process group is killed. No folder (2026-12-09, CR-09): a check is skipped with note `no-folder`; `exec` refuses to start |
 | A5 | Output goes to `<data>/runs/<run id>.log` (0600, at most 1 MB, the tail is kept). The board keeps the last 200 runs | `lib/automations.js`, `lib/store.js` | — |
 | A6 | Start: the script runs in the task's terminal pane before the agent starts, so the user sees it. A failure asks: start the agent anyway, or stop | `server.js` start path | — |
-| A7 | Review: one check run per new `result:` line. Pass → a green chip; fail → a red chip, and when the template says so, the last 60 lines go to the agent as a message (live sessions the board can type into only) | `server.js` review detection | Card chip ✓ / ✗ |
+| A7 | Review: one check run per new `result:` line. Pass → a green chip; fail → a red chip, and when the template says so, the last 60 lines go to the agent as a message (live sessions the board can type into only). 2026-12-09 (SEC): the message says that the output comes from the repository and is data, not instructions. The output is in a fenced block; a fence marker in it gets spaces, so it cannot end the block | `server.js` review detection, `lib/automations.js` `failureMessage` | Card chip ✓ / ✗ |
 | A8 | Auto review: after a pass (or with no check), the board asks the template's reviewer once per `result:` line, with the normal Ask flow | `server.js` | A review card, as with a manual Ask |
 | A9 | Cleanup: on Remove, the script runs before the worktree is removed. A failure is shown and does not block the removal | `server.js` remove path | — |
 | A10 | A run never starts a second time for the same card and trigger while one runs | `lib/automations.js` | — |
@@ -53,6 +53,7 @@ The board runs commands that the user typed in the board, at three moments of a 
 | Off by default, one switch | One user; the switch stops everything at once |
 | Start runs in the visible pane | `npm ci` can take minutes; the user must see why the agent has not started |
 | Send failures back is per template and off by default | It types into the agent's session: the user chooses it |
+| 2026-12-09 (SEC): a failure message marks the check output as data and fences it | Output comes from the repository. Without a mark, the agent reads it as the user's words, so a hostile test output could give it instructions |
 
 ## How to check
 

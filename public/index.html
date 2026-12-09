@@ -32,6 +32,10 @@
 			<div class="menu-wrap">
 				<button class="btn icon" id="btnMore" aria-haspopup="true" aria-expanded="false" data-i18n-title="top.more" title="더 보기" data-i18n-aria-label="top.more" aria-label="더 보기">⋯</button>
 				<div class="menu menu-more" id="moreMenu" hidden>
+					<button type="button" class="menu-item narrow-only" id="moreAgents" data-i18n="top.agents">에이전트</button>
+					<button type="button" class="menu-item narrow-only" id="moreComms" data-i18n="top.comms">메시지</button>
+					<button type="button" class="menu-item narrow-only" id="moreHelp" data-i18n="help.title">단축키</button>
+					<div class="menu-sep narrow-only"></div>
 					<label class="toggle" data-i18n-title="top.groupRepoTip" title="같은 저장소의 세션(워크트리 포함)을 한 묶음으로 보여 줍니다"><input type="checkbox" id="groupRepo" /> <span data-i18n="top.groupRepo">저장소별 묶기</span></label>
 					<label class="toggle" data-i18n-title="top.showArchivedTip" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> <span data-i18n="top.showArchived">보관함 포함</span></label>
 					<div class="menu-sep"></div>
@@ -59,6 +63,8 @@
 					<span class="muted small" id="filterCount" role="status"></span>
 				</div>
 				<main class="board" id="board"></main>
+				<div class="board-edge left" id="boardEdgeL" aria-hidden="true" hidden></div>
+				<div class="board-edge right" id="boardEdgeR" aria-hidden="true" hidden></div>
 				<!-- Phase G2: the same cards as a walkable office (public/office-world.js, public/office.js) -->
 				<section class="office" id="office" tabindex="0" hidden data-i18n-aria-label="office.label" aria-label="오피스: 방향키로 움직입니다">
 					<canvas aria-hidden="true"></canvas>
@@ -92,18 +98,18 @@
 						<div class="drawer-actions" id="dActions"></div>
 						<button class="btn icon" id="dClose" data-i18n-title="drawer.closeTip" title="닫기 (Esc)" data-i18n-aria-label="drawer.closeTip" aria-label="Close (Esc)">✕</button>
 					</div>
-					<nav class="tabs" id="dTabs">
-						<button data-tab="overview" class="active" data-i18n="drawer.tabOverview">개요</button>
-						<button data-tab="spec" data-i18n="spec.tab">해야 할 일 · 완료 조건</button>
-						<button data-tab="agents" data-i18n="drawer.tabAgents">에이전트 · 통신</button>
-						<button data-tab="timeline" data-i18n="drawer.tabTimeline">타임라인</button>
-						<button data-tab="changes"><span data-i18n="drawer.tabChanges">변경 사항</span> <span class="tab-count" id="dChangesCount"></span></button>
+					<nav class="tabs" id="dTabs" role="tablist" data-i18n-aria-label="drawer.tabs" aria-label="카드 정보">
+						<button type="button" role="tab" id="tabbtn-overview" aria-controls="tab-overview" aria-selected="true" data-tab="overview" class="active" data-i18n="drawer.tabOverview">개요</button>
+						<button type="button" role="tab" id="tabbtn-spec" aria-controls="tab-spec" aria-selected="false" tabindex="-1" data-tab="spec" data-i18n="spec.tab">해야 할 일 · 완료 조건</button>
+						<button type="button" role="tab" id="tabbtn-agents" aria-controls="tab-agents" aria-selected="false" tabindex="-1" data-tab="agents" data-i18n="drawer.tabAgents">에이전트 · 통신</button>
+						<button type="button" role="tab" id="tabbtn-timeline" aria-controls="tab-timeline" aria-selected="false" tabindex="-1" data-tab="timeline" data-i18n="drawer.tabTimeline">타임라인</button>
+						<button type="button" role="tab" id="tabbtn-changes" aria-controls="tab-changes" aria-selected="false" tabindex="-1" data-tab="changes"><span data-i18n="drawer.tabChanges">변경 사항</span> <span class="tab-count" id="dChangesCount"></span></button>
 					</nav>
-					<section class="tab-body scroll" id="tab-overview"></section>
-					<section class="tab-body scroll" id="tab-spec" hidden></section>
-					<section class="tab-body scroll" id="tab-agents" hidden></section>
-					<section class="tab-body scroll" id="tab-timeline" hidden></section>
-					<section class="tab-body scroll" id="tab-changes" hidden></section>
+					<section class="tab-body scroll" id="tab-overview" role="tabpanel" aria-labelledby="tabbtn-overview" tabindex="0"></section>
+					<section class="tab-body scroll" id="tab-spec" role="tabpanel" aria-labelledby="tabbtn-spec" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-agents" role="tabpanel" aria-labelledby="tabbtn-agents" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-timeline" role="tabpanel" aria-labelledby="tabbtn-timeline" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-changes" role="tabpanel" aria-labelledby="tabbtn-changes" tabindex="0" hidden></section>
 				</aside>
 			</div>
 
@@ -239,7 +245,10 @@
 						<div id="setScripts"></div>
 					</section>
 					<section data-group="templates" data-sec="templates">
-						<h3 data-i18n="tplset.title">템플릿</h3>
+						<div class="row-between">
+							<h3 data-i18n="tplset.title">템플릿</h3>
+							<button type="button" class="btn small" id="tplBack" data-i18n="tpl.backToNew" hidden>← 새 태스크로 돌아가기</button>
+						</div>
 						<p class="muted small" data-i18n="tplset.help"></p>
 						<div id="setTemplates"></div>
 					</section>
@@ -272,7 +281,7 @@
 						<div class="mono small" id="setData"></div>
 						<div class="row-between">
 							<span class="muted small" id="setSnap"></span>
-							<button type="button" class="btn small" id="setSnapClear" data-i18n="snap.clear">기준점 비우기</button>
+							<button type="button" class="btn small" id="setSnapClear" data-i18n="snap.clear">스냅샷 비우기</button>
 						</div>
 					</section>
 					<p class="muted small" id="setNone" hidden data-i18n="settings.noMatch"></p>
@@ -329,6 +338,7 @@
 				<div class="tpl-row">
 					<span class="muted small" id="tplLabel" data-i18n="newTask.templates" data-i18n-title="newTask.templatesTip" title="">템플릿</span>
 					<div class="chips" id="tplChips" role="radiogroup" aria-labelledby="tplLabel"></div>
+					<button type="button" class="link-btn small" id="tplManage" data-i18n="tpl.manage">템플릿 관리…</button>
 				</div>
 				<div class="muted small tpl-purpose" id="tplPurpose" role="status" hidden></div>
 				<div class="grid2">
@@ -391,8 +401,9 @@
 						</label>
 						<label id="modelWrap"
 							><span data-i18n="newTask.model">모델</span>
-							<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
+							<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" aria-describedby="modelError" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
 							<datalist id="modelList"></datalist>
+							<span class="form-error field-error" id="modelError" aria-hidden="true"></span>
 						</label>
 						<label id="baseWrap"
 							><span data-i18n="newTask.base">기준 브랜치</span>
@@ -406,7 +417,7 @@
 				<div class="modal-foot">
 					<button type="button" class="link-btn small save-tpl" id="btnSaveTpl" data-i18n="tpl.saveAs">템플릿으로 저장…</button>
 					<button type="button" class="btn h10" data-close="newModal" data-i18n="misc.cancel">취소</button>
-					<button type="submit" class="btn h10" value="backlog" data-i18n="newTask.backlog">대기열에 추가</button>
+					<button type="submit" class="btn h10" value="backlog" data-i18n="newTask.backlog">할 일에 추가</button>
 					<button type="submit" class="btn primary h10" value="start" data-i18n="newTask.start">추가하고 바로 시작</button>
 				</div>
 			</form>
@@ -418,8 +429,11 @@
 				<div class="modal-head"><div class="title" id="askTitle"></div></div>
 				<p class="ask-body" id="askBody" hidden></p>
 				<fieldset class="ask-choices" id="askChoices" hidden><legend class="sr-only" id="askChoicesLabel"></legend></fieldset>
+				<label class="ask-label" id="askLabel" for="askText" hidden></label>
 				<input class="input h10" id="askText" hidden autocomplete="off" />
 				<textarea id="askMulti" rows="5" hidden></textarea>
+				<div id="askFields" hidden></div>
+				<div id="askChecks" hidden></div>
 				<label class="toggle" id="askRemember" hidden><input type="checkbox" id="askRememberBox" /> <span></span></label>
 				<div class="modal-foot">
 					<button type="button" class="btn h10" id="askCancel"></button>
@@ -436,6 +450,14 @@
 			</div>
 		</div>
 
+		<!-- Sign-in (ADR 0006): shown when the page has no valid sign-in key -->
+		<div class="modal-backdrop signin-backdrop" id="signinModal" hidden>
+			<div class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="signinTitle">
+				<div class="modal-head"><div class="title" id="signinTitle" data-i18n="signin.title">Kanbash 로그인</div></div>
+				<p class="lead-text" id="signinBody" data-i18n-html="signin.body">Kanbash 폴더에서 <code>npm run url</code>을 실행하고, 나온 링크를 여세요.</p>
+			</div>
+		</div>
+
 		<!-- Menu of one pane's secondary actions (opened by the pane head's ⋯) -->
 		<div class="menu menu-pane" id="paneMenu" role="menu" hidden></div>
 		<div class="menu menu-pane" id="colMenu" role="menu" hidden></div>
@@ -447,6 +469,7 @@
 		<script src="/vendor/addon-fit.js"></script>
 		<script src="/i18n.js"></script>
 		<script src="/app.js"></script>
+		<script src="/term-links.js"></script>
 		<script src="/office-world.js"></script>
 		<script src="/office.js"></script>
 	</body>

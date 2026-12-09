@@ -6,7 +6,7 @@
 	--border: #e2e2df;
 	--fg: #18181b;
 	--fg-2: #52525b;
-	--fg-3: #8a8a93;
+	--fg-3: #6b6b73;
 	--accent: #18181b;
 	--accent-fg: #ffffff;
 	--working: #2563eb;
@@ -86,6 +86,7 @@
 	--office-beak: #f0a11a;
 	--office-dino-belly: #fbf0d6;
 	--radius: 8px;
+	--edge-shadow: rgba(0, 0, 0, 0.12);
 	font-family:
 		-apple-system,
 		BlinkMacSystemFont,
@@ -105,7 +106,7 @@
 		--border: #2e2e33;
 		--fg: #ececee;
 		--fg-2: #b4b4bb;
-		--fg-3: #7c7c85;
+		--fg-3: #8e8e97;
 		--accent: #ececee;
 		--accent-fg: #111113;
 		--working-bg: #16223d;
@@ -156,6 +157,7 @@
 		--office-parrot-wing: #2b6ea6;
 		--office-beak: #d8921a;
 		--office-dino-belly: #d8ccb0;
+		--edge-shadow: rgba(0, 0, 0, 0.5);
 	}
 }
 * {
@@ -167,6 +169,13 @@ body {
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
+}
+/* UX9: Korean breaks between words, not inside one ("있습/니다"); a very long token may still break anywhere. */
+html:lang(ko) body,
+html:lang(ko) .card-name,
+html:lang(ko) .ask-body {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
 }
 button,
 input,
@@ -298,6 +307,28 @@ textarea {
 	padding: 8px 16px;
 	background: var(--failed-bg);
 	color: var(--failed);
+}
+/* UX13: no server: the data on screen may be stale and cannot change */
+/* UX23: no search match */
+.search-empty {
+	margin: 48px auto;
+	text-align: center;
+	color: var(--fg-2);
+}
+.search-empty p {
+	margin: 0 0 12px;
+}
+/* UX20: one line, cut with an ellipsis */
+.inbox-where {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+body.offline .board,
+body.offline .office,
+body.offline .drawer,
+body.offline #inboxList {
+	opacity: 0.5;
 }
 
 /* board */
@@ -621,6 +652,14 @@ textarea {
 	color: var(--failed);
 	min-height: 18px;
 	font-size: 12px;
+}
+/* UX25: a message under its own field; no space kept while it is empty */
+.field-error {
+	display: block;
+	min-height: 0;
+}
+.input[aria-invalid='true'] {
+	border-color: var(--failed);
 }
 .row {
 	display: flex;
@@ -1309,6 +1348,10 @@ tr.sub-more td {
 .modal.narrow {
 	width: min(640px, 94vw);
 }
+/* Sign-in (ADR 0006): above every panel and menu, since nothing works without it */
+.signin-backdrop {
+	z-index: 100;
+}
 .lead-text {
 	margin: 0 0 12px;
 	line-height: 1.55;
@@ -1364,6 +1407,7 @@ table.list td:nth-child(2) {
 	font: inherit;
 	font-size: 12px;
 	cursor: pointer;
+	white-space: nowrap;
 }
 .seg-btn + .seg-btn {
 	border-left: 1px solid var(--border);
@@ -1445,8 +1489,10 @@ body.popout .term-panel {
 	white-space: nowrap;
 }
 .topbar #filter {
-	flex: 0 1 220px;
-	min-width: 110px;
+	/* A wrapping row wraps before it shrinks: the basis is small and the field grows into free space. */
+	flex: 1 1 120px;
+	max-width: 220px;
+	min-width: 90px;
 }
 .settings .seg {
 	align-self: flex-start;
@@ -1500,6 +1546,12 @@ body.popout .term-panel {
 	color: var(--fg-3);
 }
 .cfile {
+	width: 100%;
+	border: 0;
+	background: none;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
 	display: grid;
 	grid-template-columns: 18px minmax(0, 1fr) auto;
 	gap: 8px;
@@ -2438,7 +2490,17 @@ body.resizing {
 	width: 100%;
 	margin-bottom: 12px;
 }
-#askRemember {
+#askRemember,
+#askChecks {
+	margin-bottom: 12px;
+}
+/* UX4: the input's label is visible, above it */
+.ask-label,
+#askFields label {
+	margin-bottom: 4px;
+}
+.ask-field {
+	width: 100%;
 	margin-bottom: 12px;
 }
 
@@ -2644,6 +2706,34 @@ details.adv > summary:focus-visible {
 }
 .filter-row + .board {
 	top: 44px;
+}
+/* UX11: a shadow at the edge where more columns hide (positioned by syncBoardEdges) */
+.board-edge {
+	position: absolute;
+	width: 14px;
+	pointer-events: none;
+	z-index: 1;
+}
+.board-edge.left {
+	background: linear-gradient(to right, var(--edge-shadow), transparent);
+}
+.board-edge.right {
+	background: linear-gradient(to left, var(--edge-shadow), transparent);
+}
+/* UX11: on a narrow screen, Agents, Messages and Shortcuts move into the ⋯ menu so New task stays at the right end. */
+.narrow-only {
+	display: none;
+}
+/* Above 1240 px the English top bar fits on one row with every button. */
+@media (max-width: 1240px) {
+	.narrow-only {
+		display: flex;
+	}
+	#btnAgents,
+	#btnComms,
+	#btnHelp {
+		display: none;
+	}
 }
 .agent-toggles {
 	display: flex;
@@ -2862,6 +2952,13 @@ details.adv > summary:focus-visible {
 }
 .tpl-purpose {
 	margin: -6px 0 10px;
+}
+/* T3: the line that says what a template sets */
+.tpl-sum {
+	color: var(--fg-2);
+}
+.tpl-auto {
+	font-size: 11px;
 }
 .save-tpl {
 	margin-right: auto;
