@@ -125,11 +125,12 @@ const keyHeaders = (json) => ({ 'X-Kanbash-Key': signKey(), ...(json ? { 'Conten
 /** A 401 from the board: the key expired or the token was rotated. Another tab may have stored a newer key. */
 function keyRefused(sent) {
 	if (signKey() === sent) localStorage.removeItem(KEY_ITEM);
-	showSignIn(true);
+	if (!signedOut()) showSignIn(true); // UX24: a screen already up keeps its reason (an expired link)
 }
 
 async function api(path, opts = {}) {
-	await signedIn;
+	// UX24: without a key the board would only answer 401; the sign-in screen already says what to do.
+	if (!(await signedIn) && !signKey()) throw Object.assign(new Error(t('signin.title')), { data: { code: 'signin' } });
 	const key = signKey();
 	let res;
 	try {

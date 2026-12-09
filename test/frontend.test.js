@@ -609,6 +609,12 @@ test('sign-in: a link that failed says it expired; signed out, the board stops p
 	assert.match(i18nFns('en').t('signin.expired'), /^This sign-in link expired or was already used\. Run <code>npm run url<\/code> in the Kanbash folder and open the new link\.$/);
 	assert.match(fnSource('app.js', 'pollTick'), /if \(signedOut\(\)\) return;/);
 	assert.match(read('app.js'), /showSignIn\(true, signinBodyKey\(code \|\| token\)\)/);
+	// Browser check: the first 401 replaced the expired text; signed out without a key, api() sends nothing.
+	let shown = 0;
+	const { keyRefused } = sandbox('app.js', ['keyRefused'], { KEY_ITEM: 'k', signKey: () => '', localStorage: { removeItem() {} }, signedOut: () => true, showSignIn: () => shown++ }).__fns;
+	keyRefused('');
+	assert.equal(shown, 0, 'a screen already up keeps its reason');
+	assert.match(fnSource('app.js', 'api'), /if \(!\(await signedIn\) && !signKey\(\)\) throw/);
 });
 
 test('small gaps: ? opens the shortcuts; a bad model name marks the model field (UX25)', () => {
