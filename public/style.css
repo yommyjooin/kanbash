@@ -86,6 +86,7 @@
 	--office-beak: #f0a11a;
 	--office-dino-belly: #fbf0d6;
 	--radius: 8px;
+	--edge-shadow: rgba(0, 0, 0, 0.12);
 	font-family:
 		-apple-system,
 		BlinkMacSystemFont,
@@ -156,6 +157,7 @@
 		--office-parrot-wing: #2b6ea6;
 		--office-beak: #d8921a;
 		--office-dino-belly: #d8ccb0;
+		--edge-shadow: rgba(0, 0, 0, 0.5);
 	}
 }
 * {
@@ -2672,6 +2674,32 @@ details.adv > summary:focus-visible {
 }
 .filter-row + .board {
 	top: 44px;
+}
+/* UX11: a shadow at the edge where more columns hide (positioned by syncBoardEdges) */
+.board-edge {
+	position: absolute;
+	width: 14px;
+	pointer-events: none;
+	z-index: 1;
+}
+.board-edge.left {
+	background: linear-gradient(to right, var(--edge-shadow), transparent);
+}
+.board-edge.right {
+	background: linear-gradient(to left, var(--edge-shadow), transparent);
+}
+/* UX11: below 1100 px, Agents and Messages move into the ⋯ menu so New task stays at the right end. */
+.narrow-only {
+	display: none;
+}
+@media (max-width: 1100px) {
+	.narrow-only {
+		display: flex;
+	}
+	#btnAgents,
+	#btnComms {
+		display: none;
+	}
 }
 .agent-toggles {
 	display: flex;

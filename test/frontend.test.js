@@ -460,3 +460,13 @@ test('changesMinWidth: a Changes pane keeps 320 px, also inside nested row split
 	assert.equal(changesMinWidth(row(leaf('t1'), row(leaf('t2'), leaf('t3')))), 0, 'terminals only: no minimum');
 	assert.equal(changesMinWidth({ t: 'split', dir: 'col', a: leaf('t1'), b: leaf('c') }), 320);
 });
+
+test('narrow top bar: Agents and Messages move into ⋯ below 1100 px; the board edges get a shadow token (UX11)', () => {
+	const css = read('style.css');
+	assert.match(css, /@media \(max-width: 1100px\) \{\s*\.narrow-only \{\s*display: flex;\s*\}\s*#btnAgents,\s*#btnComms \{\s*display: none;/);
+	const html = read('index.html');
+	assert.match(html, /id="moreAgents"/);
+	assert.match(html, /id="moreComms"/);
+	assert.match(css, /--edge-shadow:[^;]+;[\s\S]*prefers-color-scheme: dark[\s\S]*--edge-shadow:/, 'light and dark values');
+	assert.match(fnSource('app.js', 'syncBoardEdges'), /scrollLeft/);
+});

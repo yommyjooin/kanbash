@@ -138,6 +138,8 @@ Two In Review numbers in the top bar:
 
 ### Filter row
 
+Below 1100 px the top bar moves Agents and Messages into its ⋯ menu, so New task stays at the right end. When columns do not fit, a shadow marks the board side where more columns are.
+
 The row sits under the top bar, in the Board view. The search box stays in the top bar.
 
 | Control | What it does |

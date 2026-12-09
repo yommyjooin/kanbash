@@ -683,6 +683,7 @@ function renderBoard() {
 	}
 	$('#counts').innerHTML = topCountsHtml(cards);
 	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
+	syncBoardEdges();
 }
 
 /** UX2: the top bar chips count the cards shown (filters apply); the In Review button counts items (renderInbox). */
@@ -3630,6 +3631,20 @@ $('#panelSplitter').addEventListener('mousedown', (e) => {
 	window.addEventListener('mouseup', up);
 });
 window.addEventListener('resize', () => requestAnimationFrame(fitAll));
+/** UX11: shows a shadow on each side of the board where columns are scrolled out of sight. */
+function syncBoardEdges() {
+	const b = $('#board');
+	const l = $('#boardEdgeL');
+	const r = $('#boardEdgeR');
+	const off = b.hidden || !b.clientWidth;
+	l.hidden = off || b.scrollLeft <= 1;
+	r.hidden = off || b.scrollLeft + b.clientWidth >= b.scrollWidth - 1;
+	for (const e of [l, r]) Object.assign(e.style, { top: b.offsetTop + 'px', height: b.clientHeight + 'px' });
+	l.style.left = b.offsetLeft + 'px';
+	r.style.left = b.offsetLeft + b.clientWidth - 14 + 'px';
+}
+$('#board').addEventListener('scroll', syncBoardEdges, { passive: true });
+new ResizeObserver(syncBoardEdges).observe($('#board'));
 
 // ---------- global shortcuts ----------
 document.addEventListener(
@@ -4701,14 +4716,24 @@ const setMenu = (id, btn, open) => {
 	$('#' + id).hidden = !open;
 	$('#' + btn).setAttribute('aria-expanded', String(open));
 };
-$('#btnAgents').addEventListener('click', () => {
-	const open = $('#agentsMenu').hidden;
+function toggleAgentsMenu(open = $('#agentsMenu').hidden) {
 	setMenu('moreMenu', 'btnMore', false);
 	setMenu('agentsMenu', 'btnAgents', open);
 	if (open) {
 		renderAgentsMenu();
 		loadAgents();
 	}
+}
+$('#btnAgents').addEventListener('click', () => toggleAgentsMenu());
+// UX11: the narrow top bar's copies in the ⋯ menu.
+$('#moreAgents').addEventListener('click', () => {
+	toggleAgentsMenu(true);
+	const first = $('#agentsMenu').querySelector('button, [tabindex]');
+	if (first) first.focus();
+});
+$('#moreComms').addEventListener('click', () => {
+	setMenu('moreMenu', 'btnMore', false);
+	$('#btnComms').click();
 });
 $('#btnMore').addEventListener('click', () => {
 	setMenu('agentsMenu', 'btnAgents', false);

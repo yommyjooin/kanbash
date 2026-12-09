@@ -32,6 +32,9 @@
 			<div class="menu-wrap">
 				<button class="btn icon" id="btnMore" aria-haspopup="true" aria-expanded="false" data-i18n-title="top.more" title="더 보기" data-i18n-aria-label="top.more" aria-label="더 보기">⋯</button>
 				<div class="menu menu-more" id="moreMenu" hidden>
+					<button type="button" class="menu-item narrow-only" id="moreAgents" data-i18n="top.agents">에이전트</button>
+					<button type="button" class="menu-item narrow-only" id="moreComms" data-i18n="top.comms">메시지</button>
+					<div class="menu-sep narrow-only"></div>
 					<label class="toggle" data-i18n-title="top.groupRepoTip" title="같은 저장소의 세션(워크트리 포함)을 한 묶음으로 보여 줍니다"><input type="checkbox" id="groupRepo" /> <span data-i18n="top.groupRepo">저장소별 묶기</span></label>
 					<label class="toggle" data-i18n-title="top.showArchivedTip" title="보관한 카드도 보드에 표시합니다"><input type="checkbox" id="showArchived" /> <span data-i18n="top.showArchived">보관함 포함</span></label>
 					<div class="menu-sep"></div>
@@ -59,6 +62,8 @@
 					<span class="muted small" id="filterCount" role="status"></span>
 				</div>
 				<main class="board" id="board"></main>
+				<div class="board-edge left" id="boardEdgeL" aria-hidden="true" hidden></div>
+				<div class="board-edge right" id="boardEdgeR" aria-hidden="true" hidden></div>
 				<!-- Phase G2: the same cards as a walkable office (public/office-world.js, public/office.js) -->
 				<section class="office" id="office" tabindex="0" hidden data-i18n-aria-label="office.label" aria-label="오피스: 방향키로 움직입니다">
 					<canvas aria-hidden="true"></canvas>
