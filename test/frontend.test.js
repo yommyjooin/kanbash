@@ -549,3 +549,14 @@ test('side panels: Esc or ✕ returns the focus to the opener; R opens In Review
 	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r'\]/);
 	assert.match(fnSource('app.js', 'renderHelp'), /row\('r', 'help\.inbox'\)/, 'the help lists R');
 });
+
+test('drawer tabs are a tablist: tabs control their panels, one is selected, arrows move (UX18)', () => {
+	const html = read('index.html');
+	assert.match(html, /id="dTabs" role="tablist"/);
+	for (const tab of ['overview', 'spec', 'agents', 'timeline', 'changes']) {
+		assert.match(html, new RegExp(`role="tab" id="tabbtn-${tab}" aria-controls="tab-${tab}" aria-selected="(true|false)"`));
+		assert.match(html, new RegExp(`id="tab-${tab}" role="tabpanel" aria-labelledby="tabbtn-${tab}"`));
+	}
+	assert.match(fnSource('app.js', 'showTab'), /aria-selected', String\(on\)[\s\S]*tabIndex = on \? 0 : -1/);
+	assert.match(read('app.js'), /\{ ArrowRight: at \+ 1, ArrowLeft: at - 1, Home: 0, End: tabs\.length - 1 \}/);
+});

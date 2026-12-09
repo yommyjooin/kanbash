@@ -97,18 +97,18 @@
 						<div class="drawer-actions" id="dActions"></div>
 						<button class="btn icon" id="dClose" data-i18n-title="drawer.closeTip" title="닫기 (Esc)" data-i18n-aria-label="drawer.closeTip" aria-label="Close (Esc)">✕</button>
 					</div>
-					<nav class="tabs" id="dTabs">
-						<button data-tab="overview" class="active" data-i18n="drawer.tabOverview">개요</button>
-						<button data-tab="spec" data-i18n="spec.tab">해야 할 일 · 완료 조건</button>
-						<button data-tab="agents" data-i18n="drawer.tabAgents">에이전트 · 통신</button>
-						<button data-tab="timeline" data-i18n="drawer.tabTimeline">타임라인</button>
-						<button data-tab="changes"><span data-i18n="drawer.tabChanges">변경 사항</span> <span class="tab-count" id="dChangesCount"></span></button>
+					<nav class="tabs" id="dTabs" role="tablist" data-i18n-aria-label="drawer.tabs" aria-label="카드 정보">
+						<button type="button" role="tab" id="tabbtn-overview" aria-controls="tab-overview" aria-selected="true" data-tab="overview" class="active" data-i18n="drawer.tabOverview">개요</button>
+						<button type="button" role="tab" id="tabbtn-spec" aria-controls="tab-spec" aria-selected="false" tabindex="-1" data-tab="spec" data-i18n="spec.tab">해야 할 일 · 완료 조건</button>
+						<button type="button" role="tab" id="tabbtn-agents" aria-controls="tab-agents" aria-selected="false" tabindex="-1" data-tab="agents" data-i18n="drawer.tabAgents">에이전트 · 통신</button>
+						<button type="button" role="tab" id="tabbtn-timeline" aria-controls="tab-timeline" aria-selected="false" tabindex="-1" data-tab="timeline" data-i18n="drawer.tabTimeline">타임라인</button>
+						<button type="button" role="tab" id="tabbtn-changes" aria-controls="tab-changes" aria-selected="false" tabindex="-1" data-tab="changes"><span data-i18n="drawer.tabChanges">변경 사항</span> <span class="tab-count" id="dChangesCount"></span></button>
 					</nav>
-					<section class="tab-body scroll" id="tab-overview"></section>
-					<section class="tab-body scroll" id="tab-spec" hidden></section>
-					<section class="tab-body scroll" id="tab-agents" hidden></section>
-					<section class="tab-body scroll" id="tab-timeline" hidden></section>
-					<section class="tab-body scroll" id="tab-changes" hidden></section>
+					<section class="tab-body scroll" id="tab-overview" role="tabpanel" aria-labelledby="tabbtn-overview" tabindex="0"></section>
+					<section class="tab-body scroll" id="tab-spec" role="tabpanel" aria-labelledby="tabbtn-spec" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-agents" role="tabpanel" aria-labelledby="tabbtn-agents" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-timeline" role="tabpanel" aria-labelledby="tabbtn-timeline" tabindex="0" hidden></section>
+					<section class="tab-body scroll" id="tab-changes" role="tabpanel" aria-labelledby="tabbtn-changes" tabindex="0" hidden></section>
 				</aside>
 			</div>
 

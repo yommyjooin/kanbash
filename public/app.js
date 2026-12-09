@@ -1567,11 +1567,28 @@ $('#dTabs').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tab]');
 	if (b) showTab(b.dataset.tab);
 });
+// UX18: a tablist; arrows, Home and End move between tabs and open them (automatic activation).
+$('#dTabs').addEventListener('keydown', (e) => {
+	const tabs = [...$('#dTabs').querySelectorAll('[role="tab"]')].filter((b) => b.offsetParent);
+	const at = tabs.indexOf(document.activeElement);
+	if (at < 0) return;
+	const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+	if (to === undefined) return;
+	e.preventDefault();
+	const b = tabs[(to + tabs.length) % tabs.length];
+	showTab(b.dataset.tab);
+	b.focus();
+});
 function showTab(tab) {
 	activeTab = tab;
 	$('#dTabs')
-		.querySelectorAll('button')
-		.forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+		.querySelectorAll('[role="tab"]')
+		.forEach((b) => {
+			const on = b.dataset.tab === tab;
+			b.classList.toggle('active', on);
+			b.setAttribute('aria-selected', String(on));
+			b.tabIndex = on ? 0 : -1;
+		});
 	for (const t of ['overview', 'spec', 'agents', 'timeline', 'changes']) $('#tab-' + t).hidden = t !== tab;
 	const c = cardByKey(detailKey);
 	if (!c) return;
