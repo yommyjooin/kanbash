@@ -173,6 +173,7 @@ async function buildBoard() {
 		if (!c.labels || !c.labels.length) c.labels = bc.labels || [];
 		if (h.alive && c.column === 'done') c.column = 'idle';
 		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
+		if (c.restColumn) c.restColumn = h.alive ? (c.restColumn === 'done' ? 'idle' : c.restColumn) : 'done';
 	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
@@ -315,7 +316,8 @@ function reviewItems(cards, s) {
 		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
 		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
 		else if (c.needs.length && !working) c.column = 'needs';
-		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
+		// Every item marked done: out of In Review, to the column the provider gives without items (CR-34).
+		else if (c.column === 'needs') c.column = c.restColumn || (c.live === true ? 'idle' : 'done');
 		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
 		// Latest "Mark reviewed" on this card: the card shows a check mark while nothing new came after it.
 		const mine = Object.entries(s.dismissed).filter(([id]) => id.startsWith(c.key + ':')).map(([, at]) => at);

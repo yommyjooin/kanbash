@@ -104,3 +104,25 @@ test('CR-36: a sessions file whose procStart is not its pid start time makes the
 	assert.deepEqual([by(SID).live, by(SID).column], [false, 'done'], 'the pid now runs another process');
 	assert.deepEqual([by(OK).live, by(OK).column], [true, 'idle']);
 });
+
+test('CR-34: Mark reviewed returns an observed card to the column its provider gives (Idle), not Done', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const b = await startBoard();
+	t.after(() => b.stop());
+	await b.req('GET', '/api/board'); // records reviewSince
+	await wait(50);
+	const CX = 'cccccccc-dddd-4eee-8fff-000000000003';
+	const ev = (payload) => ({ timestamp: iso(), type: 'event_msg', payload });
+	codexRollout(b.codexHome, CX, [
+		{ timestamp: iso(), type: 'session_meta', payload: { id: CX, cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli' } },
+		ev({ type: 'task_started', turn_id: 't1' }),
+		ev({ type: 'user_message', message: 'deploy' }),
+		ev({ type: 'task_complete', turn_id: 't1', last_agent_message: 'needs input: which environment?' }),
+	]);
+	const key = `codex:${CX}`;
+	let x = await until(b, (x) => (x.cards.find((c) => c.key === key) || {}).column === 'needs');
+	assert.equal(x.cards.find((c) => c.key === key).restColumn, 'idle');
+	assert.equal((await b.req('POST', `/api/cards/${encodeURIComponent(key)}/done`)).status, 200);
+	x = (await b.req('GET', '/api/board')).body;
+	assert.equal(x.cards.find((c) => c.key === key).column, 'idle', 'a recent session with nothing to review is Idle');
+});
