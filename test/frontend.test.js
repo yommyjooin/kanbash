@@ -198,7 +198,7 @@ test('i18n: every server error code that reaches the UI has KO and EN text (CR-4
 	const OWN_TEXT = ['rm-refused', 'cli', 'editor-missing', 'no-auth'];
 	// Codes the scan below cannot see (set from a variable).
 	const EXTRA = ['parse', 'claude-not-found'];
-	const files = [path.join(__dirname, '..', 'server.js'), ...fs.readdirSync(path.join(__dirname, '..', 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, '..', 'lib', f))];
+	const files = [path.join(__dirname, '..', 'server.js'), ...['lib', 'lib/routes'].flatMap((d) => fs.readdirSync(path.join(__dirname, '..', d)).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, '..', d, f)))];
 	const found = new Set(EXTRA);
 	for (const f of files) {
 		const src = fs.readFileSync(f, 'utf8');

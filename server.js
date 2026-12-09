@@ -35,12 +35,13 @@ const events = require('./lib/events');
 const hookconfig = require('./lib/hookconfig');
 const hosted = require('./lib/hosted');
 const messages = require('./lib/messages');
-const mcp = require('./lib/mcp');
 const mcpconfig = require('./lib/mcpconfig');
 const peerProc = require('./lib/peer');
 const panes = require('./lib/panes');
 const signin = require('./lib/signin');
-const APP_VERSION = require('./package.json').version;
+const { send, sameOrigin, readBody, decode, notFound } = require('./lib/http');
+const router = require('./lib/router');
+const routes = require('./lib/routes');
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir, claudeTrusts } = require('./lib/repos');
 const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
@@ -61,8 +62,6 @@ const PORT_TRIES = 20;
 const HOST = '127.0.0.1';
 const TOKEN = loadToken();
 const EVENTS_TOKEN = events.loadEventsToken(store.DIR); // the agent token: /api/events and /mcp only (S1, S2)
-const PUBLIC = path.join(__dirname, 'public');
-const MODULES = path.join(__dirname, 'node_modules');
 
 // The token survives restarts (file mode 0600), so a bookmarked board keeps working under launchd.
 function loadToken() {
@@ -76,25 +75,6 @@ function loadToken() {
 	fs.writeFileSync(file, t, { mode: 0o600 });
 	return t;
 }
-
-// Served without a sign-in key, like STATIC: browsers fetch the manifest and its icons without credentials (Phase 6a).
-// Nothing here is private. /favicon.ico stays behind the key; a probe without it gets only an HMAC proof (CR-05).
-const OPEN_FILES = {
-	'/manifest.webmanifest': [path.join(PUBLIC, 'manifest.webmanifest'), 'application/manifest+json'],
-	...Object.fromEntries(['icon-192', 'icon-512', 'maskable-512', 'apple-touch-icon', 'favicon-32'].map((n) => [`/icons/${n}.png`, [path.join(PUBLIC, 'icons', `${n}.png`), 'image/png']])),
-};
-
-const STATIC = {
-	'/': [path.join(PUBLIC, 'index.html'), 'text/html'],
-	'/app.js': [path.join(PUBLIC, 'app.js'), 'text/javascript'],
-	'/i18n.js': [path.join(PUBLIC, 'i18n.js'), 'text/javascript'],
-	'/office-world.js': [path.join(PUBLIC, 'office-world.js'), 'text/javascript'],
-	'/office.js': [path.join(PUBLIC, 'office.js'), 'text/javascript'],
-	'/style.css': [path.join(PUBLIC, 'style.css'), 'text/css'],
-	'/vendor/xterm.js': [path.join(MODULES, '@xterm/xterm/lib/xterm.js'), 'text/javascript'],
-	'/vendor/xterm.css': [path.join(MODULES, '@xterm/xterm/css/xterm.css'), 'text/css'],
-	'/vendor/addon-fit.js': [path.join(MODULES, '@xterm/addon-fit/lib/addon-fit.js'), 'text/javascript'],
-};
 
 // ---------- board assembly ----------
 let lastBoard = { cards: [], edges: [], at: null };
@@ -729,60 +709,7 @@ function draftTask(text) {
 }
 
 // ---------- HTTP ----------
-// The cookie from before ADR 0006: only /api/signin reads it, once, to trade it for a key.
-function cookieToken(req) {
-	const m = /(?:^|;\s*)cb_token=([a-f0-9]+)/.exec(req.headers.cookie || '');
-	return m && m[1];
-}
-function sameOrigin(req) {
-	const origin = req.headers.origin;
-	return !origin || origin === `http://${req.headers.host}`;
-}
-function send(res, code, body, type = 'application/json') {
-	res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-	res.end(type === 'application/json' ? JSON.stringify(body) : body);
-}
-const BODY_MAX = 1e6;
 const CONTROL_CHAR = /[\x00-\x1f\x7f-\x9f]/;
-const httpError = (status, code, msg) => Object.assign(new Error(msg), { status, code });
-/**
- * The request body as JSON: {} when empty, null when it is not JSON. Rejects with 413 over BODY_MAX bytes, and when
- * the client aborts (CR-39): the error boundary answers, so no caller waits for a body that never ends.
- */
-function readBody(req) {
-	return new Promise((resolve, reject) => {
-		const parts = [];
-		let size = 0;
-		let over = false;
-		req.on('data', (d) => {
-			if (over) return;
-			size += d.length;
-			if (size <= BODY_MAX) return parts.push(d);
-			over = true;
-			req.pause();
-			reject(httpError(413, 'too-large', `request body over ${BODY_MAX} bytes`));
-		});
-		req.on('end', () => {
-			if (over) return;
-			const b = Buffer.concat(parts).toString('utf8');
-			try {
-				resolve(b ? JSON.parse(b) : {});
-			} catch {
-				resolve(null);
-			}
-		});
-		req.on('error', reject);
-		req.on('close', () => !req.complete && reject(httpError(400, 'aborted', 'the request was aborted')));
-	});
-}
-/** A path parameter, decoded; a malformed % escape is the client's error (400), not the board's (CR-39). */
-function decode(s) {
-	try {
-		return decodeURIComponent(s);
-	} catch {
-		throw httpError(400, 'bad-path', 'malformed % escape in the path');
-	}
-}
 function cleanList(v) {
 	return (Array.isArray(v) ? v : String(v || '').split('\n'))
 		.map((x) => String(x).replace(/^\s*[-*]\s*/, '').trim())
@@ -810,7 +737,6 @@ function urlOf(req) {
 		return null;
 	}
 }
-const usedCodes = new Map(); // one-time sign-in codes already taken: nonce -> expiry (lib/signin.js)
 /**
  * The sign-in key (ADR 0006) in the X-Kanbash-Key header. The `k` query only where a browser cannot set a header:
  * EventSource (/api/stream) and WebSocket (/pty). The cookie opens nothing but /api/signin.
@@ -832,101 +758,27 @@ const server = http.createServer((req, res) =>
 		send(res, status, { error: String((e && e.message) || e), code: e && e.code });
 	}),
 );
+/**
+ * The one dispatcher (CR-40): Host check, then the route from the table (lib/routes/), then 405 for a strict path, then
+ * the sign-in key and the same-origin check for every route that is not open, then the route, else 404.
+ */
 async function route(req, res) {
 	if (!goodHost(req)) return send(res, 421, { error: 'bad host' });
 	// A change a request made shows in the next poll: the answer goes out after the change (CR-19).
 	if (req.method !== 'GET') res.on('finish', () => boardGen++);
 	const url = urlOf(req);
 	if (!url) return send(res, 400, { error: 'bad url' });
-	if (url.pathname === '/api/events') return eventsRoute(req, res);
-	if (url.pathname === '/mcp') return mcpRoute(req, res);
-	if (url.pathname === '/api/signin') return signinRoute(req, res);
-	// The page, its scripts and icons hold no secret and no data (ADR 0006): the page signs itself in.
-	const file = OPEN_FILES[url.pathname] || STATIC[url.pathname];
-	if (req.method === 'GET' && file) return fs.readFile(file[0], (err, data) => (err ? send(res, 404, 'not found', 'text/plain') : send(res, 200, data, file[1])));
-	// "Is our board on this port?" without a key (CR-05): only a holder of the token can answer the nonce.
-	if (req.method === 'GET' && url.pathname === '/favicon.ico' && req.headers[signin.PROBE_HEADER] && !keyOk(req, url)) {
-		const proof = signin.proof(TOKEN, req.headers[signin.PROBE_HEADER]);
-		if (!proof) return send(res, 400, { error: 'bad probe' });
-		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION, [signin.PROOF_HEADER]: proof });
-		return res.end();
-	}
-	if (!keyOk(req, url, req.method === 'GET' && url.pathname === '/api/stream')) return send(res, 401, { error: 'Sign in: run `npm run url` and open the link.', code: 'signin' });
+	const hit = router.match(ROUTES, req, url);
+	const strict = !hit && router.strictOn(ROUTES, url.pathname);
+	if (strict) return send(res, 405, strict.notAllowed);
+	if (hit && hit.route.auth === 'open') return hit.route.handler({ req, res, url, params: hit.params });
+	if (!keyOk(req, url, !!(hit && hit.route.keyInQuery))) return send(res, 401, { error: 'Sign in: run `npm run url` and open the link.', code: 'signin' });
 	if (req.method !== 'GET' && !sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
-
-	// The desktop app (ADR 0002 rule 5) compares this with its own version and restarts a service it installed.
-	if (url.pathname === '/favicon.ico') {
-		res.writeHead(204, { 'Content-Type': 'image/x-icon', 'Cache-Control': 'no-store', 'X-Kanbash-Version': APP_VERSION });
-		return res.end();
-	}
+	if (hit) return hit.route.handler({ req, res, url, params: hit.params });
 	await api(req, res, url);
 }
 
-/**
- * POST /api/signin (ADR 0006): { code } (a one-time code), { token } (an old ?t= bookmark), or a cb_token cookie
- * from before ADR 0006, once. Answers 200 { key, expires } or 401. A request with the cookie always gets it deleted.
- */
-async function signinRoute(req, res) {
-	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
-	if (!sameOrigin(req)) return send(res, 403, { error: 'cross-origin' });
-	const b = (await readBody(req)) || {};
-	const cookie = cookieToken(req);
-	const ok =
-		(typeof b.code === 'string' && signin.takeCode(TOKEN, b.code, usedCodes)) ||
-		(typeof b.token === 'string' && signin.same(b.token, TOKEN)) ||
-		(!!cookie && signin.same(cookie, TOKEN));
-	const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
-	if (/(?:^|;\s*)cb_token=/.test(req.headers.cookie || '')) headers['Set-Cookie'] = 'cb_token=; Max-Age=0; Path=/';
-	const key = ok ? signin.mintKey(TOKEN) : null;
-	res.writeHead(ok ? 200 : 401, headers);
-	res.end(JSON.stringify(ok ? { key, expires: new Date(signin.keyExpiry(key)).toISOString() } : { error: 'This sign-in link has expired or was used. Run `npm run url` for a new one.', code: 'signin' }));
-}
-
-/**
- * POST /api/events from scripts/notify.js (Phase 3). Only the events token opens it (S1, S2); the board cookie and
- * browsers are refused. 401 without the token, 400 for a malformed event, 204 when recorded.
- */
-async function eventsRoute(req, res) {
-	if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
-	if (req.headers.origin) return send(res, 403, { error: 'not from a browser' });
-	if (!agentToken(req)) return send(res, 401, { error: 'events token required' });
-	const e = events.clean(await readBody(req));
-	if (!e) return send(res, 400, { error: 'agent, event and session are required' });
-	const changed = events.record(e);
-	res.writeHead(204).end();
-	// The column may change (waiting for approval, stopped): rebuild now so open boards hear of it at once.
-	if (changed) board().catch(() => {});
-}
-/** True when the request carries the agent token (`events-token`), never the board token (S1, S2). */
-function agentToken(req) {
-	const auth = String(req.headers.authorization || '');
-	const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
-	const want = Buffer.from(EVENTS_TOKEN);
-	return given.length === want.length && crypto.timingSafeEqual(given, want);
-}
-
-// ---------- /mcp: the board's tools for agents (Phase 4) ----------
-/**
- * POST /mcp: MCP streamable HTTP, JSON answers only (no event stream, no MCP session). Only the agent token opens it,
- * never from a browser. A tool call needs the X-Kanbash-Claim header that scripts/mcp-stdio.js sends; the board checks
- * it against the calling process (identify, ADR 0003) and refuses it with 403. Tool arguments never name the caller (S3).
- */
-async function mcpRoute(req, res) {
-	if (req.method !== 'POST') return send(res, 405, mcp.rpcError(null, -32000, 'POST only'));
-	if (req.headers.origin) return send(res, 403, mcp.rpcError(null, -32000, 'not from a browser'));
-	if (!agentToken(req)) return send(res, 401, mcp.rpcError(null, -32000, 'agent token required'));
-	const msg = await readBody(req);
-	if (!msg || Array.isArray(msg)) return send(res, 400, mcp.rpcError(null, -32700, 'one JSON-RPC message per request'));
-	const quick = mcp.local(msg);
-	if (quick === null) return res.writeHead(202).end();
-	if (quick !== undefined) return send(res, 200, quick);
-	const who = await identify(req);
-	if (who.error) return send(res, 403, { jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: who.error, data: who.code } });
-	// A caller that has gone (the shim gave up) must not have messages marked read or sent for it (review R4).
-	const gone = () => req.socket.destroyed;
-	send(res, 200, await mcp.handle(msg, (name, args) => callTool(who.card, name, args, gone)));
-}
-
+// ---------- /mcp: the board's tools for agents (Phase 4, lib/routes/agent.js) ----------
 const idCache = new Map(); // `${client pid}|${claim}` -> { at, key }: one agent calls many times in a row
 const missed = new Map(); // session id -> time of a rebuild that did not find it: no rebuild storm (review R4)
 /**
@@ -1086,16 +938,6 @@ function changedNow() {
 async function api(req, res, url) {
 	const p = url.pathname;
 	const M = req.method;
-	if (M === 'GET' && p === '/api/board') return send(res, 200, boardView(await boardForPoll()));
-	if (M === 'GET' && p === '/api/stream') {
-		// Server-sent "changed" after each hook event, so a waiting approval shows within a second, not at the next poll.
-		res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-		res.write(': connected\n\n');
-		const off = events.subscribe(() => setTimeout(() => res.write('data: changed\n\n'), 150));
-		const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-		req.on('close', () => (off(), clearInterval(ping)));
-		return;
-	}
 	let m;
 	if (M === 'GET' && (m = p.match(/^\/api\/cards\/([^/]+)\/detail$/))) {
 		const c = findCard(decode(m[1]));
@@ -1406,7 +1248,6 @@ async function api(req, res, url) {
 		if (b.sessionsScope !== undefined) store.setSettings({ sessionsScope: b.sessionsScope });
 		return send(res, 200, settingsView());
 	}
-	if (M === 'GET' && p === '/api/version') return send(res, 200, await claudeVersion());
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
 		const c = findCard(decode(m[1]));
@@ -2275,6 +2116,26 @@ const shownUrl = () => (process.stdout.isTTY ? signin.signInLink(PORT, TOKEN) : 
 async function ourBoardOn(port) {
 	return (await signin.probe(port, TOKEN)).ok;
 }
+
+// ---------- the route table (CR-40) ----------
+// What the route modules in lib/routes/ get from the board: its state, its lookups and the shared HTTP helpers.
+const ctx = {
+	TOKEN,
+	EVENTS_TOKEN,
+	keyOk,
+	send,
+	sameOrigin,
+	readBody,
+	decode,
+	notFound,
+	board,
+	boardForPoll,
+	boardView,
+	claudeVersion,
+	identify,
+	callTool,
+};
+const ROUTES = routes.table(ctx);
 
 let tries = 0;
 server.on('error', async (err) => {
