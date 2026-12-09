@@ -302,13 +302,13 @@ Agents can message each other and you through the board's own tools. Settings â†
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.
 - Mark reviewed on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
-- The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and checks the shim's claim against that process and its parents (ADR 0003), so a model cannot choose who it speaks as. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
+- The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and takes the session from that process and its parents (ADR 0003). The shim's claim is only a hint, so a model cannot choose who it speaks as, and `/clear` or `/resume` does not break the tools. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
 
 ## In Review sources
 
 1. `needs` in `~/.claude/jobs/<id>/state.json` (set by the daemon).
 2. An `AskUserQuestion` with no answer yet in the transcript.
-3. A `needs input:` line in the last assistant message, when the session is not working.
+3. A `needs input:` line in the last assistant message, when the session is not working. A line inside a code fence or a `>` quote does not count. A newer user message (the answer) removes it.
 4. Job state `blocked` with none of the above (shows the job detail).
 
 "Mark reviewed" hides an item. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a âœ“ until the session does something new.
