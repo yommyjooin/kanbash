@@ -2046,12 +2046,106 @@ body.resizing {
 	background: var(--surface-2);
 	color: var(--fg);
 }
-.label-edit {
-	display: flex;
-	gap: 6px;
+/* Label chip input (U14) */
+.label-input {
+	position: relative;
 }
-.label-edit .input {
-	flex: 1;
+.li-box {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	min-height: 40px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--surface);
+	cursor: text;
+}
+.li-box:focus-within {
+	outline: 2px solid var(--accent);
+	outline-offset: -1px;
+}
+.li-box .li-text:focus {
+	outline: 0;
+	box-shadow: none;
+}
+.li-text {
+	flex: 1 1 90px;
+	min-width: 90px;
+	height: 28px;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+}
+.chip.label.li-chip {
+	cursor: default;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	overflow: visible;
+	max-width: 100%;
+}
+.li-x {
+	border: 0;
+	background: none;
+	padding: 0 2px;
+	color: var(--fg-3);
+	cursor: pointer;
+	font-size: 14px;
+	line-height: 1;
+}
+.li-x:hover {
+	color: var(--fg);
+}
+.li-list {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: calc(100% + 2px);
+	z-index: 40;
+	max-height: 220px;
+	overflow-y: auto;
+	margin: 0;
+	padding: 4px;
+	list-style: none;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+}
+.li-opt {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 6px;
+	cursor: pointer;
+	font-size: 13px;
+}
+.li-opt:hover,
+.li-opt.active {
+	background: var(--surface-2);
+}
+.li-hint {
+	min-height: 0;
+}
+.li-hint:not(:empty) {
+	margin-top: 2px;
+	color: var(--failed);
+}
+.drawer-labels {
+	margin-top: 6px;
+}
+.drawer-labels .li-box {
+	min-height: 32px;
+	padding: 2px 6px;
+}
+.drawer-labels .li-text {
+	height: 24px;
+	font-size: 12px;
 }
 
 /* Settings → Worktrees (2a) */
@@ -2605,4 +2699,75 @@ details.adv > summary:focus-visible {
 }
 .pane-head[draggable='true'] {
 	cursor: grab;
+}
+
+/* Multi-select filter buttons and their checklist popover (U15) */
+.filter-btn {
+	max-width: 240px;
+	justify-content: flex-start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.filter-btn.on {
+	border-color: var(--fg);
+}
+.filter-pop {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 260px;
+	min-width: 0;
+}
+.filter-pop[hidden] {
+	display: none;
+}
+.fp-list {
+	max-height: 260px;
+	overflow-y: auto;
+}
+.fp-row {
+	flex-direction: row;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: 6px;
+	color: var(--fg);
+	font-size: 13px;
+	cursor: pointer;
+}
+.fp-row:hover,
+.fp-row:focus-within {
+	background: var(--surface-2);
+}
+.fp-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.fp-empty {
+	padding: 6px 8px;
+}
+.fp-clear {
+	align-self: flex-end;
+}
+
+/* Drawer actions (U16): one primary, two secondary, the ⋯ menu; the title keeps its space */
+.drawer-actions {
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+}
+.menu-group {
+	padding: 4px 8px 2px;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+#drawerMenu .menu-sep {
+	margin: 2px 0;
 }

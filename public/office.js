@@ -1035,10 +1035,8 @@ const Office = (() => {
 	/** The whiteboard's action: the board view with the repository filter set to this pod. */
 	function showRepoOnBoard(repo) {
 		setMainView('board');
-		const sel = document.getElementById('repoFilter');
-		if (![...sel.options].some((o) => o.value === repo)) return;
-		sel.value = repo;
-		sel.dispatchEvent(new Event('change'));
+		if (!boardRepos().some((r) => r.label === repo)) return;
+		setRepoFilter([repo]);
 	}
 
 	// ---------- HUD ----------

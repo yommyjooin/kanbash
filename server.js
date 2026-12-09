@@ -38,7 +38,7 @@ const mcpconfig = require('./lib/mcpconfig');
 const peerProc = require('./lib/peer');
 const APP_VERSION = require('./package.json').version;
 const { repoInfo, startDir, invalidate: invalidateRepos, isDir } = require('./lib/repos');
-const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli } = require('./lib/platform');
+const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
 function readText(f) {
@@ -183,6 +183,12 @@ async function buildBoard() {
 			jobId: bc.jobId || null,
 			name: bc.title,
 			cwd: bc.runCwd || bc.cwd,
+			// Same repository name as session cards (lib/collect.js), so filters and office pods group them together.
+			...(() => {
+				const w = bc.cwd && splitWorktree(bc.cwd);
+				const repo = w ? w.repo : bc.cwd || null;
+				return { repo, repoName: repo ? path.basename(repo) : null };
+			})(),
 			labels: bc.labels || [],
 			kind: 'board',
 			agent: (bc.options && bc.options.agent) || 'claude',

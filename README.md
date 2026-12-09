@@ -122,12 +122,12 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 | Control | What it does |
 | --- | --- |
 | Agent circles | One per agent on the board. Click one to hide or show that agent's cards. A dim circle is hidden |
-| Repository | "All repositories" or one repository |
-| Labels | "All labels" or one label |
-| Clear filters | Shown only while a filter is on. Resets agents, repository and label |
+| Repository | A button that opens a checklist. It has a search box, a count per repository and Clear. The button reads "Repository: All", "Repository: a, b" or "Repository: 3 selected" |
+| Labels | The same checklist for labels, most used first |
+| Clear filters | Shown only while a filter is on. Resets agents, repository and labels |
 | Showing n of m | Cards shown out of all cards on the board |
 
-The filters apply to the Office view too and are saved in the browser.
+Several values in one filter match any of them (OR). The filters together all apply (AND). Keys: arrows move, Space toggles a row, Esc closes. The filters apply to the Office view too and are saved in the browser.
 
 ### Office view
 
@@ -358,6 +358,8 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns |
 
+**Drawer actions.** The drawer shows one main button for the card's state: **Mark reviewed** (In Review), **Start…** (not started) or **Open terminal**. It shows at most two more: **Open terminal** and **Ask for a review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
+
 **Ask the other agent.** Card drawer → **Ask Claude** (on a Codex, opencode or Antigravity card; Codex when Claude is not installed) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 
 ## Desktop app
@@ -394,10 +396,10 @@ Free-text labels group cards without an issue tracker (for example a client, a t
 
 | Where | What |
 | --- | --- |
-| New task | "Labels" field, comma-separated |
-| Overview tab (card ⓘ) | Edit the list, then Save; an empty list clears it |
-| Card | Outlined chips; click one to filter by it, click again to clear |
-| Filter row | "All labels" list filters the board; with no labels yet it says where to add them |
+| New task | "Labels" chip input under Title. Type, then press Enter or comma. Pick a label the board already uses from the list (with its count), or "Create …". × or Backspace removes one |
+| Card drawer (card ⓘ) | The same chip input under the title. Each change saves at once |
+| Card | Outlined chips; click one to add it to the Labels filter, click again to take it out |
+| Filter row | "Labels" checklist filters the board; with no labels yet it says where to add them |
 
 Rules: at most 8 labels per card, each up to 32 characters, no commas; duplicates with other letter case are dropped. Labels live in `board.json` only, never in a repository or an agent's files. A backlog card's labels move to its session when it starts.
 
@@ -541,9 +543,9 @@ Top to bottom:
 
 1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
 2. **Templates**: Bug fix, Feature, Refactor, Investigate, Docs. A template fills empty fields only, in the interface language. Investigate also sets Mode to Read-only.
-3. Agent, repository, title, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
+3. Agent, repository, title, **labels**, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
 4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
-5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree), labels.
+5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree).
 
 | Mode | Claude | Codex | Antigravity |
 | --- | --- | --- | --- |

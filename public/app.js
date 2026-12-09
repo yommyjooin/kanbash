@@ -125,64 +125,149 @@ function cardByKey(key) {
 	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
 
-// Filter row (PM-F2): agents, repository, label. All kept across reloads; the search box stays in the top bar.
-// Label: one at a time; '' shows every card.
-let labelFilter = store.get('cb_label', '');
-const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
+// Filter row (PM-F2, U15): agents, repository, label. All kept across reloads; the search box stays in the top bar.
+// Repository and label take several values: any value of one filter matches (OR), the filters together all apply (AND).
+// A value stored by an older version is one string; it becomes a one-item list.
+const asList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : typeof v === 'string' && v ? [v] : []);
+let labelFilter = asList(store.get('cb_label', []));
+const lc = (x) => String(x).toLowerCase();
+const hasLabel = (c, l) => (c.labels || []).some((x) => lc(x) === lc(l));
 // Agents switched off. Storing the off ones keeps a newly seen agent visible.
 let agentOff = new Set(store.get('cb_agents_off', []));
-let repoFilter = store.get('cb_repo', '');
+let repoFilter = asList(store.get('cb_repo', []));
 const repoNameOf = (c) => c.repoName || short(c.cwd);
 const presentAgents = () => [...new Set([...Object.keys(AGENT_LABELS), ...(board.agents || [])])].filter((a) => (board.agents || []).includes(a));
-const filtersActive = () => !!(labelFilter || repoFilter || presentAgents().some((a) => agentOff.has(a)));
+const filtersActive = () => !!(labelFilter.length || repoFilter.length || presentAgents().some((a) => agentOff.has(a)));
 
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
 	const showArchived = $('#showArchived').checked;
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
-		if (labelFilter && !hasLabel(c, labelFilter)) return false;
+		if (labelFilter.length && !labelFilter.some((l) => hasLabel(c, l))) return false;
 		if (agentOff.has(c.agent)) return false;
-		if (repoFilter && repoNameOf(c) !== repoFilter) return false;
+		if (repoFilter.length && !repoFilter.includes(repoNameOf(c))) return false;
 		if (!q) return true;
 		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
 }
 
-/** The filter's options: every label on the board, case ignored, A–Z. Always shown, so the feature can be found. */
-function renderLabelFilter() {
+/** Every label on the board with its card count (archived cards only when shown); case ignored, first spelling wins. Most used first. */
+function boardLabels() {
 	const by = new Map();
-	for (const c of board.cards) for (const l of c.labels || []) if (!by.has(l.toLowerCase())) by.set(l.toLowerCase(), l);
-	if (labelFilter && !by.has(labelFilter.toLowerCase())) by.set(labelFilter.toLowerCase(), labelFilter);
-	const all = [...by.values()].sort((a, b) => a.localeCompare(b));
-	const sel = $('#labelFilter');
-	const html =
-		`<option value="">${esc(t('label.all'))}</option>` +
-		(all.length ? all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('') : `<option disabled>${esc(t('label.none'))}</option>`);
-	if (sel.dataset.html !== html) {
-		sel.innerHTML = html;
-		sel.dataset.html = html;
+	const showArchived = $('#showArchived').checked;
+	for (const c of board.cards) {
+		if (c.archived && !showArchived) continue;
+		for (const l of c.labels || []) {
+			const e = by.get(lc(l)) || { label: l, count: 0 };
+			e.count++;
+			by.set(lc(l), e);
+		}
 	}
-	sel.value = labelFilter;
+	return [...by.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
-function setLabelFilter(l) {
-	labelFilter = l || '';
-	store.set('cb_label', labelFilter);
+function boardRepos() {
+	const by = new Map();
+	for (const c of board.cards) {
+		if (c.archived && !$('#showArchived').checked) continue;
+		const r = repoNameOf(c);
+		if (r) by.set(r, (by.get(r) || 0) + 1);
+	}
+	return [...by.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label));
+}
+const FILTERS = {
+	repo: { get: () => repoFilter, set: (v) => (repoFilter = v), key: 'cb_repo', title: 'filter.repo', options: boardRepos, same: (a, b) => a === b },
+	label: { get: () => labelFilter, set: (v) => (labelFilter = v), key: 'cb_label', title: 'label.filter', options: boardLabels, same: (a, b) => lc(a) === lc(b) },
+};
+function setFilter(name, list) {
+	const f = FILTERS[name];
+	f.set(list);
+	store.set(f.key, list);
 	renderBoard();
 }
-$('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+const setRepoFilter = (list) => setFilter('repo', list);
+/** A card's label chip: toggles that label in the Labels filter. */
+const toggleLabelFilter = (l) => setFilter('label', labelFilter.some((x) => lc(x) === lc(l)) ? labelFilter.filter((x) => lc(x) !== lc(l)) : [...labelFilter, l]);
 
-function renderRepoFilter() {
-	const names = new Set(board.cards.map(repoNameOf).filter(Boolean));
-	if (repoFilter) names.add(repoFilter);
-	const html = `<option value="">${esc(t('filter.allRepos'))}</option>` + [...names].sort((a, b) => a.localeCompare(b)).map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
-	const sel = $('#repoFilter');
-	if (sel.dataset.html !== html) {
-		sel.innerHTML = html;
-		sel.dataset.html = html;
-	}
-	sel.value = repoFilter;
+/** The button's text: "Repository: All", "Repository: a, b" (two at most), "Repository: 3 selected". */
+function renderFilterButton(name) {
+	const f = FILTERS[name];
+	const v = f.get();
+	const btn = $(name === 'repo' ? '#repoFilter' : '#labelFilter');
+	const text = `${t(f.title)}: ${!v.length ? t('filter.allValues') : v.length <= 2 ? v.join(', ') : t('filter.selected', { n: v.length })}`;
+	if (btn.textContent !== text) btn.textContent = text;
+	btn.title = v.join(', ') || t(name === 'repo' ? 'filter.repoTip' : 'label.filterTip');
+	btn.classList.toggle('on', v.length > 0);
 }
+const renderLabelFilter = () => renderFilterButton('label');
+const renderRepoFilter = () => renderFilterButton('repo');
+
+// Checklist popover (U15): search box, one checkbox row per value with its count, Clear at the bottom.
+let filterPopFor = null;
+function filterPopRows(name, q) {
+	const f = FILTERS[name];
+	const opts = f.options();
+	for (const v of f.get()) if (!opts.some((o) => f.same(o.label, v))) opts.push({ label: v, count: 0 }); // a stored value the board no longer has can still be cleared
+	const shown = opts.filter((o) => lc(o.label).includes(lc(q)));
+	if (!shown.length) return `<div class="muted small fp-empty">${esc(t(!opts.length && name === 'label' ? 'label.none' : 'filter.noMatch'))}</div>`;
+	return shown
+		.map((o) => `<label class="fp-row"><input type="checkbox" data-v="${esc(o.label)}"${f.get().some((x) => f.same(x, o.label)) ? ' checked' : ''} /><span class="fp-name">${esc(o.label)}</span><span class="muted small">${o.count}</span></label>`)
+		.join('');
+}
+function closeFilterPop(refocus) {
+	const btn = filterPopFor && $(`[data-filter="${filterPopFor}"]`);
+	$('#filterPop').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	filterPopFor = null;
+}
+function openFilterPop(btn) {
+	const name = btn.dataset.filter;
+	if (filterPopFor === name && !$('#filterPop').hidden) return closeFilterPop(true);
+	closeFilterPop(false);
+	closeDrawerMenu(false);
+	const pop = $('#filterPop');
+	pop.setAttribute('aria-label', t(FILTERS[name].title));
+	pop.innerHTML = `<input type="search" class="input fp-search" autocomplete="off" placeholder="${esc(t('filter.search'))}" aria-label="${esc(t('filter.search'))}" /><div class="fp-list">${filterPopRows(name, '')}</div><button type="button" class="btn small fp-clear">${esc(t('filter.clearSel'))}</button>`;
+	filterPopFor = name;
+	btn.setAttribute('aria-expanded', 'true');
+	pop.hidden = false;
+	const r = btn.getBoundingClientRect();
+	pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+	pop.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - pop.offsetHeight - 8)) + 'px';
+	pop.querySelector('.fp-search').focus();
+}
+for (const b of document.querySelectorAll('.filter-btn')) b.addEventListener('click', () => openFilterPop(b));
+$('#filterPop').addEventListener('input', (e) => {
+	if (e.target.classList.contains('fp-search')) $('#filterPop .fp-list').innerHTML = filterPopRows(filterPopFor, e.target.value);
+});
+$('#filterPop').addEventListener('change', (e) => {
+	const box = e.target.closest('input[data-v]');
+	if (!box || !filterPopFor) return;
+	const f = FILTERS[filterPopFor];
+	const rest = f.get().filter((x) => !f.same(x, box.dataset.v));
+	setFilter(filterPopFor, box.checked ? [...rest, box.dataset.v] : rest);
+});
+$('#filterPop').addEventListener('click', (e) => {
+	if (!e.target.closest('.fp-clear')) return;
+	setFilter(filterPopFor, []);
+	for (const b of $('#filterPop').querySelectorAll('input[data-v]')) b.checked = false;
+});
+// Arrows move between the search box, the rows and Clear; Space toggles a row (native checkbox).
+$('#filterPop').addEventListener('keydown', (e) => {
+	if (e.key === 'Tab') return closeFilterPop(true);
+	if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+	e.preventDefault();
+	const items = [...$('#filterPop').querySelectorAll('.fp-search, input[data-v], .fp-clear')];
+	const at = items.indexOf(document.activeElement);
+	items[Math.max(0, Math.min(items.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#filterPop').hidden && !e.target.closest('#filterPop') && !e.target.closest('.filter-btn')) closeFilterPop(false);
+});
+
 /** One toggle per agent on the board. Ring solid: these are choices, not a watch-only mark. */
 function renderAgentToggles() {
 	const html = presentAgents()
@@ -215,24 +300,172 @@ $('#agentToggles').addEventListener('click', (e) => {
 	renderBoard();
 	$(`#agentToggles [data-agent="${b.dataset.agent}"]`).focus(); // the row redraws; keep the keyboard on the toggle
 });
-$('#repoFilter').addEventListener('change', (e) => {
-	repoFilter = e.target.value;
-	store.set('cb_repo', repoFilter);
-	renderBoard();
-});
 $('#clearFilters').addEventListener('click', () => {
 	agentOff = new Set();
-	repoFilter = '';
-	labelFilter = '';
+	repoFilter = [];
+	labelFilter = [];
 	store.set('cb_agents_off', []);
-	store.set('cb_repo', '');
-	store.set('cb_label', '');
+	store.set('cb_repo', []);
+	store.set('cb_label', []);
 	renderBoard();
 });
+// ---------- label chip input (U14): one widget for the New task form and the drawer header ----------
+const LABEL_MAX = 8; // same limits as lib/labels.js; the server checks them again
+const LABEL_LEN = 32;
+let liSeq = 0;
+/**
+ * Chips with ×, a text box, and a suggestion list (the board's labels, most used first).
+ * Enter or comma adds, Backspace on an empty box removes the last chip. onChange gets the new list after every change.
+ * Returns { get, set, flush, focused }.
+ */
+function labelInput(el, { value = [], onChange = () => {}, label = '' } = {}) {
+	const id = 'li' + ++liSeq;
+	let vals = [...value];
+	let open = false;
+	let active = -1;
+	let opts = [];
+	el.classList.add('label-input');
+	el.innerHTML = `<div class="li-box"><input class="li-text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-list" aria-label="${esc(label || t('label.title'))}" autocomplete="off" placeholder="${esc(t('label.add'))}" /></div><ul class="li-list" id="${id}-list" role="listbox" hidden></ul><div class="li-hint muted small" role="status"></div>`;
+	const box = el.querySelector('.li-box');
+	const input = el.querySelector('.li-text');
+	const list = el.querySelector('.li-list');
+	const hint = el.querySelector('.li-hint');
+	const say = (key, vars) => (hint.textContent = key ? t(key, vars) : '');
+	const clean = (x) => x.replace(/,/g, ' ').trim().replace(/\s+/g, ' ');
+
+	function drawChips() {
+		for (const c of box.querySelectorAll('.li-chip')) c.remove();
+		vals.forEach((l, i) => {
+			const chip = document.createElement('span');
+			chip.className = 'chip label li-chip';
+			chip.innerHTML = `${esc(l)}<button type="button" class="li-x" data-i="${i}" tabindex="-1" aria-label="${esc(t('label.remove', { label: l }))}">×</button>`;
+			box.insertBefore(chip, input);
+		});
+		input.placeholder = vals.length ? '' : t('label.add');
+	}
+	function options() {
+		if (vals.length >= LABEL_MAX) return []; // nothing can be added at the limit
+		const q = lc(input.value.trim());
+		const out = boardLabels().filter((o) => !vals.some((v) => lc(v) === lc(o.label)) && lc(o.label).includes(q));
+		const typed = clean(input.value);
+		const row = out.map((o) => ({ label: o.label, text: o.label, count: o.count }));
+		if (typed && !boardLabels().some((o) => lc(o.label) === lc(typed)) && !vals.some((v) => lc(v) === lc(typed)) && typed.length <= LABEL_LEN) row.push({ label: typed, text: t('label.create', { label: typed }), create: true });
+		return row;
+	}
+	function drawList() {
+		opts = open ? options() : [];
+		if (active >= opts.length) active = opts.length - 1;
+		list.hidden = !opts.length;
+		input.setAttribute('aria-expanded', String(!!opts.length));
+		list.innerHTML = opts.map((o, i) => `<li class="li-opt${i === active ? ' active' : ''}" role="option" id="${id}-o${i}" aria-selected="${i === active}" data-i="${i}"><span class="li-opt-name">${esc(o.text)}</span>${o.count ? `<span class="muted small">${o.count}</span>` : ''}</li>`).join('');
+		if (active >= 0 && opts.length) input.setAttribute('aria-activedescendant', `${id}-o${active}`);
+		else input.removeAttribute('aria-activedescendant');
+	}
+	function show(on) {
+		open = on;
+		if (!on) active = -1;
+		drawList();
+	}
+	/** Adds one label. True when the box may be cleared (added, or already there). */
+	function add(text) {
+		const l = clean(text);
+		if (!l) return false;
+		if (vals.some((v) => lc(v) === lc(l))) return true;
+		if (l.length > LABEL_LEN) return say('label.tooLong', { n: LABEL_LEN }), false;
+		if (vals.length >= LABEL_MAX) return say('label.tooMany', { n: LABEL_MAX }), false;
+		vals.push(l);
+		say('');
+		drawChips();
+		onChange([...vals]);
+		return true;
+	}
+	function remove(i) {
+		vals.splice(i, 1);
+		say('');
+		drawChips();
+		drawList();
+		onChange([...vals]);
+	}
+	function commit(text) {
+		if (add(text)) input.value = '';
+		drawList();
+	}
+
+	input.addEventListener('input', () => {
+		if (input.value.includes(',')) {
+			const parts = input.value.split(',');
+			input.value = parts.pop();
+			for (const p of parts) if (!add(p)) input.value = p + (input.value ? ',' + input.value : '');
+		}
+		say(clean(input.value).length > LABEL_LEN ? 'label.tooLong' : '', { n: LABEL_LEN });
+		active = -1;
+		show(true);
+	});
+	input.addEventListener('focus', () => show(true));
+	input.addEventListener('keydown', (e) => {
+		if (e.isComposing) return;
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			if (!open) show(true);
+			if (!opts.length) return;
+			active = (active + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+			drawList();
+			list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+		} else if (e.key === 'Enter') {
+			e.preventDefault(); // Enter never submits the form from here
+			commit(active >= 0 && opts[active] ? opts[active].label : input.value);
+		} else if (e.key === ',') {
+			e.preventDefault();
+			commit(input.value);
+		} else if (e.key === 'Backspace' && !input.value && vals.length) {
+			remove(vals.length - 1);
+		} else if (e.key === 'Escape' && open && opts.length) {
+			show(false); // the first Esc closes the list only; the window stays
+		}
+	});
+	// Typed text that never got its Enter is kept when focus leaves, so a form submit does not lose it.
+	el.addEventListener('focusout', (e) => {
+		if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+		if (input.value.trim() && add(input.value)) input.value = '';
+		show(false);
+	});
+	list.addEventListener('mousedown', (e) => e.preventDefault()); // keep the focus in the text box
+	list.addEventListener('click', (e) => {
+		const o = e.target.closest('[data-i]');
+		if (o && opts[o.dataset.i]) commit(opts[o.dataset.i].label);
+	});
+	box.addEventListener('click', (e) => {
+		const x = e.target.closest('.li-x');
+		if (x) remove(Number(x.dataset.i));
+		input.focus();
+	});
+	drawChips();
+	window.addEventListener('langchange', () => {
+		input.setAttribute('aria-label', t('label.title'));
+		drawChips();
+	});
+	return {
+		get: () => [...vals],
+		/** Replaces the chips without calling onChange (the caller already knows). */
+		set(list) {
+			vals = [...list];
+			say('');
+			drawChips();
+			drawList();
+		},
+		/** Adds the typed text as a chip; returns the list. */
+		flush() {
+			if (input.value.trim() && add(input.value)) input.value = '';
+			return [...vals];
+		},
+		focused: () => el.contains(document.activeElement),
+	};
+}
+
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
-		.map((l) => `<span class="chip label ${labelFilter && l.toLowerCase() === labelFilter.toLowerCase() ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.map((l) => `<span class="chip label ${labelFilter.some((x) => lc(x) === lc(l)) ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
 		.join('')}</div>`;
 }
 
@@ -699,7 +932,7 @@ $('#board').addEventListener('click', (e) => {
 	if (rv) return openCardPane(rv.dataset.review);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
 	const lb = e.target.closest('[data-label]');
-	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
+	if (lb) return toggleLabelFilter(lb.dataset.label); // a second click takes it out again
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -744,6 +977,7 @@ function openDetails(key, tab) {
 	showTab(tab || activeTab);
 }
 function closeDetails() {
+	closeDrawerMenu(false);
 	detailKey = null;
 	$('#drawer').hidden = true;
 	renderBoard();
@@ -757,25 +991,120 @@ function renderDrawerHead(c) {
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
+	syncDrawerLabels(c);
+	// U16: one primary action by state, at most two secondary ones, the rest in the ⋯ menu.
 	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
-	const acts = [`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`];
-	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
-	if (canConverse(c))
-		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
-	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
-	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
-	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	const inReview = c.column === 'needs' && c.needs.length;
+	const acts = [];
+	if (inReview) acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
+	else acts.push(`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`);
+	if (inReview) acts.push(`<button class="btn" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
 	if (c.kind !== 'board' && reviewers().length) acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button'))}</button>`);
-	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
-	acts.push(
-		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
-	);
-	$('#dActions').innerHTML = acts.join('');
+	acts.push(`<button type="button" class="btn icon" id="dMore" aria-haspopup="menu" aria-expanded="${!$('#drawerMenu').hidden}" title="${esc(t('drawer.more'))}" aria-label="${esc(t('drawer.more'))}">⋯</button>`);
+	const html = acts.join('');
+	const box = $('#dActions');
+	if (box.dataset.html !== html) {
+		box.innerHTML = html;
+		box.dataset.html = html;
+	}
 }
 
-$('#dActions').addEventListener('click', async (e) => {
-	const act = e.target.dataset.act;
+// ---------- drawer labels (U14): the chip input under the title saves at once ----------
+let drawerLabels = null;
+let drawerLabelsKey = null;
+let labelPending = null; // { key, seq } while a change waits for its save or is being saved
+let labelSeq = 0;
+let labelTimer = null;
+function syncDrawerLabels(c) {
+	if (!drawerLabels) drawerLabels = labelInput($('#dLabels'), { onChange: queueLabelSave, label: t('label.title') });
+	// The poll must not reset what the user is typing or what is still being saved.
+	const mine = labelPending && labelPending.key === c.key;
+	if (drawerLabelsKey === c.key && (mine || drawerLabels.focused())) return;
+	drawerLabelsKey = c.key;
+	const now = drawerLabels.get();
+	if (now.length !== (c.labels || []).length || now.some((l, i) => l !== c.labels[i])) drawerLabels.set(c.labels || []);
+}
+function queueLabelSave(list) {
+	const key = drawerLabelsKey;
+	const seq = ++labelSeq;
+	labelPending = { key, seq };
+	clearTimeout(labelTimer);
+	labelTimer = setTimeout(async () => {
+		const c = cardByKey(key);
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(key)}/labels`, { method: 'PUT', body: { labels: list } });
+			if (c) c.labels = r.labels;
+			if (labelPending && labelPending.seq === seq) labelPending = null;
+			renderBoard();
+		} catch (err) {
+			toast(err.message);
+			if (labelPending && labelPending.seq === seq) labelPending = null;
+			if (c && drawerLabelsKey === key) drawerLabels.set(c.labels || []); // show what the board really has
+		}
+	}, 300);
+}
+
+// ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
+function drawerMenuHtml(c) {
+	const item = (act, key, tip, danger) => `<button type="button" class="menu-item${danger ? ' danger-text' : ''}" role="menuitem" data-act="${act}"${tip ? ` title="${esc(t(tip))}"` : ''}>${esc(t(key))}</button>`;
+	const work = [c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
+	const organise = [item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')];
+	const danger = [c.jobId && c.live && c.kind === 'background' && item('stop', 'drawer.stop', null, true), removable(c) && item('remove', 'drawer.remove', 'drawer.removeTip', true)].filter(Boolean);
+	return [['drawer.grpWork', work], ['drawer.grpOrganise', organise], ['drawer.grpDanger', danger]]
+		.filter(([, items]) => items.length)
+		.map(([key, items]) => `<div role="group" aria-label="${esc(t(key))}"><div class="menu-group" aria-hidden="true">${esc(t(key))}</div>${items.join('')}</div>`)
+		.join('<div class="menu-sep" role="separator"></div>');
+}
+function closeDrawerMenu(refocus) {
+	const btn = $('#dMore');
+	$('#drawerMenu').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+}
+function toggleDrawerMenu(btn) {
+	const c = cardByKey(detailKey);
+	if (!c) return;
+	if (!$('#drawerMenu').hidden) return closeDrawerMenu(true);
+	closeFilterPop(false);
+	const menu = $('#drawerMenu');
+	menu.innerHTML = drawerMenuHtml(c);
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#drawerMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-act]');
+	if (!a) return;
+	closeDrawerMenu(true);
+	drawerAct(a.dataset.act);
+});
+$('#drawerMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#drawerMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closeDrawerMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#drawerMenu').hidden && !e.target.closest('#drawerMenu') && !e.target.closest('#dMore')) closeDrawerMenu(false);
+});
+
+$('#dActions').addEventListener('click', (e) => {
+	if (e.target.closest('#dMore')) return toggleDrawerMenu(e.target.closest('#dMore'));
+	const b = e.target.closest('[data-act]');
+	if (b) drawerAct(b.dataset.act);
+});
+async function drawerAct(act) {
 	const c = cardByKey(detailKey);
 	if (!act || !c) return;
 	try {
@@ -815,7 +1144,7 @@ $('#dActions').addEventListener('click', async (e) => {
 		toast(err.message);
 	}
 	refresh();
-});
+}
 
 /** `claude rm`, then at most one override the CLI itself offered, each behind its own confirm. True when removed. */
 /** Cards Remove works on: Claude background sessions, Codex sessions (with the CLI), board cards. */
@@ -1119,15 +1448,10 @@ function renderOverview(c) {
 	const resume = [];
 	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
 	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
-	// The poll re-renders this tab: unsaved label text and the cursor survive it.
-	const prev = $('#ovLabels');
-	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
-	const savedLabels = (c.labels || []).join(', ');
 	$('#tab-overview').innerHTML = `
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
-		<div class="sec"><h3>${esc(t('label.title'))}</h3><form class="label-edit" id="ovLabels" data-key="${esc(c.key)}" data-saved="${esc(savedLabels)}"><input class="input" name="labels" autocomplete="off" value="${esc(savedLabels)}" placeholder="${esc(t('label.ph'))}" /><button class="btn" type="submit">${esc(t('label.save'))}</button></form><div class="muted small">${esc(t('label.note'))}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.doing'))}</h3><div>${esc(s.doing || c.detail || c.lastPrompt || '—')}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
@@ -1163,27 +1487,6 @@ function renderOverview(c) {
 			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
 	fillOverviewInstructions(c);
-	if (keep) {
-		const inp = $('#ovLabels').labels;
-		inp.value = keep.value;
-		if (keep.focus) {
-			inp.focus();
-			inp.setSelectionRange(keep.at, keep.at);
-		}
-	}
-	$('#ovLabels').addEventListener('submit', async (e) => {
-		e.preventDefault();
-		try {
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/labels`, { method: 'PUT', body: { labels: e.target.labels.value } });
-			c.labels = r.labels;
-			e.target.dataset.saved = r.labels.join(', ');
-			e.target.labels.value = e.target.dataset.saved;
-			toast(t('label.saved'));
-			renderBoard();
-		} catch (err) {
-			toast(err.message);
-		}
-	});
 }
 /** The card's own repository: what each agent reads there (Phase 1b). Filled after the overview renders. */
 async function fillOverviewInstructions(c) {
@@ -2996,6 +3299,9 @@ document.addEventListener(
 		}
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
+		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
+		if (e.key === 'Escape' && !$('#filterPop').hidden) return closeFilterPop(true);
+		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
 			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
@@ -3985,10 +4291,12 @@ $('#btnNew').addEventListener('click', () => {
 	loadRepos();
 	$('#describe').focus();
 });
+const newLabels = labelInput($('#newLabels'), { label: t('label.title') });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
 	const startNow = e.submitter && e.submitter.value === 'start';
 	const body = Object.fromEntries(new FormData(e.target));
+	body.labels = newLabels.flush();
 	body.findRepo = $('#findRepo').checked;
 	body.worktree = $('#ownWorktree').checked && !body.findRepo;
 	// U3: an empty "Done when" is a warning, never a block: the second submit goes through.
@@ -4006,6 +4314,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
+		newLabels.set([]);
 		setMode('edit');
 		branchesFor = null;
 		$('#newAdv').open = false;
