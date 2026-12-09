@@ -299,7 +299,11 @@ test('arm: a two-click button disarms after ARM_MS or on blur and gets its label
 test('pollTick: a hidden tab skips the poll, unless notifications are on and HIDDEN_POLL_MS passed (CR-19)', () => {
 	let n = 0;
 	let now = 100000;
-	const ctx = sandbox('app.js', ['pollTick'], { document: { hidden: false }, notifyOn: false, lastPoll: 0, HIDDEN_POLL_MS: 30000, refresh: () => n++, Date: { now: () => now } });
+	let out = true;
+	const ctx = sandbox('app.js', ['pollTick'], { document: { hidden: false }, notifyOn: false, lastPoll: 0, HIDDEN_POLL_MS: 30000, refresh: () => n++, Date: { now: () => now }, signedOut: () => out });
+	ctx.__fns.pollTick();
+	assert.equal(n, 0, 'signed out: no poll (UX24)');
+	out = false;
 	ctx.__fns.pollTick();
 	assert.equal(n, 1, 'a visible tab polls');
 	ctx.document.hidden = true;
@@ -312,7 +316,7 @@ test('pollTick: a hidden tab skips the poll, unless notifications are on and HID
 	now += 30000;
 	ctx.__fns.pollTick();
 	assert.equal(n, 2, 'with notifications: once per HIDDEN_POLL_MS');
-	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
+	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| signedOut\(\) \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
 });
 
 test('loadChangesPane: "last turn" reloads on a moved card, else at most every TURN_PANE_IDLE_MS (CR-18)', async () => {
@@ -592,4 +596,15 @@ test('search with no match: one message with the query and a Clear search button
 		assert.match(html, /role="status"/);
 	}
 	assert.match(fnSource('app.js', 'renderBoard'), /q && !cards\.length \? searchEmptyHtml\(q\)/);
+});
+
+test('sign-in: a link that failed says it expired; signed out, the board stops polling (UX24)', () => {
+	const { signinBodyKey } = sandbox('app.js', ['signinBodyKey'], {}).__fns;
+	assert.equal(signinBodyKey('a-used-code'), 'signin.expired');
+	assert.equal(signinBodyKey(null), 'signin.body');
+	assert.equal(signinBodyKey(''), 'signin.body');
+	assert.match(i18nFns('ko').t('signin.expired'), /^로그인 링크가 만료되었거나 이미 쓰였습니다\. Kanbash 폴더에서 <code>npm run url<\/code>을 실행해 새 링크를 여세요\.$/);
+	assert.match(i18nFns('en').t('signin.expired'), /^This sign-in link expired or was already used\. Run <code>npm run url<\/code> in the Kanbash folder and open the new link\.$/);
+	assert.match(fnSource('app.js', 'pollTick'), /if \(signedOut\(\)\) return;/);
+	assert.match(read('app.js'), /showSignIn\(true, signinBodyKey\(code \|\| token\)\)/);
 });

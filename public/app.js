@@ -99,12 +99,27 @@ const signedIn = (async () => {
 	} catch {}
 	// A used code with a key from an earlier visit just goes on.
 	if (signKey()) return true;
-	showSignIn(true);
+	showSignIn(true, signinBodyKey(code || token));
 	return false;
 })();
-function showSignIn(on) {
-	$('#signinModal').hidden = !on;
+/** UX24: a link that did not sign in has expired or was used; without a link, the first-visit text. */
+function signinBodyKey(link) {
+	return link ? 'signin.expired' : 'signin.body';
 }
+function showSignIn(on, bodyKey = 'signin.body') {
+	$('#signinModal').hidden = !on;
+	if (!on) return;
+	const p = $('#signinBody');
+	p.dataset.i18nHtml = bodyKey;
+	p.innerHTML = t(bodyKey);
+}
+/** UX24: while signed out the board does not poll; a sign-in in another tab of this origin resumes it. */
+const signedOut = () => !$('#signinModal').hidden;
+window.addEventListener('storage', (e) => {
+	if (e.key !== KEY_ITEM || !e.newValue || !signedOut()) return;
+	showSignIn(false);
+	refresh();
+});
 /** Headers that carry the sign-in key; with a JSON body, its type too. */
 const keyHeaders = (json) => ({ 'X-Kanbash-Key': signKey(), ...(json ? { 'Content-Type': 'application/json' } : {}) });
 /** A 401 from the board: the key expired or the token was rotated. Another tab may have stored a newer key. */
@@ -5365,14 +5380,15 @@ loadTemplates();
 const HIDDEN_POLL_MS = 30000;
 let lastPoll = 0;
 function pollTick() {
+	if (signedOut()) return;
 	if (document.hidden && !(notifyOn && Date.now() - lastPoll >= HIDDEN_POLL_MS)) return;
 	lastPoll = Date.now();
 	refresh();
 }
 setInterval(pollTick, POLL_MS);
-document.addEventListener('visibilitychange', () => document.hidden || refresh());
+document.addEventListener('visibilitychange', () => document.hidden || signedOut() || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
-if (window.EventSource) signedIn.then(() => (new EventSource(`/api/stream?k=${encodeURIComponent(signKey())}`).onmessage = () => refresh()));
+if (window.EventSource) signedIn.then((ok) => ok && (new EventSource(`/api/stream?k=${encodeURIComponent(signKey())}`).onmessage = () => refresh()));
 
 // ---------- Resizable right panels ----------
 // Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.

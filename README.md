@@ -22,7 +22,7 @@ npm install              # once; builds or unpacks node-pty for this OS
 npm start                # prints a sign-in link and opens the board
 ```
 
-`npm start` opens the board with a one-time sign-in code. The code works once, for 60 seconds. You can also open the printed link: it holds a one-time code too, which works once, within 10 minutes. The page then keeps a sign-in key in the browser for 30 days (ADR 0006), so `http://127.0.0.1:4777/` works as a bookmark and in new tabs. `npm run url` prints a new link.
+`npm start` opens the board with a one-time sign-in code. The code works once, for 60 seconds. You can also open the printed link: it holds a one-time code too, which works once, within 10 minutes. The page then keeps a sign-in key in the browser for 30 days (ADR 0006), so `http://127.0.0.1:4777/` works as a bookmark and in new tabs. `npm run url` prints a new link. A used or expired link shows the sign-in screen with that reason; while it shows, the page does not poll the board.
 
 > **Warning — the board is a shell.** Anyone who has the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`), and never paste the sign-in link into chat, tickets or screenshots. See [Security](#security).
 
