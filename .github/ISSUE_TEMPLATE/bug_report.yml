@@ -22,10 +22,11 @@ body:
     validations:
       required: true
   - type: input
-    id: claude
+    id: agent
     attributes:
-      label: claude --version
-      placeholder: 2.1.42 (Claude Code)
+      label: Agent and version / 에이전트와 버전
+      description: The agent the card belongs to, e.g. `claude --version`, `codex --version`, `opencode --version`. / 문제가 생긴 카드의 에이전트.
+      placeholder: Claude Code 2.1.42
     validations:
       required: true
   - type: dropdown
