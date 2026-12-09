@@ -22,8 +22,6 @@ const turns = require('./lib/turns');
 const editor = require('./lib/editor');
 const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
-const agentsInfo = require('./lib/agents');
-const instructions = require('./lib/instructions');
 const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
 const templates = require('./lib/templates');
@@ -32,7 +30,6 @@ const automations = require('./lib/automations');
 const { createFlow } = require('./lib/automation-flow');
 const worktrees = require('./lib/worktrees');
 const events = require('./lib/events');
-const hookconfig = require('./lib/hookconfig');
 const hosted = require('./lib/hosted');
 const messages = require('./lib/messages');
 const mcpconfig = require('./lib/mcpconfig');
@@ -921,77 +918,6 @@ async function api(req, res, url) {
 			}
 		}
 	}
-	if (M === 'GET' && p === '/api/agents') {
-		// Settings → Agents (plan multi-agent Phase 1b): read-only inventory and instruction files. No network.
-		const cards = lastBoard.cards.filter((c) => !c.archived);
-		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))].slice(0, 60);
-		const repos = tops.map((top) => {
-			const x = instructions.forRepo(top);
-			return { top, name: path.basename(top), state: x.state, nearLimit: x.nearLimit };
-		});
-		return send(res, 200, { agents: await agentsInfo.inventory(cards, url.searchParams.get('fresh') === '1'), user: instructions.userLevel(), repos });
-	}
-	if (M === 'GET' && p === '/api/hooks') return send(res, 200, { agents: ['claude', 'codex'].map(hookconfig.plan) });
-	if (M === 'POST' && p === '/api/hooks') {
-		// D1: the user's click on Apply / Remove in Settings → Agents → Connect status. Nothing else writes these files.
-		const b = await readBody(req);
-		if (!b || !hookconfig.TARGETS[b.agent] || !['install', 'remove'].includes(b.action)) return send(res, 400, { error: 'agent (claude|codex) and action (install|remove) are required' });
-		try {
-			return send(res, 200, hookconfig.apply(b.agent, b.action));
-		} catch (e) {
-			return send(res, e.code === 'parse' ? 409 : 500, { error: e.message, code: e.code });
-		}
-	}
-	if (M === 'GET' && p === '/api/worktrees') {
-		// Settings → Worktrees (2a): every worktree of the board's repositories, with kind and W6 state.
-		const mains = await boardRepoMains();
-		const out = [];
-		for (const main of mains) {
-			try {
-				const list = await worktrees.list(main);
-				if (list.length > 1) out.push({ repo: main, base: list[0].base, worktrees: list.filter((w) => !w.main) });
-			} catch {} // gone, or not a repository any more: nothing to list
-		}
-		return send(res, 200, { repos: out, removable: out.reduce((n, r) => n + r.worktrees.filter((w) => w.safe && w.kind !== 'claude').length, 0) });
-	}
-	if (M === 'POST' && p === '/api/worktrees/remove') {
-		// { repo, path, confirm?, ignoredOk? }. Only repositories of the board; lib/worktrees.js checks the path and W6/W7.
-		const b = await readBody(req);
-		if (!b || typeof b.repo !== 'string' || typeof b.path !== 'string') return send(res, 400, { error: 'repo and path are required' });
-		const main = (await boardRepoMains()).find((m) => pathKey(m) === pathKey(b.repo));
-		if (!main) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
-		try {
-			return send(res, 200, await worktrees.remove(main, b.path, { confirm: !!b.confirm, ignoredOk: !!b.ignoredOk }));
-		} catch (e) {
-			return send(res, e.code ? 409 : 502, { error: e.message, code: e.code || 'git', state: e.state, ignored: e.ignored });
-		}
-	}
-	if (M === 'GET' && p === '/api/instructions') {
-		// One repository's instruction files per agent. Only repositories of the board's cards (never a free path).
-		const want = url.searchParams.get('repo');
-		const cards = lastBoard.cards.filter((c) => !c.archived);
-		const known = new Map((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => [pathKey(r.top), r.top]));
-		const top = want && known.get(pathKey(want)); // read the board's own spelling of the folder, never the query's
-		if (!top) return send(res, 404, { error: 'not a repository of the board', code: 'not-listed' });
-		return send(res, 200, instructions.forRepo(top));
-	}
-	if (p === '/api/hosting' && (M === 'GET' || M === 'PUT')) {
-		// Settings → Hosting (P8, ADR 0001). GET lists the hosts of the board's repositories; PUT { host, service?, on? }.
-		// Neither makes a network call: sign-in state comes from gh/glab's local config and the keychain.
-		const cards = lastBoard.cards.filter((c) => !c.archived);
-		const tops = [...new Set((await Promise.all(cards.map((c) => cardRepos(c)))).flat().map((r) => r.top))];
-		if (M === 'GET') return send(res, 200, { hosts: await hosting.hosts(tops, url.searchParams.get('check') === '1') });
-		const b = await readBody(req);
-		if (!b || typeof b.host !== 'string') return send(res, 400, { error: 'host is required', code: 'bad-host' });
-		if (b.service !== undefined && !hosting.SERVICES.includes(b.service)) return send(res, 400, { error: `service must be one of ${hosting.SERVICES.join(', ')}`, code: 'bad-service' });
-		if (b.on !== undefined && typeof b.on !== 'boolean') return send(res, 400, { error: 'on must be true or false', code: 'bad-on' });
-		if (!(await hosting.hosts(tops)).some((h) => h.host === b.host)) return send(res, 404, { error: 'not a host of the board\'s repositories', code: 'not-listed' });
-		const patch = {};
-		if (b.service !== undefined) patch.service = b.service;
-		if (b.on !== undefined) patch.on = b.on;
-		hosting.setHost(b.host, patch);
-		return send(res, 200, { hosts: await hosting.hosts(tops, true) });
-	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
 		const c = findCard(decode(m[1]));
@@ -1270,18 +1196,6 @@ async function api(req, res, url) {
 		await board();
 		events.ping();
 		return send(res, 201, { run: runView(automations.getRun(r.run.id) || r.run) });
-	}
-	if (M === 'GET' && p === '/api/mcpconfig') return send(res, 200, { agents: await Promise.all(['claude', 'codex'].map(mcpconfig.plan)) });
-	if (M === 'POST' && p === '/api/mcpconfig') {
-		// D1: the user's second click in Settings → Agents → Connect messages. The agent's own CLI writes its config.
-		const b = await readBody(req);
-		if (!b || !['claude', 'codex'].includes(b.agent) || !['install', 'remove'].includes(b.action))
-			return send(res, 400, { error: 'agent (claude|codex) and action (install|remove) are required' });
-		try {
-			return send(res, 200, await mcpconfig.apply(b.agent, b.action));
-		} catch (e) {
-			return send(res, e.code === 'no-cli' ? 409 : 502, { error: e.message, code: e.code });
-		}
 	}
 	send(res, 404, { error: 'not found' });
 }
@@ -1856,6 +1770,9 @@ const ctx = {
 	decode,
 	notFound,
 	board,
+	lastCards: () => lastBoard.cards,
+	cardRepos,
+	boardRepoMains,
 	boardForPoll,
 	boardView,
 	claudeVersion,
