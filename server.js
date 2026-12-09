@@ -291,6 +291,16 @@ async function buildBoard() {
 	}
 	attachRuns(live.cards, s);
 	reviewItems(live.cards, s);
+	// A failed source hides cards that still exist: their entries are not "off the board" (CR-14).
+	if (!live.failed.length) {
+		const alive = new Set(s.cards.flatMap((bc) => ['card:' + bc.id, bc.jobId]));
+		for (const c of live.cards) for (const k of [c.key, c.jobId, c.sessionId]) if (k) alive.add(k);
+		try {
+			store.prune(alive);
+		} catch (e) {
+			console.error('store prune:', e.message);
+		}
+	}
 	reviewTriggers(live.cards, s);
 	live.inbox = inbox(live.cards, s);
 	// Previews only (review R11): the full text stays in messages.json; this payload goes out on every refresh.
@@ -320,6 +330,9 @@ function reviewItems(cards, s) {
 	// Results of turns that ended before Phase R first ran count as seen, so old Done cards do not flood the column.
 	let since = s.settings.reviewSince;
 	if (!since) store.setSettings({ reviewSince: (since = new Date().toISOString()) });
+	// Latest "Mark reviewed" per card key, from one pass over the dismissed items (CR-14).
+	const reviewed = new Map();
+	for (const [id, at] of Object.entries(s.dismissed)) for (const k of store.prefixes(id)) if (!(reviewed.get(k) >= at)) reviewed.set(k, at);
 	for (const c of cards) {
 		if (c.kind === 'board') continue;
 		const working = c.column === 'working';
@@ -343,8 +356,7 @@ function reviewItems(cards, s) {
 		else if (c.column === 'needs') c.column = c.restColumn || (c.live === true ? 'idle' : 'done');
 		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
 		// Latest "Mark reviewed" on this card: the card shows a check mark while nothing new came after it.
-		const mine = Object.entries(s.dismissed).filter(([id]) => id.startsWith(c.key + ':')).map(([, at]) => at);
-		c.reviewedAt = mine.length ? mine.sort().pop() : null;
+		c.reviewedAt = reviewed.get(c.key) || null;
 	}
 }
 
