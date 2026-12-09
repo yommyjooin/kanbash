@@ -257,7 +257,7 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Base branch**: any name works. Auto tries the tracked remote's HEAD, `origin/HEAD`, any remote's HEAD, `init.defaultBranch`, then main/master/trunk/develop, then guesses the nearest branch. Click the base label ("vs origin/main · auto ▾") to pick one branch instead; the choice applies to every worktree of that repository and is saved in the board's settings, not in the repository. Only local refs are read: run `git fetch` yourself to update remote branches.
 
-**Changes pane**: the drawer's "Open beside the terminal", or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
+**Changes pane**: the drawer's "Open beside the terminal", a file row in the drawer's Changes tab (opens the pane at that file, in the tab's mode), or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
 
 **Many terminals**: one Changes pane follows the terminal you focus. 📌 pins it to its session. ⊞ opens a pinned Changes pane beside every terminal. Maximising a terminal (⤢) keeps the Changes pane of its session beside it.
 

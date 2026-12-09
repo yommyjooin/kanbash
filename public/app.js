@@ -1610,7 +1610,7 @@ function drawChanges(el) {
 		const name = f.path.slice(f.path.lastIndexOf('/') + 1);
 		const from = f.oldPath ? `<span class="muted"> ← ${esc(f.oldPath)}</span>` : '';
 		const nums = f.binary ? `<span class="muted">${esc(t('changes.binary'))}</span>` : `${f.add ? `<span class="add">+${f.add}</span>` : ''} ${f.del ? `<span class="del">−${f.del}</span>` : ''}`;
-		return `<div class="cfile"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></div>`;
+		return `<button type="button" class="cfile" data-cfile="${esc(f.path)}" title="${esc(t('changes.fileTip', { path: f.path }))}"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></button>`;
 	};
 	el.innerHTML =
 		tabs +
@@ -1632,6 +1632,8 @@ $('#tab-changes').addEventListener('click', (e) => {
 	const bb = e.target.closest('[data-base]');
 	if (bb) return openBasePicker(c.key, changesView.repo || (changesView.data && changesView.data.repo), bb, () => renderChanges(c, true));
 	if (e.target.closest('[data-cpane]')) openChangesPane(c.key, changesView.repo);
+	const cf = e.target.closest('[data-cfile]');
+	if (cf) openChangesPane(c.key, changesView.repo || (changesView.data && changesView.data.repo), { file: cf.dataset.cfile, mode: changesMode });
 	const r = e.target.closest('[data-crepo]');
 	if (r && r.dataset.crepo !== changesView.repo) {
 		changesView.repo = r.dataset.crepo;
@@ -2026,7 +2028,7 @@ function createPane(spec) {
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
-	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, pin: !!spec.pin, jobId: null, el, term: null, fit: null, ws: null };
+	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, sel: spec.sel || null, pin: !!spec.pin, jobId: null, el, term: null, fit: null, ws: null };
 	panes.set(id, p);
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
@@ -3011,27 +3013,37 @@ const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
 const TURN_PANE_IDLE_MS = 15000; // "last turn" of a session that did not move: reloaded only this often (CR-18)
 
-function openChangesPane(key, repo) {
+/** `at` = { file, mode }: open at that file in that mode (UX8: a file row of the drawer's Changes tab). */
+function openChangesPane(key, repo, at) {
 	const c = cardByKey(key);
 	if (!c || !view.changes) return;
 	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes', repo });
 	showPanel(true);
+	const goTo = (p) => {
+		if (!at || !p.cv) return;
+		Object.assign(p.cv, { sel: at.file, all: false, mode: at.mode || p.cv.mode });
+		p.mode = p.cv.mode;
+		drawChangesPane(p);
+		loadChangesPane(p, true);
+	};
 	const existing = [...panes.values()].find((p) => p.kind === 'changes' && p.key === c.key);
 	if (existing) {
 		if (repo && existing.cv && existing.cv.repo !== repo) {
 			existing.cv.repo = repo;
-			loadChangesPane(existing, true);
+			if (!at) loadChangesPane(existing, true);
 		}
+		goTo(existing);
 		return focusPane(existing.id);
 	}
 	// One Changes pane per window by default (rule 6): an unpinned one moves to this session.
 	const follower = [...panes.values()].find((p) => p.kind === 'changes' && !p.pin);
 	if (follower) {
 		retarget(follower, c.key, repo);
+		goTo(follower);
 		return focusPane(follower.id);
 	}
 	const term = termPanes().find((p) => p.key === c.key);
-	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo });
+	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo, ...(at ? { sel: at.file, mode: at.mode } : {}) });
 	renderBoard();
 }
 
@@ -3100,7 +3112,7 @@ function openBothDiffs(aKey, aRepo, bKey, bRepo, file) {
 
 async function loadChangesPane(p, force) {
 	const c = cardByKey(p.key);
-	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
+	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: p.sel || null, diff: null, at: 0, seen: null, seq: 0 };
 	const cv = p.cv;
 	if (!c) return drawChangesPane(p);
 	// A poll reloads only when the session moved. "Last turn" also reloads every TURN_PANE_IDLE_MS: the user may edit files
