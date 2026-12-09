@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('child_process');
+const os = require('os');
+const { execFileSync, spawn } = require('child_process');
 const WebSocket = require('ws');
 const { repo, startBoard } = require('./helpers');
 
@@ -104,6 +105,12 @@ test('antigravity: conversations from conversation_summaries.db, columns, resume
 		row('conv-old-00008', dir, { updated: now - 40 * 86400000 }),
 		row('conv-nofld-009', dir, { updated: now - 60000, noFolder: true }),
 	].join('\n');
+	// CR-32: an agy process runs, but it started after the stale run was asked for (a stand-in named agy).
+	const realAgy = agyRunning();
+	const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kanbash-agy-')), 'agy');
+	fs.symlinkSync(process.execPath, bin);
+	const agy = spawn(bin, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+	t.after(() => (agy.kill(), fs.rmSync(path.dirname(bin), { recursive: true, force: true })));
 	const db = path.join(data, 'conversation_summaries.db');
 	execFileSync(sqlite, [db], { input: sql + '\nPRAGMA wal_checkpoint(TRUNCATE);' });
 	for (const x of ['-wal', '-shm']) fs.rmSync(db + x, { force: true });
@@ -119,7 +126,7 @@ test('antigravity: conversations from conversation_summaries.db, columns, resume
 	assert.ok(Math.abs(Date.parse(done.updatedAt) - (now - 60000)) < 1000, 'gorm time with an offset');
 	assert.equal(by['conv-run-00002'].column, 'working', 'RUNNING, written just now');
 	assert.equal(by['conv-wait-0003'].column, 'working', 'not_fully_idle');
-	if (!agyRunning()) assert.equal(by['conv-stale-004'].column, 'idle', 'RUNNING, no agy process, no write for 30 min: the run died');
+	if (!realAgy) assert.equal(by['conv-stale-004'].column, 'idle', 'RUNNING, no agy process older than the run, no write for 30 min: the run died');
 	assert.equal(by['conv-need-0005'].column, 'needs');
 	assert.equal(by['conv-need-0005'].needs[0].text, 'which environment?');
 	assert.deepEqual([by['conv-kill-0006'].failed, by['conv-kill-0006'].column], ['killed', 'done']);

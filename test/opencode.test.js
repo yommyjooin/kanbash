@@ -80,8 +80,11 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	].join('\n');
 	execFileSync(sqlite, [path.join(data, 'opencode.db')], { input: sql });
 
-	// The shared server runs (this test process stands in for it): a busy session is In Progress however old its write.
-	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: process.pid }));
+	// The shared server runs and started before the run (pid 1 stands in for it): a busy session is In Progress
+	// however old its write.
+	const bootedAt = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', '1'], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, encoding: 'utf8' }).trim() + ' UTC');
+	const oldServer = bootedAt < now - 31 * 60000;
+	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: oldServer ? 1 : process.pid }));
 	let cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
 	const by = Object.fromEntries(cards.map((c) => [c.sessionId, c]));
 	assert.deepEqual(Object.keys(by).sort(), ['ses_busy00000002', 'ses_dead00000003', 'ses_done00000001', 'ses_fail00000005', 'ses_need00000004', 'ses_answ00000010', 'ses_week00000009'].sort(), 'no sub-sessions, archived or old ones');
@@ -90,7 +93,7 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	assert.equal(fs.realpathSync(done.cwd), fs.realpathSync(dir));
 	assert.equal(done.intent, 'fix the port check');
 	assert.equal(done.result, 'the port file is written');
-	assert.equal(by.ses_busy00000002.column, 'working');
+	if (oldServer) assert.equal(by.ses_busy00000002.column, 'working');
 	assert.equal(by.ses_need00000004.column, 'needs');
 	assert.equal(by.ses_need00000004.needs[0].text, 'which environment?');
 	assert.equal(by.ses_answ00000010.column, 'idle', 'CR-30: a newer user message answered the question');
@@ -99,6 +102,10 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 
 	// The server is gone: a "busy" row with no write for a while is a dead run, not work in progress.
 	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: 999999 }));
+	cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
+	assert.equal(cards.find((c) => c.sessionId === 'ses_dead00000003').column, 'idle');
+	// CR-32: a server runs, but it started after the run (this test process stands in for it): the run's server died.
+	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: process.pid }));
 	cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
 	assert.equal(cards.find((c) => c.sessionId === 'ses_dead00000003').column, 'idle');
 
