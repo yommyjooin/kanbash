@@ -33,3 +33,32 @@ test('CR-15: one session that fails to build hides no other card', { skip }, asy
 	await b.req('GET', '/api/board');
 	assert.equal(b.log().match(/claude card 44444444/g).length, 1, 'named once in the log');
 });
+
+test('CR-30: a `needs input:` the user already answered leaves In Review (Claude, Codex)', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const ASK = '55555555-5555-4555-8555-555555555555';
+	const b = await startBoard({
+		FAKE_CLAUDE_AGENTS: JSON.stringify([
+			{ sessionId: SID, cwd: dir, state: 'idle', status: 'idle', name: 'answered', startedAt: Date.now() - 60000 },
+			{ sessionId: ASK, cwd: dir, state: 'idle', status: 'idle', name: 'asking', startedAt: Date.now() - 60000 },
+		]),
+	});
+	t.after(() => b.stop());
+	const asks = (s, at) => ({ type: 'assistant', sessionId: s, cwd: dir, timestamp: iso(at), message: { id: 'm' + at, role: 'assistant', model: 'x', content: [{ type: 'text', text: 'needs input: which port?' }] } });
+	const says = (s, at, text) => ({ type: 'user', sessionId: s, cwd: dir, timestamp: iso(at), message: { role: 'user', content: text } });
+	claudeTranscript(b.claudeDir, SID, dir, [says(SID, 9000, 'go'), asks(SID, 8000), says(SID, 2000, '8080')]);
+	claudeTranscript(b.claudeDir, ASK, dir, [says(ASK, 9000, 'go'), asks(ASK, 8000)]);
+	const CX = 'cccccccc-dddd-4eee-8fff-000000000001';
+	const ev = (at, payload) => ({ timestamp: iso(at), type: 'event_msg', payload });
+	codexRollout(b.codexHome, CX, [
+		{ timestamp: iso(9000), type: 'session_meta', payload: { id: CX, cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli' } },
+		ev(9000, { type: 'task_started', turn_id: 't1' }),
+		ev(9000, { type: 'user_message', message: 'deploy' }),
+		ev(8000, { type: 'task_complete', turn_id: 't1', last_agent_message: 'needs input: which environment?' }),
+		ev(2000, { type: 'user_message', message: 'staging' }),
+	]);
+	const x = await until(b, (x) => x.cards.some((c) => c.sessionId === ASK && c.column === 'needs'));
+	const col = (pred) => x.cards.find(pred).column;
+	assert.notEqual(col((c) => c.sessionId === SID), 'needs');
+	assert.equal(col((c) => c.key === `codex:${CX}`), 'idle');
+});
