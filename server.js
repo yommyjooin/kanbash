@@ -24,7 +24,6 @@ const overlap = require('./lib/overlap');
 const hosting = require('./lib/hosting');
 const agentsInfo = require('./lib/agents');
 const instructions = require('./lib/instructions');
-const snap = require('./lib/snapshot');
 const { specPrompt, askPrompt, specUpdateMessage } = require('./lib/spec');
 const { cleanLabels } = require('./lib/labels');
 const templates = require('./lib/templates');
@@ -43,7 +42,7 @@ const signin = require('./lib/signin');
 const { send, sameOrigin, readBody, decode, notFound } = require('./lib/http');
 const router = require('./lib/router');
 const routes = require('./lib/routes');
-const { repoInfo, startDir, invalidate: invalidateRepos, isDir, claudeTrusts } = require('./lib/repos');
+const { startDir, isDir, claudeTrusts } = require('./lib/repos');
 const { HOME, CLAUDE_DIR, ENV, CLAUDE_BIN, CLAUDE_FOUND, runClaude, claudeCommand, shellCommand, openUrl, expandHome, tildify, pathKey, IS_WIN, cliCommand, runCli, splitWorktree } = require('./lib/platform');
 
 /** A small text file's content, trimmed; null when missing. */
@@ -816,13 +815,6 @@ async function api(req, res, url) {
 			return send(res, e.code === 'no-drafter' ? 400 : 502, { error: e.message, code: e.code });
 		}
 	}
-	if (M === 'GET' && p === '/api/repos/branches') {
-		// Local branches of a folder's repository, for the New task form's base branch. Not a repository = an empty list.
-		const cwd = expandHome(url.searchParams.get('cwd') || '');
-		if (!cwd || !isDir(cwd)) return send(res, 400, { error: `Folder does not exist: ${cwd}`, code: 'no-folder' });
-		const out = await changes.tryGit(cwd, ['for-each-ref', '--sort=-committerdate', 'refs/heads', '--format=%(refname:short)']);
-		return send(res, 200, { branches: (out || '').split('\n').filter(Boolean).slice(0, 200) });
-	}
 	if (M === 'POST' && p === '/api/cards') {
 		const b = await readBody(req);
 		const findRepo = !!(b && b.findRepo);
@@ -890,11 +882,6 @@ async function api(req, res, url) {
 		await typeIntoSession(from.jobId, msg);
 		return send(res, 200, { ok: true });
 	}
-	if (M === 'GET' && p === '/api/repos') {
-		const r = repoInfo();
-		return send(res, 200, { roots: r.roots, repos: r.repos });
-	}
-	if (M === 'GET' && p === '/api/settings') return send(res, 200, settingsView());
 	// Task templates (decision U18). The first read seeds the built-ins in the caller's language (?lang=ko|en).
 	if (p === '/api/templates' || (m = p.match(/^\/api\/templates\/([^/]+)(\/reset)?$/))) {
 		const lang = url.searchParams.get('lang');
@@ -1004,31 +991,6 @@ async function api(req, res, url) {
 		if (b.on !== undefined) patch.on = b.on;
 		hosting.setHost(b.host, patch);
 		return send(res, 200, { hosts: await hosting.hosts(tops, true) });
-	}
-	if (M === 'POST' && p === '/api/snapshots/clear') {
-		// Safe at any time: "Last turn" says "no baseline" until the next prompt takes a new snapshot (plan P6).
-		turns.clear();
-		return send(res, 200, settingsView());
-	}
-	if (M === 'PUT' && p === '/api/settings') {
-		const b = await readBody(req);
-		if (!b || (b.roots === undefined && b.editor === undefined && b.sessionsScope === undefined)) return send(res, 400, { error: 'nothing to change', code: 'bad-settings' });
-		if (b.sessionsScope !== undefined && !['all', 'repo'].includes(b.sessionsScope)) return send(res, 400, { error: 'sessionsScope must be all or repo', code: 'bad-settings' });
-		if (b.editor !== undefined) {
-			// The editor command runs without a shell (lib/editor.js); one line, bounded length.
-			if (typeof b.editor !== 'string' || b.editor.length > 300 || /[\r\n\0]/.test(b.editor)) return send(res, 400, { error: 'editor must be one line of text', code: 'bad-editor' });
-		}
-		if (b.roots !== undefined) {
-			if (!Array.isArray(b.roots)) return send(res, 400, { error: 'roots must be a list of folders', code: 'bad-roots' });
-			const roots = [...new Set(b.roots.map((x) => String(x).trim()).filter(Boolean).map(expandHome))].slice(0, 20);
-			const missing = roots.find((r) => !isDir(r));
-			if (missing) return send(res, 400, { error: `Folder does not exist: ${missing}`, code: 'no-folder', path: missing });
-			store.setSettings({ roots });
-			invalidateRepos();
-		}
-		if (b.editor !== undefined) store.setSettings({ editor: b.editor.trim() });
-		if (b.sessionsScope !== undefined) store.setSettings({ sessionsScope: b.sessionsScope });
-		return send(res, 200, settingsView());
 	}
 	if (M === 'POST' && (m = p.match(/^\/api\/cards\/([^/]+)\/send$/))) {
 		// Types the updated spec into a background session's input, like a user would.
@@ -1402,24 +1364,6 @@ function rmOffer(output) {
 	const d = /--discard-unpushed[\s=]+`?([0-9a-f]{7,64}@[\w.-]+)/.exec(output);
 	const w = /--force-remove-worktree[\s=]+`?([\w.-]+)/.exec(output);
 	return { discard: d ? d[1] : null, worktree: w ? w[1] : null };
-}
-
-function settingsView() {
-	const r = repoInfo();
-	return {
-		roots: store.load().settings.roots || [],
-		effective: r.roots.map(tildify),
-		auto: r.auto.map(tildify),
-		source: r.source,
-		repoCount: r.repos.length,
-		claude: { bin: CLAUDE_BIN, found: !!CLAUDE_FOUND },
-		editor: store.load().settings.editor || '',
-		sessionsScope: store.load().settings.sessionsScope === 'repo' ? 'repo' : 'all',
-		editorDefault: editor.DEFAULT,
-		platform: process.platform,
-		dataDir: tildify(store.DIR),
-		snapshots: snap.stats(),
-	};
 }
 
 // The lead is typed as the user's words; the message itself goes in as a paste (the content to forward).
@@ -1902,6 +1846,7 @@ async function ourBoardOn(port) {
 // ---------- the route table (CR-40) ----------
 // What the route modules in lib/routes/ get from the board: its state, its lookups and the shared HTTP helpers.
 const ctx = {
+	store,
 	TOKEN,
 	EVENTS_TOKEN,
 	keyOk,
