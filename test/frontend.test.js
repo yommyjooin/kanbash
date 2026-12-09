@@ -255,3 +255,43 @@ test('queueLabelSave: a label change on a second card does not cancel the first 
 		['/api/cards/b/labels', ['z']],
 	]);
 });
+
+test('arm: a two-click button disarms after ARM_MS or on blur and gets its label back (CR-48)', () => {
+	let fire = null;
+	const button = () => {
+		const ls = new Map();
+		const cls = new Set();
+		return {
+			textContent: 'Remove',
+			dataset: {},
+			isConnected: true,
+			disabled: false,
+			classList: { contains: (c) => cls.has(c), add: (c) => cls.add(c), toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) },
+			addEventListener: (type, fn) => ls.set(type, fn),
+			removeEventListener: (type) => ls.delete(type),
+			blur: () => ls.get('blur') && ls.get('blur')(),
+		};
+	};
+	const { arm } = sandbox('app.js', ['arm'], { ARM_MS: 4000, setTimeout: (fn, ms) => ((fire = fn), assert.equal(ms, 4000), 1), clearTimeout: () => {} }).__fns;
+	const a = button();
+	arm(a, 'Click again to remove', true);
+	assert.equal(a.dataset.armed, '1');
+	assert.equal(a.textContent, 'Click again to remove');
+	assert.ok(a.classList.contains('danger'));
+	fire();
+	assert.equal(a.dataset.armed, undefined, 'the timer disarms');
+	assert.equal(a.textContent, 'Remove');
+	assert.ok(!a.classList.contains('danger'));
+
+	const b = button();
+	arm(b, 'Confirm');
+	b.blur();
+	assert.equal(b.dataset.armed, undefined, 'blur disarms');
+	assert.equal(b.textContent, 'Remove');
+
+	const c = button();
+	arm(c, 'Confirm');
+	c.disabled = true; // the second click runs it
+	fire();
+	assert.equal(c.textContent, 'Confirm', 'a running button keeps its state');
+});

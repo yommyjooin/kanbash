@@ -3862,6 +3862,25 @@ function renderHooks() {
 		})
 		.join('') + `<div class="muted small">${esc(t('hook.agentsNote'))}</div>`;
 }
+/** Two-click buttons (D1, W9): the first click arms one; it disarms after ARM_MS or when it loses the focus (CR-48). */
+const ARM_MS = 4000;
+function arm(b, label, danger) {
+	const before = { text: b.textContent, danger: b.classList.contains('danger') };
+	b.dataset.armed = '1';
+	b.textContent = label;
+	if (danger) b.classList.add('danger');
+	const disarm = () => {
+		clearTimeout(timer);
+		b.removeEventListener('blur', disarm);
+		// A button that runs now, or a list drawn again, has nothing to restore.
+		if (!b.isConnected || b.disabled || !b.dataset.armed) return;
+		delete b.dataset.armed;
+		b.textContent = before.text;
+		b.classList.toggle('danger', before.danger);
+	};
+	const timer = setTimeout(disarm, ARM_MS);
+	b.addEventListener('blur', disarm);
+}
 $('#setHooks').addEventListener('click', async (e) => {
 	const show = e.target.closest('[data-hook-show]');
 	if (show) {
@@ -3876,8 +3895,8 @@ $('#setHooks').addEventListener('click', async (e) => {
 		hookOpen.add(b.dataset.hook);
 		renderHooks();
 		const again = $(`#setHooks [data-hook="${b.dataset.hook}"]`);
-		again.dataset.armed = '1';
-		again.textContent = t('hook.confirm');
+		again.focus(); // the redraw replaced the clicked button
+		arm(again, t('hook.confirm'));
 		return;
 	}
 	b.disabled = true;
@@ -3920,11 +3939,7 @@ $('#setMcp').addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-mcp]');
 	if (!b) return;
 	// D1: the first click arms the button (the command is shown above); the second runs the agent's CLI.
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.textContent = t('hook.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t('hook.confirm'));
 	b.disabled = true;
 	try {
 		await api('/api/mcpconfig', { method: 'POST', body: { agent: b.dataset.mcp, action: b.dataset.action } });
@@ -3971,12 +3986,7 @@ $('#setWorktrees').addEventListener('click', async (e) => {
 	// Two clicks: the first arms the button, the second removes (W9: never by itself, never by one stray click).
 	const b = e.target.closest('[data-wt]');
 	if (!b) return;
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.classList.add('danger');
-		b.textContent = t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm'), true);
 	b.disabled = true;
 	try {
 		await api('/api/worktrees/remove', { method: 'POST', body: { repo: b.dataset.repo, path: b.dataset.wt, confirm: !!b.dataset.confirm, ignoredOk: !!b.dataset.ignoredOk } });
