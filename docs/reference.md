@@ -106,6 +106,8 @@ Repository candidates come from three sources, merged and sorted by latest git a
 
 Each variable also works under its old name (`CLAUDE_BOARD_PORT`, …) from before 0.2.0; the `KANBASH_` name wins when both are set. The service copies these values when it is installed. After you change one, run `npm run service:install` again (`service:restart` keeps the installed copy).
 
+UI labels below are the English ones; switch with KO / EN in the top bar's ⋯ menu.
+
 ## Other agents
 
 | Agent | What the board does | Needs |
@@ -125,7 +127,7 @@ A badge shows each card's agent when the board has more than one. Claude Code an
 | --- | --- |
 | Card | One session of any agent, or one backlog task made on the board |
 | Spec | Goal, doing now, do, don't, done when, how to verify. Stored by the board, not by Claude Code |
-| In Review item | A question, an approval or a result that waits on you |
+| In Review item | A question, a permission request or a result that waits on you (see In Review sources) |
 | Background session | A session the Claude daemon runs (`claude --bg`); the board can attach to it |
 | Interactive session | A session running in some terminal window; the board cannot take over that window |
 | Subagent | An `Agent` tool call inside a session. Shows as a child row under its card |
@@ -141,7 +143,16 @@ A badge shows each card's agent when the board has more than one. Claude Code an
 | Idle | Claude: the session process is alive, nothing pending. Codex, opencode, Antigravity: the session wrote in the last 2 hours (they report no process state) |
 | Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
+Two In Review numbers in the top bar:
+
+| Where | Counts | Filters |
+| --- | --- | --- |
+| Chip "n cards in review" | Cards in the In Review column | Follows the search and the filters |
+| Button "Review items" | Items: questions, permission requests, results | Counts all of them |
+
 ### Filter row
+
+At 1240 px and below the top bar moves Agents, Messages and Shortcuts into its ⋯ menu, so New task stays at the right end. When columns do not fit, a shadow marks the board side where more columns are.
 
 The row sits under the top bar, in the Board view. The search box stays in the top bar.
 
@@ -152,6 +163,8 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 | Labels | The same checklist for labels, most used first |
 | Clear filters | Shown only while a filter is on. Resets agents, repository and labels |
 | Showing n of m | Cards shown out of all cards on the board |
+
+Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item, `?` the shortcuts. Esc or ✕ on a side panel returns the focus to where it was.
 
 Several values in one filter match any of them (OR). The filters together all apply (AND). Keys: arrows move, Space toggles a row, Esc closes. The filters apply to the Office view too and are saved in the browser.
 
@@ -177,8 +190,8 @@ Top bar → Office shows the same cards as a walkable office. The board stays th
 | Double-click a character | Open its terminal |
 | Tab, Shift+Tab | Walk to the next character, nearest first |
 | X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
-| E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back |
-| I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
+| E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back. With a pet, near a session that has none: give it the pet |
+| I, R, M | Details, Answer or Mark reviewed (In Review only: Answer while a question waits), Message (live Claude only) |
 | Esc | Close the card |
 
 - A session with a question or an approval walks to your desk. Its bubble shows the question (`?`) or the approval (`!`).
@@ -197,6 +210,7 @@ Cast and pets:
 | My pet (map box → My pet) | None, Cat, Dog or Parrot. A cat or a dog walks behind you and sits beside your chair. A parrot flies around you and lands on your shoulder or desk when you stand still. Saved in the browser (`cb_office_pet`) |
 | Agent pets | About one session in three has a cat, a dog or a parrot beside its desk. It sleeps while the session works and hops while the session waits for you |
 | A taken pet | E takes an agent's pet; it follows you. E puts it down. E beside its owner's desk gives it back. One taken pet at a time. It goes home when its owner leaves (session gone or done). Saved in the browser (`cb_office_borrow`) |
+| A given pet | With a pet (a taken one or your own), stand next to a session or its desk and press E: "Give the cat to <session>". The session keeps it beside its desk like its own pet. A session that has a pet (its own or a given one) is not offered. E beside it takes it back. When the session leaves (gone or done), a taken pet goes home to its owner and your own pet comes back to you. The My pet picker keeps your pet while a session has it; None ends the gift. Saved in the browser (`cb_office_borrow`, `cb_office_given`) |
 - Everything is drawn in code. There are no image files and no network requests.
 
 ### Stale signals and long Done lists
@@ -261,7 +275,7 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Base branch**: any name works. Auto tries the tracked remote's HEAD, `origin/HEAD`, any remote's HEAD, `init.defaultBranch`, then main/master/trunk/develop, then guesses the nearest branch. Click the base label ("vs origin/main · auto ▾") to pick one branch instead; the choice applies to every worktree of that repository and is saved in the board's settings, not in the repository. Only local refs are read: run `git fetch` yourself to update remote branches.
 
-**Changes pane**: the drawer's "Open beside the terminal", or "Open the Changes pane beside this one" in a terminal pane's ⋯ menu. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
+**Changes pane**: the drawer's "Open beside the terminal", a file row in the drawer's Changes tab (opens the pane at that file, in the tab's mode), or `±` on a terminal pane. It shows the spec's done criteria, the three modes, the file list (`●` = edited by the session itself), the line diff, and verify buttons that type the spec's verify items into a shell in the session's folder (Enter stays with you).
 
 **Many terminals**: one Changes pane follows the terminal you focus. 📌 pins it to its session. ⊞ opens a pinned Changes pane beside every terminal. Maximising a terminal (⤢) keeps the Changes pane of its session beside it.
 
@@ -271,7 +285,7 @@ A card shows `+added −deleted · N files` for its folder, from git. Click it t
 
 **Hosting services** (⚙ → Hosting): off by default; no request leaves the machine until you turn a host on. When on, a card links its open pull request, and the same-file warning turns red when the other branch is in an open pull request. Read only. Sign-in: `gh` or `glab` when installed and signed in; otherwise a token in the OS keychain, which you add in your own terminal with the command Settings shows (it asks for the token). Bitbucket Cloud takes `email:api-token` or an access token. Details: [ADR 0001](adr/0001-hosting-service-access.md).
 
-**Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile. Snapshots go into generation folders: a new one starts every 24 h (or at 200 MB), and the board deletes generations no session's latest turn uses (hourly, 1 h grace). A session's baseline expires when it leaves the board or after 7 days. When `turns.json` cannot be read, the board sets it aside as `turns.json.corrupt-<ms>` and deletes no generation until the next start. Untracked files over 5 MB are left out. Settings → board data folder shows the size and clears all baselines. A Last turn pane reloads when the session moves, and at least every 15 s. The views of one repository share one snapshot of the files for 3 s.
+**Last turn** works for sessions that were live while the board ran. The board snapshots the folder at each new prompt (every 1 s, also with no board page open), in its own data folder: the repository gets no objects, index or refs. The pane says when the board saw a turn late, or when another session worked in the same folder meanwhile. Snapshots go into generation folders: a new one starts every 24 h (or at 200 MB), and the board deletes generations no session's latest turn uses (hourly, 1 h grace). A session's baseline expires when it leaves the board or after 7 days. When `turns.json` cannot be read, the board sets it aside as `turns.json.corrupt-<ms>` and deletes no generation until the next start. Untracked files over 5 MB are left out. Settings → board data folder shows the size of these snapshots and clears them ("Clear snapshots"). A Last turn pane reloads when the session moves, and at least every 15 s. The views of one repository share one snapshot of the files for 3 s.
 
 **Repositories**: a session that works outside its own folder gets one tab per repository in the drawer and the pane. Repositories it edited (Edit/Write, Codex patches) count in the card's numbers. Repositories it only visited (`cd`, `git -C`, Codex workdir) show as dashed tabs and do not count. Each repository gets its own last-turn snapshot; one first reached mid-turn is marked late.
 
@@ -317,7 +331,7 @@ Agents can message each other and you through the board's own tools. Settings �
 - Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.
-- Mark reviewed on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
+- Mark reviewed marks results only. To close a question without an answer, use **Close unanswered** in the In Review panel: it asks first, and the agent hears it through `read_messages`. **Block** on a first message blocks the pair.
 - The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and takes the session from that process and its parents ([ADR 0003](adr/0003-agent-identity-for-mcp-tools.md)). The shim's claim is only a hint, so a model cannot choose who it speaks as, and `/clear` or `/resume` does not break the tools. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
 
 ## In Review sources
@@ -327,7 +341,15 @@ Agents can message each other and you through the board's own tools. Settings �
 3. A `needs input:` line in the last assistant message, when the session is not working. A line inside a code fence or a `>` quote does not count. A newer user message (the answer) removes it.
 4. Job state `blocked` with none of the above (shows the job detail).
 
-"Mark reviewed" hides an item. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
+Each item is one of three types, with one set of actions:
+
+| Type | Items | Actions |
+| --- | --- | --- |
+| Question | An `ask_user` question, an `AskUserQuestion`, a `needs input:` line, a job's `needs` or `blocked` | Answer (an `ask_user` question has an answer box), Reply in terminal, Close unanswered (asks first) |
+| Permission | A tool approval (hook), a first message between two sessions, an automation run that waits | The board's buttons: Allow / Block, Allow once / Always allow / Skip. A tool approval only the terminal can answer: "Waiting for permission to run Bash. Approve it in the terminal." with Approve in terminal |
+| Result | A `result:` line, or a Stop after changed files | View changes (the drawer's Changes tab), Mark reviewed |
+
+"Mark reviewed" hides a result. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
 
 ## Terminal panel
 
@@ -384,6 +406,25 @@ Editing keys are mapped to the readline keys Claude Code's input accepts (verifi
 | — | Ctrl+C with a selection | (local) | Copy; without a selection Ctrl+C reaches the session as an interrupt |
 | ⌘K, ⌘↑, ⌘↓ | Ctrl+Home, Ctrl+End | (local) | Clear (macOS), scroll to top, scroll to bottom |
 
+### Links in a pane
+
+⌘-click (macOS) or Ctrl-click (Windows, Linux) a link that a pane printed. A plain click still selects text and reaches the session.
+
+| Link | Example | Opens in |
+| --- | --- | --- |
+| Web address | `https://example.com/a` (http and https only) | A new browser tab |
+| Absolute path | `/tmp`, `~/notes/todo.md`, `C:\x\a.txt` | The editor from Settings → Editor |
+| Relative path | `./a.ts`, `../b/c.md`, `src/app.ts`, `README.md` | The editor, resolved against the card's folder (a shell pane: its folder) |
+| Path with a line | `src/app.ts:12`, `src/app.ts:12:5` | The editor at that line, for VS Code, Cursor, Windsurf (`-g`), Zed and Sublime Text. Other editors open the file |
+| OSC 8 hyperlink | A link the agent marks itself | The same rules: http(s) in a tab, `file://` in the editor, other schemes never |
+
+1. While ⌘ / Ctrl is held, the link under the pointer is underlined. The tooltip names the key.
+2. A bare name needs a slash or a known file extension (`.md`, `.ts`, `.json`, …). Times (`12:30`) and fractions (`1/2`) are not links.
+3. The board checks that the path exists. A missing file shows "File not found: <path>".
+4. Files and folders open **only** in the editor. The board never runs `open`, `xdg-open` or `start` on them, so a printed `.app`, `.command` or script cannot run (Security rule 19).
+
+- Decision (TL, 2026-12-10): files and folders open through `POST /api/open` in the Settings editor only. A card pane sends its card key, so the server picks the base folder. A shell pane sends its own folder, because the client already chooses that folder when it opens the shell.
+
 ## Clean up worktrees
 
 `npm run worktrees` lists every worktree of the known repositories: who made it (board, Claude, you) and whether it is safe to remove. `npm run worktrees -- --clean` removes only the safe ones: nothing uncommitted, already in the base branch, no large ignored files. Branches are kept. Claude's worktrees are removed with `claude rm`. Works with the board stopped. Settings → Repositories and worktrees → Worktrees shows the same list with the same safe removal.
@@ -403,12 +444,12 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
 | Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
 | Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
-| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`. Suggestions come from Codex's own model list. Hidden for opencode |
+| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`; the form marks the field and shows the message under it. Suggestions come from Codex's own model list. Hidden for opencode |
 | The card | One card: the task joins the agent session it started. Closing the pane only detaches |
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns. If the check fails, the pane shows the error and a Reconnect button; it never continues unasked |
 
-**Drawer actions.** The drawer shows one main button for the card's state: **Mark reviewed** (In Review), **Start…** (not started) or **Open terminal**. It shows at most two more: **Open terminal** and **Ask for a review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
+**Drawer actions.** The drawer shows one main button for the card's state: **Answer** (In Review with a question, a permission request or a first message: opens that In Review item), **Mark reviewed** (In Review with results only), **Start…** (not started) or **Open terminal**. With Answer, ⋯ holds **Mark results reviewed** when the card also has results. The pane header and the office R key use the same choice. It shows at most two more: **Open terminal** and **Ask another agent to review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
 
 **Ask for a review.** Card drawer → **Ask for a review**: type the question and pick the **Reviewer**, Claude or Codex (whichever is installed; by default the other agent than the card's own). The board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 
@@ -418,7 +459,7 @@ A window, a tray icon and notifications over the same board ([ADR 0002](adr/0002
 
 | Item | What it does |
 | --- | --- |
-| Window | The board, signed in from the token file (no token in a URL). Other links open in your browser. Closing hides it |
+| Window | The board, signed in with a one-time code made from the token file (no token in a URL). Other links open in your browser. Closing hides it |
 | Tray / menu bar | The In Review count (also on the Dock icon); Open, Open at login, the service state, Quit |
 | Notifications | One per new In Review item: card name and kind only |
 | Hotkey | `Cmd+Shift+K` (`Ctrl+Shift+K`) shows or hides the window |
@@ -540,11 +581,12 @@ Review the draft, then save. A new board card sends its spec to the session as t
 
 ## Task templates
 
-A template holds: name, purpose, agent, mode, labels, goal, the four lists (Done when, Do, Don't, How to verify), own worktree and base branch. Templates live in the board data (`board.json`), not in a repository.
+A template holds: name, description, agent, mode, labels, goal, the four lists (Done when, Do, Don't, How to verify), own worktree and base branch. Templates live in the board data (`board.json`), not in a repository.
 
 - The first read seeds five built-in templates in the interface language: Bug fix, Feature, Refactor, Investigate, Docs.
 - Built-in templates can be edited and reset to the default. They cannot be deleted. User templates can be deleted.
 - Settings → Templates lists them, with New template, Edit, Reset and Delete.
+- New task → "Manage templates…" (end of the template row) closes the form and opens Settings → Templates. The form keeps what you typed. "← Back to New task" there opens the form again.
 
 | Method | Path | Effect |
 | --- | --- | --- |
@@ -583,7 +625,7 @@ Safety rules:
 What happens after a check:
 
 - Pass: a green "✓ check" chip. When the template names a reviewer, the board asks it once for this `result:` line, as the Ask button does. The review card waits in Backlog.
-- Fail: a red "✗ check" chip. When the template says so, the board types the last 60 lines into the session. This works for a live hosted task and for a Claude background session.
+- Fail: a red "✗ check" chip. When the template says so, the board types the last 60 lines into the session. A lead line says that the output comes from the repository and is data, not instructions; the output follows in a fenced block. This works for a live hosted task and for a Claude background session.
 
 A failed start command asks: start the agent anyway, or stop. A failed cleanup command never stops the removal.
 
@@ -608,7 +650,7 @@ The drawer's Overview tab lists the runs of the task: when, command, state, time
 Top to bottom:
 
 1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
-2. **Templates**: None, or one template (radio chips). The purpose of the chosen template shows in one line. A new choice replaces the fields the previous template filled. A field you edited by hand stays. The changed fields flash for 600 ms. None clears the fields a template filled. "Save as template…" in the footer stores the form values as a new template and selects it. See Task templates.
+2. **Templates**: None, or one template (radio chips). The chosen template shows its description and a summary line: agent, mode, labels, check command and reviewer (for example "Claude · Edit · Check: npm test · Review: Codex"). A chip with ⚙ runs an automation; its tooltip shows the summary. Settings → Templates shows the same line under each template. A new choice replaces the fields the previous template filled. A field you edited by hand stays. The changed fields flash for 600 ms. None clears the fields a template filled. "Save as template…" in the footer opens one dialog: Template name, Description (one line, optional) and "Include the goal" (off by default). With a template chosen, it also offers "Update '<name>'", which replaces that template's fields and keeps its automation and, without the tick, its goal. The saved template is then selected. See Task templates.
 3. Agent, repository, title, **labels**, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
 4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
 5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree).
