@@ -1210,7 +1210,7 @@ async function drawerAct(act) {
 				title: t('ask.title'),
 				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
 				body: t('ask.prompt'),
-				choices: picks.map((id) => ({ value: id, label: AGENT_LABEL[id] })),
+				choices: picks.map((id) => ({ value: id, label: AGENT_LABELS[id] })),
 				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
 				choicesLabel: t('ask.reviewer'),
 				confirm: t('ask.send'),
@@ -2702,7 +2702,59 @@ function disconnect(p) {
 	}
 }
 
-function connectPane(p, restoring, confirmed) {
+/**
+ * The confirms before a card session opens, in order: a second Codex writer, an observed session open elsewhere, an
+ * agent's proposed task. Returns { force, proposed }, or null after it drew the pane's stop or error overlay.
+ */
+async function preflight(p, c, mode) {
+	const opts = () => terminalOptions(cardByKey(p.key));
+	const stop = () => (overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label), null);
+	let force = false;
+	let proposed = false;
+	if (!c) return { force, proposed };
+	// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
+	if (mode === 'resume' && c.agent === 'codex') {
+		let r;
+		try {
+			r = await api(`/api/cards/${encodeURIComponent(c.key)}/writer`);
+		} catch (err) {
+			// Fail closed (CR-42): a failed check never becomes force=1; Reconnect runs the check again.
+			overlay(p, () => t('pane.writerCheckFailed', { msg: err.message }), () => t('pane.reconnect'));
+			return null;
+		}
+		if (r.writer) {
+			const ok = await askDialog({
+				title: t('pane.observedTitle'),
+				body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
+				confirm: t('pane.observedOpen'),
+				danger: true,
+			});
+			if (!ok) return stop();
+			force = true;
+		}
+	}
+	// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
+	if (mode === 'resume' && observedUi(c)) {
+		const ok = await askDialog({
+			title: t('pane.observedTitle'),
+			body: t('pane.observedWriters'),
+			confirm: t('pane.observedOpen'),
+			remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
+		});
+		if (!ok) return stop();
+	}
+	// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
+	if (mode === 'start' && c.proposedBy) {
+		const sp = c.spec || {};
+		const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+		const ok = await askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') });
+		if (!ok) return stop();
+		proposed = true;
+	}
+	return { force, proposed };
+}
+
+async function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'empty') return showPicker(p);
 	if (p.kind === 'changes') {
 		overlay(p, null);
@@ -2718,62 +2770,11 @@ function connectPane(p, restoring, confirmed) {
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 		mode = p.trustStep ? 'trust' : o.mode;
-		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
-		if (mode === 'resume' && c && c.agent === 'codex') {
-			if (p.writerChecked !== c.key) {
-				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then(
-						(r) =>
-							r.writer &&
-							askDialog({
-								title: t('pane.observedTitle'),
-								body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
-								confirm: t('pane.observedOpen'),
-								danger: true,
-							}).then((ok) => !ok),
-					)
-					.then((stop) => {
-						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-						p.writerChecked = c.key;
-						connectPane(p, restoring, true);
-					}, () => ((p.writerChecked = c.key), connectPane(p, restoring, true)));
-				return;
-			}
-			p.writerChecked = null;
-			force = true;
-		}
-		// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
-		if (mode === 'resume' && c && observedUi(c)) {
-			if (p.observedChecked !== c.key) {
-				askDialog({
-					title: t('pane.observedTitle'),
-					body: t('pane.observedWriters'),
-					confirm: t('pane.observedOpen'),
-					remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
-				}).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.observedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.observedChecked = null;
-		}
-		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
-		if (mode === 'start' && c && c.proposedBy) {
-			if (p.proposedChecked !== c.key) {
-				const sp = c.spec || {};
-				const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
-				askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') }).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.proposedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.proposedChecked = null;
-			proposed = true;
-		}
+		// A newer connect, or a closed pane, wins over a confirm still open from this one.
+		const seq = (p.connectSeq = (p.connectSeq || 0) + 1);
+		const pre = await preflight(p, c, mode);
+		if (!pre || p.connectSeq !== seq || panes.get(p.id) !== p) return;
+		({ force, proposed } = pre);
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -4499,7 +4500,6 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
-const AGENT_LABEL = AGENT_LABELS;
 /** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
 function openAndStart(key) {
 	if (popped) return toTerminals({ type: 'open', key, start: true });
