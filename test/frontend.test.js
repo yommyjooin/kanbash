@@ -342,3 +342,18 @@ test('loadChangesPane: "last turn" reloads on a moved card, else at most every T
 	await ctx.__fns.loadChangesPane(p);
 	assert.equal(calls.length, 3, 'still: one reload per TURN_PANE_IDLE_MS');
 });
+
+test('reviewAction: the main button answers while a question, approval or first message waits, else marks results (UX1)', () => {
+	const { reviewAction } = sandbox('app.js', ['reviewAction'], {}).__fns;
+	const card = (column, ...kinds) => ({ column, needs: kinds.map((kind) => ({ kind, text: 'x' })) });
+	assert.equal(reviewAction(null), null);
+	assert.equal(reviewAction(card('idle')), null, 'not in review');
+	assert.equal(reviewAction(card('needs')), null, 'no item left');
+	assert.equal(reviewAction(card('working', 'result')), null, 'a working card has no review button');
+	assert.equal(reviewAction(card('needs', 'result', 'result')), 'done', 'results only: Mark reviewed');
+	for (const kind of ['ask', 'question', 'needs-input', 'needs', 'blocked', 'approval', 'contact', 'automation'])
+		assert.equal(reviewAction(card('needs', 'result', kind)), 'answer', `${kind}: Answer, never a silent close`);
+	assert.match(fnSource('app.js', 'reviewMain'), /openReviewItem\(key\)[\s\S]*markDone\(key\)/);
+	assert.match(read('app.js'), /a === 'done'\) reviewMain\(p\.key\)/, 'the pane button goes through reviewMain');
+	assert.match(read('office.js'), /reviewMain\(c\.key\)/, 'office R goes through reviewMain');
+});

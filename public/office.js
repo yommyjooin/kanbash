@@ -1583,7 +1583,8 @@ const Office = (() => {
 			const counts = [c.progress && t('card.tasks', c.progress), c.checks && t('office.checks', c.checks)].filter(Boolean).join(' · ');
 			const btn = (act, key, label) => `<button type="button" class="btn small" data-act="${act}"><kbd>${key}</kbd>${esc(label)}</button>`;
 			const acts = [btn('term', 'X', t('drawer.openTerminal')), btn('info', 'I', t('office.keyDetails'))];
-			if (c.column === 'needs') acts.push(btn('done', 'R', t('review.done')));
+			const review = reviewAction(c);
+			if (review) acts.push(btn('done', 'R', t(review === 'answer' ? 'review.answer' : 'review.done')));
 			if (canConverse(c)) acts.push(btn('msg', 'M', t('office.keyMessage')));
 			html = `<div class="office-peek-head">${avatarHtml(c, 28, { you: c.column === 'needs' })}<div><div class="office-peek-title" title="${esc(titleOf(c))}">${esc(titleOf(c))}</div><div class="office-peek-sub">${esc(agentLabel(c.agent || 'claude'))} ${stateChip(c)}</div></div></div>
 				${where ? `<div class="muted small mono">${esc(where)}</div>` : ''}
@@ -1640,7 +1641,7 @@ const Office = (() => {
 		if (!c) return false;
 		if (name === 'term') openCardPane(c.key);
 		else if (name === 'info') openDetails(c.key);
-		else if (name === 'done' && c.column === 'needs') markDone(c.key);
+		else if (name === 'done' && reviewAction(c)) reviewMain(c.key);
 		else if (name === 'msg' && canConverse(c)) openConverse(c.key);
 		else return false;
 		return true;

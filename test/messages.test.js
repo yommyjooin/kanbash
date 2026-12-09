@@ -357,7 +357,7 @@ function pane(b, q, until) {
 	});
 }
 
-test('review fixes: closing a question tells the asker, Mark as done closes a card\'s items, previews, proposed starts (R1, R2, R6, R11)', { skip }, async (t) => {
+test('review fixes: closing a question tells the asker, Mark reviewed leaves questions open, previews, proposed starts (R1, R2, R6, R11, UX1)', { skip }, async (t) => {
 	const { b, log, call, as } = await setup(t);
 	const board = async () => (await b.req('GET', '/api/board')).body;
 	const texts = async (who) => (await call(who, 'read_messages')).messages.map((m) => m.text).join('\n');
@@ -367,13 +367,16 @@ test('review fixes: closing a question tells the asker, Mark as done closes a ca
 	assert.equal((await b.req('POST', `/api/inbox/${encodeURIComponent('msg:' + q1.id)}/dismiss`)).status, 200);
 	assert.match(await texts(as.a), /closed your question without an answer: "Deploy now\?"/);
 
-	// R1: Mark as done on the card closes its open questions and held first messages.
+	// UX1: Mark reviewed on the card marks results only. A question and a held first message stay open (no silent close).
 	const q2 = await call(as.a, 'ask_user', { question: 'Which branch?' });
 	const held = await call(as.a, 'send_message', { to: B, text: 'first' });
 	assert.equal(held.status, 'held');
 	assert.equal((await board()).cards.find((c) => c.key === A).needs.length, 2, 'the user sees both items first');
-	assert.equal((await b.req('POST', `/api/cards/${A}/done`)).status, 200);
-	assert.ok(!(await board()).inbox.some((i) => i.msg === q2.id || i.msg === held.id), 'no In Review item is left');
+	assert.deepEqual((await b.req('POST', `/api/cards/${A}/done`)).body, { ok: true, done: 0 });
+	const left = (await board()).inbox;
+	assert.ok(left.some((i) => i.msg === q2.id) && left.some((i) => i.msg === held.id), 'both items stay in In Review');
+	// Closing them is the In Review panel's explicit action; the agent hears both.
+	for (const id of [q2.id, held.id]) assert.equal((await b.req('POST', `/api/inbox/${encodeURIComponent('msg:' + id)}/dismiss`)).status, 200);
 	const heard = await texts(as.a);
 	assert.match(heard, /Which branch\?/);
 	assert.match(heard, /blocked messages between you and beta/);

@@ -122,7 +122,10 @@ test('CR-34: Mark reviewed returns an observed card to the column its provider g
 	const key = `codex:${CX}`;
 	let x = await until(b, (x) => (x.cards.find((c) => c.key === key) || {}).column === 'needs');
 	assert.equal(x.cards.find((c) => c.key === key).restColumn, 'idle');
-	assert.equal((await b.req('POST', `/api/cards/${encodeURIComponent(key)}/done`)).status, 200);
+	// UX1: Mark reviewed leaves a question alone; the In Review panel closes it on purpose.
+	assert.deepEqual((await b.req('POST', `/api/cards/${encodeURIComponent(key)}/done`)).body, { ok: true, done: 0 });
+	const item = x.inbox.find((i) => i.key === key);
+	assert.equal((await b.req('POST', `/api/inbox/${encodeURIComponent(item.id)}/dismiss`)).status, 200);
 	x = (await b.req('GET', '/api/board')).body;
 	assert.equal(x.cards.find((c) => c.key === key).column, 'idle', 'a recent session with nothing to review is Idle');
 });

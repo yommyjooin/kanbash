@@ -166,7 +166,7 @@ Top bar → Office shows the same cards as a walkable office. The board stays th
 | Tab, Shift+Tab | Walk to the next character, nearest first |
 | X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
 | E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back. With a pet, near a session that has none: give it the pet |
-| I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
+| I, R, M | Details, Answer or Mark reviewed (In Review only: Answer while a question waits), Message (live Claude only) |
 | Esc | Close the card |
 
 - A session with a question or an approval walks to your desk. Its bubble shows the question (`?`) or the approval (`!`).
@@ -306,7 +306,7 @@ Agents can message each other and you through the board's own tools. Settings �
 - Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.
-- Mark reviewed on a question closes it without an answer; on a first message it blocks the pair. The agent hears both through `read_messages`.
+- Mark reviewed marks results only. To close a question without an answer, use **Close unanswered** in the In Review panel: it asks first, and the agent hears it through `read_messages`. **Block** on a first message blocks the pair.
 - The tool server is `scripts/mcp-stdio.js`. The board finds the calling process from the connection and takes the session from that process and its parents (ADR 0003). The shim's claim is only a hint, so a model cannot choose who it speaks as, and `/clear` or `/resume` does not break the tools. This needs `lsof` and `ps`: on Windows the tools answer `peer-unsupported`.
 
 ## In Review sources
@@ -316,7 +316,7 @@ Agents can message each other and you through the board's own tools. Settings �
 3. A `needs input:` line in the last assistant message, when the session is not working. A line inside a code fence or a `>` quote does not count. A newer user message (the answer) removes it.
 4. Job state `blocked` with none of the above (shows the job detail).
 
-"Mark reviewed" hides an item. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
+"Mark reviewed" hides a result. The same text never comes back. New text from the same session shows as a new item. The card keeps its column and shows a ✓ until the session does something new.
 
 ## Terminal panel
 
@@ -397,7 +397,7 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns. If the check fails, the pane shows the error and a Reconnect button; it never continues unasked |
 
-**Drawer actions.** The drawer shows one main button for the card's state: **Mark reviewed** (In Review), **Start…** (not started) or **Open terminal**. It shows at most two more: **Open terminal** and **Ask for a review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
+**Drawer actions.** The drawer shows one main button for the card's state: **Answer** (In Review with a question, a permission request or a first message: opens that In Review item), **Mark reviewed** (In Review with results only), **Start…** (not started) or **Open terminal**. With Answer, ⋯ holds **Mark results reviewed** when the card also has results. The pane header and the office R key use the same choice. It shows at most two more: **Open terminal** and **Ask for a review**. The **⋯** menu holds the rest in groups: Work (Open in editor, Message another session), Organise (Archive), and Danger in red (Stop session, Remove). Arrows move in the menu, Esc closes it.
 
 **Ask the other agent.** Card drawer → **Ask Claude** (on a Codex, opencode or Antigravity card; Codex when Claude is not installed) or **Ask Codex** (on a Claude card). You type the question; the board makes a `Review: <title>` card with the `review` label and starts it read-only (`claude --permission-mode plan`, `codex --sandbox read-only`). Its first prompt holds your question, the task's goal and the branch diff. The answer ends with a `result:` line and shows in In Review.
 

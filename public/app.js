@@ -4,6 +4,11 @@
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
 // Labels are resolved at render time so a language switch applies without a reload.
 const needsLabel = (kind) => (I18N.ko['state.need.' + kind] ? t('state.need.' + kind) : kind);
+/** UX1: the main review action of a card. 'answer' while a question, approval or first message waits; 'done' for results only. */
+function reviewAction(c) {
+	if (!c || c.column !== 'needs' || !c.needs || !c.needs.length) return null;
+	return c.needs.some((n) => n.kind !== 'result') ? 'answer' : 'done';
+}
 /** `t` with a singular form: key.one is used for n = 1 when the language has it ("1 file", not "1 files"). */
 const tn = (key, n, vars) => t(n === 1 && I18N[LANG][key + '.one'] ? key + '.one' : key, { n, ...vars });
 const subLabel = (status) => t('state.sub.' + status);
@@ -1145,9 +1150,11 @@ function renderDrawerHead(c) {
 	syncDrawerLabels(c);
 	// U16: one primary action by state, at most two secondary ones, the rest in the ⋯ menu.
 	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
-	const inReview = c.column === 'needs' && c.needs.length;
+	const review = reviewAction(c);
+	const inReview = !!review;
 	const acts = [];
-	if (inReview) acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
+	if (review === 'answer') acts.push(`<button class="btn primary" data-act="answer" title="${esc(t('review.answerTip'))}">${esc(t('review.answer'))}</button>`);
+	else if (review === 'done') acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	else acts.push(`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`);
 	if (inReview) acts.push(`<button class="btn" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
@@ -1200,7 +1207,8 @@ function queueLabelSave(list) {
 // ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
 function drawerMenuHtml(c) {
 	const item = (act, key, tip, danger) => `<button type="button" class="menu-item${danger ? ' danger-text' : ''}" role="menuitem" data-act="${act}"${tip ? ` title="${esc(t(tip))}"` : ''}>${esc(t(key))}</button>`;
-	const work = [c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
+	const results = reviewAction(c) === 'answer' && c.needs.some((n) => n.kind === 'result');
+	const work = [results && item('done', 'review.doneResults', 'review.doneTip'), c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
 	const organise = [item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')];
 	const danger = [c.jobId && c.live && c.kind === 'background' && item('stop', 'drawer.stop', null, true), removable(c) && item('remove', 'drawer.remove', 'drawer.removeTip', true)].filter(Boolean);
 	return [['drawer.grpWork', work], ['drawer.grpOrganise', organise], ['drawer.grpDanger', danger]]
@@ -1264,6 +1272,7 @@ async function drawerAct(act) {
 		if (act === 'converse') return openConverse(c.key);
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
+		if (act === 'answer') return openReviewItem(c.key);
 		if (act === 'ask') {
 			const picks = reviewers();
 			const got = await askDialog({
@@ -2000,7 +2009,7 @@ function paneAction(p, a) {
 	else if (a === 'pin') togglePin(p);
 	else if (a === 'each') changesForEach(p);
 	else if (a === 'converse') openConverse(p.key);
-	else if (a === 'done') markDone(p.key);
+	else if (a === 'done') reviewMain(p.key);
 	else if (a === 'move') startMove(p);
 }
 
@@ -2277,11 +2286,12 @@ function updatePaneHeads() {
 		$('.pane-avatar', p.el).innerHTML = own ? avatarHtml(own, 18) : '';
 		$('.pane-chip', p.el).innerHTML = own ? stateChip(own) : '';
 		p.el.dataset.kind = p.kind;
-		// Phase R: Mark as done in the pane's top bar while its card is In Review.
-		const c = p.kind === 'card' ? cardByKey(p.key) : null;
+		// Phase R: the review action in the pane's top bar while its card is In Review (UX1: Answer or Mark reviewed).
+		const review = p.kind === 'card' ? reviewAction(cardByKey(p.key)) : null;
 		const done = $('[data-pa="done"]', p.el);
-		done.hidden = !(c && c.column === 'needs' && c.needs.length);
-		done.textContent = '✓ ' + t('review.done');
+		done.hidden = !review;
+		done.textContent = review === 'answer' ? t('review.answer') : '✓ ' + t('review.done');
+		done.title = t(review === 'answer' ? 'review.answerTip' : 'review.doneTip');
 		const ends = closeEndsProcess(p);
 		$('[data-pa="close"]', p.el).title = t(ends === null ? 'pane.closeTipPlain' : ends ? 'pane.closeTipEnds' : 'pane.closeTipKeeps');
 	}
@@ -2309,7 +2319,28 @@ function rekeyPanes() {
 	}
 }
 
-/** Phase R: every current item of the card is seen; it leaves In Review until a new one comes. */
+/** UX1: the main review button: open the item that waits for an answer, or mark the results reviewed. */
+function reviewMain(key) {
+	const a = reviewAction(cardByKey(key));
+	if (a === 'answer') openReviewItem(key);
+	else if (a === 'done') markDone(key);
+}
+/** UX1: opens In Review at the card's first item that needs an answer and puts the focus in it. */
+function openReviewItem(key) {
+	const c = cardByKey(key);
+	const item = c && (board.inbox || []).find((i) => i.key === c.key && i.kind !== 'result');
+	// An archived card has no In Review items: its terminal is where the answer goes.
+	if (!item) return c && openCardPane(c.key);
+	showPanelSide('inbox');
+	const el = [...$('#inboxList').querySelectorAll('.inbox-item')].find((x) => x.dataset.item === item.id);
+	if (!el) return;
+	el.scrollIntoView({ block: 'nearest' });
+	el.classList.remove('tpl-flash');
+	void el.offsetWidth; // restart the highlight when the same item opens twice
+	el.classList.add('tpl-flash');
+	(el.querySelector('textarea, .btn.primary, .btn') || el).focus();
+}
+/** Phase R: the card's results are seen; it leaves In Review when no question waits. */
 async function markDone(key) {
 	try {
 		await api(`/api/cards/${encodeURIComponent(key)}/done`, { method: 'POST' });
@@ -3632,15 +3663,17 @@ function renderInbox() {
 			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
 			: i.msg && i.kind === 'ask'
 			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
-			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
+			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="1">${esc(t('inbox.closeQ'))}</button></div>`
 			: i.msg
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
 			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
-				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
+				: i.kind === 'result'
+					? `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`
+					: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="0">${esc(t('inbox.closeQ'))}</button></div>`;
 	const html =
 		items
 			.map(
-				(i) => `<div class="inbox-item">
+				(i) => `<div class="inbox-item" data-item="${esc(i.id)}" tabindex="-1">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
 			<div class="muted small mono">${esc(short(i.cwd))}</div>
 			<div class="text${i.run ? ' mono' : ''}">${esc(i.text)}</div>
@@ -3664,8 +3697,12 @@ $('#inboxList').addEventListener('click', async (e) => {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
+		// UX1: closing a question without an answer is a deliberate act, so it asks first.
+		const ask = e.target.dataset.ask;
+		if (ask && !(await askDialog({ title: t('inbox.closeQTitle'), body: t(ask === '1' ? 'inbox.closeAskBody' : 'inbox.closeSessionBody'), confirm: t('inbox.closeQ'), danger: true }))) return;
 		try {
 			await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+			if (ask) toast(t(ask === '1' ? 'inbox.closedAsk' : 'inbox.closedSession'));
 		} catch (err) {
 			toast(err.message);
 		}
@@ -3689,6 +3726,10 @@ $('#inboxList').addEventListener('click', async (e) => {
 function togglePanelSide(id) {
 	for (const x of ['inbox', 'comms', 'help', 'settings']) if (x !== id) $('#' + x).hidden = true;
 	$('#' + id).hidden = !$('#' + id).hidden;
+}
+/** Opens one side panel (never closes it), closing the others. */
+function showPanelSide(id) {
+	if ($('#' + id).hidden) togglePanelSide(id);
 }
 $('#btnInbox').addEventListener('click', () => togglePanelSide('inbox'));
 $('#btnHelp').addEventListener('click', () => togglePanelSide('help'));
