@@ -33,7 +33,7 @@ Kanbash ships as an Electron app. The app is only a window, a tray icon, a hotke
 4. **Hooks without Node.** The hook command (Phase 3) uses `node` on PATH when there is one. Otherwise it is `ELECTRON_RUN_AS_NODE=1 <app binary> <app>/scripts/notify.js <agent>`.
 5. **Versions match.** The service sends its version in an `X-Kanbash-Version` header on `/favicon.ico`. When the shell installed the service and the versions differ (the app was replaced), the shell restarts the service. A service from a git checkout (`npm run service:install`) is never restarted by the shell.
 6. **Security.**
-   - The shell sets the `cb_token` cookie (HttpOnly, SameSite=Strict) for the board origin from the token file. No token in a URL.
+   - ~~The shell sets the `cb_token` cookie (HttpOnly, SameSite=Strict) for the board origin from the token file. No token in a URL.~~ 2026-12-09 (ADR 0006): the shell opens the window with a one-time code made from the token file. The page trades it for a sign-in key. The tray poll sends a key made from the token file. Once a day the shell writes a fresh key into its open windows. At start it deletes the cookie it set before. No token in a URL.
    - The window loads only the board origin. Other links open in the system browser. Pop-ups to the board origin (the terminal window) open as shell windows with the same settings.
    - `contextIsolation`, `sandbox`, no `nodeIntegration`, no preload. The page has no Node access.
    - Only the notification permission is granted, and only to the board origin.

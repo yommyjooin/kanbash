@@ -19,8 +19,8 @@ const socketOf = (home) => 'cb-' + crypto.createHash('sha1').update(path.join(ho
 /** Opens a pane socket and collects its output until `until` matches or the socket closes. */
 function pane(b, q, until) {
 	return new Promise((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
-			headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+		const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q, k: b.key })}`, {
+			headers: { Origin: `http://127.0.0.1:${b.port}` },
 		});
 		let out = '';
 		const done = () => (ws.close(), resolve(out));

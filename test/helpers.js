@@ -9,6 +9,7 @@ const http = require('http');
 const { execFileSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const signin = require('../lib/signin');
 
 /** A new empty folder under the OS temp folder, by its real path (macOS /var → /private/var). */
 function tmp(prefix = 'kanbash-test-') {
@@ -65,11 +66,15 @@ function freePort() {
 	});
 }
 
-/** One HTTP request: { status, headers, body (parsed JSON when it is JSON) }. */
-function request(port, method, p, { cookie, headers = {}, body } = {}) {
+/**
+ * One HTTP request: { status, headers, body (parsed JSON when it is JSON) }. key: the sign-in key header (ADR 0006);
+ * cookie: a cb_token cookie from before ADR 0006, for tests that check it opens nothing.
+ */
+function request(port, method, p, { key, cookie, headers = {}, body } = {}) {
 	return new Promise((resolve, reject) => {
 		const data = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
 		const h = { Host: `127.0.0.1:${port}`, ...headers };
+		if (key) h['X-Kanbash-Key'] = key;
 		if (cookie) h.Cookie = `cb_token=${cookie}`;
 		if (data) h['Content-Type'] = 'application/json';
 		const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: h }, (res) => {
@@ -94,7 +99,8 @@ function request(port, method, p, { cookie, headers = {}, body } = {}) {
  * Starts server.js with its own data folder, HOME, agent config folders and stand-in CLIs.
  * env: extra variables (e.g. FAKE_CLAUDE_AGENTS). opts.home: reuse a home (and data folder); opts.savedPort: start
  * without KANBASH_PORT, from this saved port; opts.wait = false: return as soon as the process ends.
- * Returns { port, token, home, claudeDir, codexHome, exitCode, log, req, stop }.
+ * Returns { port, token, key, home, claudeDir, codexHome, exitCode, log, req, stop }. key: a sign-in key made from the
+ * token, as /api/signin makes it (keys are stateless, ADR 0006).
  */
 async function startBoard(env = {}, opts = {}) {
 	const home = opts.home || tmp('kanbash-home-');
@@ -144,15 +150,17 @@ async function startBoard(env = {}, opts = {}) {
 	if (opts.wait === false && child.exitCode === null) await new Promise((r) => child.on('exit', r));
 	const token = fs.readFileSync(tokenFile, 'utf8').trim();
 	if (opts.savedPort && child.exitCode === null) port = Number(fs.readFileSync(path.join(dataDir, 'port'), 'utf8'));
+	const key = signin.mintKey(token);
 	return {
 		port,
 		exitCode: () => child.exitCode,
 		token,
+		key,
 		home,
 		claudeDir,
 		codexHome,
 		log: () => log,
-		req: (method, p, opts = {}) => request(port, method, p, { cookie: token, ...opts }),
+		req: (method, p, opts = {}) => request(port, method, p, { key, ...opts }),
 		stop: () =>
 			new Promise((resolve) => {
 				if (child.exitCode !== null) return resolve();

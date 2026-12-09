@@ -3,10 +3,28 @@
 
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
 // Labels are resolved at render time so a language switch applies without a reload.
-const needsLabel = (kind) => (I18N.ko['state.need.' + kind] ? t('state.need.' + kind) : kind);
+// UX5: every In Review item is one of three types: a question, a permission request or a result.
+const NEED_TYPE = { ask: 'question', question: 'question', 'needs-input': 'question', needs: 'question', blocked: 'question', input: 'question', approval: 'permission', contact: 'permission', automation: 'permission', result: 'result' };
+const needType = (kind) => NEED_TYPE[kind] || 'question';
+const needsLabel = (kind) => t('need.' + needType(kind));
+/** UX6: the item's text; an approval is a sentence built here from the tool name the server sends. */
+function needText(n) {
+	if (n.kind !== 'approval') return n.text;
+	const tool = n.tool || (n.text && n.text !== '?' ? n.text : '');
+	return tool ? t('need.approvalText', { tool }) : t('need.approvalAny');
+}
+/** UX1: the main review action of a card. 'answer' while a question, approval or first message waits; 'done' for results only. */
+function reviewAction(c) {
+	if (!c || c.column !== 'needs' || !c.needs || !c.needs.length) return null;
+	return c.needs.some((n) => n.kind !== 'result') ? 'answer' : 'done';
+}
 /** `t` with a singular form: key.one is used for n = 1 when the language has it ("1 file", not "1 files"). */
 const tn = (key, n, vars) => t(n === 1 && I18N[LANG][key + '.one'] ? key + '.one' : key, { n, ...vars });
 const subLabel = (status) => t('state.sub.' + status);
+/** UX12: a status word from a CLI or a task list (working, busy, in_progress, …) in the UI language; unknown words stay. */
+function valueLabel(v) {
+	return I18N.en['val.' + v] ? t('val.' + v) : v;
+}
 const POLL_MS = 4000;
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -54,13 +72,80 @@ function ago(iso) {
 	return rtf.format(-Math.floor(s / 86400), 'day');
 }
 
+// ---------- Sign-in (ADR 0006) ----------
+// The key lives in localStorage, which the browser keeps apart per origin, port included; a cookie went to every
+// 127.0.0.1 port (CR-55). Every request sends it in a header; EventSource and WebSocket, which cannot, use ?k=.
+const KEY_ITEM = 'kanbash_key';
+const signKey = () => localStorage.getItem(KEY_ITEM) || '';
+const signedIn = (async () => {
+	const q = new URLSearchParams(location.search);
+	const code = q.get('c');
+	const token = q.get('t');
+	if (code !== null || token !== null) {
+		q.delete('c');
+		q.delete('t');
+		const rest = q.toString();
+		history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
+	}
+	if (!code && !token && signKey()) return true;
+	// A code, an old ?t= bookmark, or none: then a cookie from before ADR 0006, which the board trades once.
+	try {
+		const res = await fetch('/api/signin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(code ? { code } : token ? { token } : {}) });
+		const data = await res.json().catch(() => ({}));
+		if (res.ok && data.key) {
+			localStorage.setItem(KEY_ITEM, data.key);
+			return true;
+		}
+	} catch {}
+	// A used code with a key from an earlier visit just goes on.
+	if (signKey()) return true;
+	showSignIn(true, signinBodyKey(code || token));
+	return false;
+})();
+/** UX24: a link that did not sign in has expired or was used; without a link, the first-visit text. */
+function signinBodyKey(link) {
+	return link ? 'signin.expired' : 'signin.body';
+}
+function showSignIn(on, bodyKey = 'signin.body') {
+	$('#signinModal').hidden = !on;
+	if (!on) return;
+	const p = $('#signinBody');
+	p.dataset.i18nHtml = bodyKey;
+	p.innerHTML = t(bodyKey);
+}
+/** UX24: while signed out the board does not poll; a sign-in in another tab of this origin resumes it. */
+const signedOut = () => !$('#signinModal').hidden;
+window.addEventListener('storage', (e) => {
+	if (e.key !== KEY_ITEM || !e.newValue || !signedOut()) return;
+	showSignIn(false);
+	refresh();
+});
+/** Headers that carry the sign-in key; with a JSON body, its type too. */
+const keyHeaders = (json) => ({ 'X-Kanbash-Key': signKey(), ...(json ? { 'Content-Type': 'application/json' } : {}) });
+/** A 401 from the board: the key expired or the token was rotated. Another tab may have stored a newer key. */
+function keyRefused(sent) {
+	if (signKey() === sent) localStorage.removeItem(KEY_ITEM);
+	if (!signedOut()) showSignIn(true); // UX24: a screen already up keeps its reason (an expired link)
+}
+
 async function api(path, opts = {}) {
-	const res = await fetch(path, {
-		...opts,
-		headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-		body: opts.body ? JSON.stringify(opts.body) : undefined,
-	});
+	// UX24: without a key the board would only answer 401; the sign-in screen already says what to do.
+	if (!(await signedIn) && !signKey()) throw Object.assign(new Error(t('signin.title')), { data: { code: 'signin' } });
+	const key = signKey();
+	let res;
+	try {
+		res = await fetch(path, {
+			...opts,
+			headers: keyHeaders(!!opts.body),
+			body: opts.body ? JSON.stringify(opts.body) : undefined,
+		});
+	} catch {
+		// UX13: the browser's "Failed to fetch" says nothing to the user; the board server did not answer.
+		throw Object.assign(new Error(t('err.offline')), { data: { code: 'offline' } });
+	}
 	const data = await res.json().catch(() => ({}));
+	if (res.status === 401 && data.code === 'signin') keyRefused(key);
+	else if (res.ok && !$('#signinModal').hidden) showSignIn(false);
 	if (!res.ok) throw Object.assign(new Error(errText(data, `HTTP ${res.status}`)), { data });
 	return data;
 }
@@ -76,10 +161,20 @@ function renderErrorBar() {
 	$('#errorBar').textContent = !barError
 		? ''
 		: barError.type === 'conn'
-			? t('top.errConn', { msg: barError.msg })
+			? t('top.errConn', { time: board.at ? new Date(board.at).toLocaleTimeString(LANG) : '—' })
 			: barError.msg === 'claude-not-found'
 				? t('err.claude-not-found')
 				: t('top.errRead', { msg: barError.msg });
+}
+/**
+ * UX13: while the board server does not answer, the board is dimmed and inert (no clicks, no focus), New task is off,
+ * and the tab title drops the In Review count, which may be stale.
+ */
+function setOffline(on) {
+	document.body.classList.toggle('offline', on);
+	for (const id of ['board', 'office', 'drawer', 'inboxList']) $('#' + id).inert = on;
+	$('#btnNew').disabled = on;
+	if (on && !POPOUT) document.title = 'Kanbash';
 }
 function renderUpdated() {
 	// A tooltip, not a label: the text was clipped in the bar at medium widths.
@@ -91,9 +186,12 @@ async function refresh() {
 		HOME_DIR = board.home || HOME_DIR;
 		barError = board.error ? { type: 'read', msg: board.error } : null;
 		renderErrorBar();
+		setOffline(false);
 	} catch (e) {
-		barError = { type: 'conn', msg: e.message };
+		// Signed out is not a lost connection: the sign-in screen says what to do.
+		barError = e.data && e.data.code === 'signin' ? null : { type: 'conn', msg: e.message };
 		renderErrorBar();
+		setOffline(!!barError);
 		return;
 	}
 	renderUpdated();
@@ -599,7 +697,8 @@ function renderBoard() {
 	const inCard = act && el.contains(act) ? act.closest('.card') : null;
 	const focusedKey = inCard ? inCard.dataset.key : null;
 	const focusedAt = inCard && act !== inCard ? [...inCard.querySelectorAll('button, a[href]')].indexOf(act) : -1;
-	el.innerHTML = COLUMNS.map((col) => {
+	const q = $('#filter').value.trim();
+	el.innerHTML = q && !cards.length ? searchEmptyHtml(q) : COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
 			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
@@ -621,11 +720,20 @@ function renderBoard() {
 		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
 		if (again) ((focusedAt >= 0 && again.querySelectorAll('button, a[href]')[focusedAt]) || again).focus({ preventScroll: true });
 	}
-	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
-		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
+	$('#counts').innerHTML = topCountsHtml(cards);
 	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
+	syncBoardEdges();
 }
 
+/** UX23: a search with no match says so once, with a way out, instead of "None" in every column. */
+function searchEmptyHtml(q) {
+	return `<div class="search-empty" role="status"><p>${esc(t('search.none', { q }))}</p><button type="button" class="btn" data-clear-search>${esc(t('search.clear'))}</button></div>`;
+}
+/** UX2: the top bar chips count the cards shown (filters apply); the In Review button counts items (renderInbox). */
+function topCountsHtml(cards) {
+	const n = (col) => cards.filter((c) => c.column === col).length;
+	return `<span class="chip working">${esc(t('top.countWorking', { n: n('working') }))}</span><span class="chip needs" title="${esc(t('top.countNeedsTip'))}">${esc(tn('top.countNeeds', n('needs')))}</span>`;
+}
 // Worktree sessions count under their original repository.
 function groupedHtml(list, openKeys) {
 	const groups = new Map();
@@ -675,6 +783,10 @@ function stateText(c) {
 	if (c.failed) return t('state.failed');
 	if (c.state === 'starting') return t('state.starting');
 	return ['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? t('state.' + c.column) : c.state || '';
+}
+/** UX22: on the board the column already names the state; the card shows only what the column does not say. */
+function boardStateChip(c) {
+	return c.failed || c.state === 'starting' || !['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? stateChip(c) : '';
 }
 function stateChip(c) {
 	if (!c) return '';
@@ -949,7 +1061,7 @@ function syncAutoSec(c) {
 async function showRunLog(id, title) {
 	let text;
 	try {
-		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`);
+		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`, { headers: keyHeaders() });
 		if (!res.ok) throw new Error(t('auto.noLog'));
 		text = await res.text();
 	} catch (err) {
@@ -984,7 +1096,7 @@ document.addEventListener('click', async (e) => {
 });
 
 function cardHtml(c, inPane) {
-	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
+	// A card not started sits in the Backlog column: no chip repeats the word.
 	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
 	// A hosted card says who started it instead of the terminal kind; its worktree chip names the branch, so the plain branch is not repeated.
 	const kindText = c.hosted ? t('card.hostedChip') : kind;
@@ -998,11 +1110,11 @@ function cardHtml(c, inPane) {
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
 	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${boardStateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' && c.column !== 'done' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
-		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
+		${c.needs.length ? `<div class="card-needs">${esc(needText(c.needs[0]))}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
 		${c.agentNote ? `<div class="card-note" title="${esc(t('card.noteTip'))}"><b>${esc(t('note.' + c.agentNote.state))}</b>${c.agentNote.note ? ' · ' + esc(c.agentNote.note) : ''}</div>` : ''}
@@ -1061,6 +1173,12 @@ $('#board').addEventListener('dragstart', (e) => {
 	showPanel(true);
 });
 $('#filter').addEventListener('input', renderBoard);
+$('#board').addEventListener('click', (e) => {
+	if (!e.target.closest('[data-clear-search]')) return;
+	$('#filter').value = '';
+	renderBoard();
+	$('#filter').focus();
+});
 $('#showArchived').addEventListener('change', renderBoard);
 $('#groupRepo').checked = store.get('cb_group', false);
 $('#groupRepo').addEventListener('change', () => {
@@ -1093,15 +1211,17 @@ function renderDrawerHead(c) {
 	$('#dTitle').textContent = c.title || c.name;
 	$('#dAvatar').innerHTML = avatarHtml(c, 24);
 	$('#dChangesCount').textContent = c.changes && c.changes.files ? c.changes.files : '';
-	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
+	$('#dSub').textContent = [c.jobId && t('drawer.subJob', { id: c.jobId }), c.sessionId && t('drawer.subSession', { id: c.sessionId.slice(0, 8) }), short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
 	syncDrawerLabels(c);
 	// U16: one primary action by state, at most two secondary ones, the rest in the ⋯ menu.
 	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
-	const inReview = c.column === 'needs' && c.needs.length;
+	const review = reviewAction(c);
+	const inReview = !!review;
 	const acts = [];
-	if (inReview) acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
+	if (review === 'answer') acts.push(`<button class="btn primary" data-act="answer" title="${esc(t('review.answerTip'))}">${esc(t('review.answer'))}</button>`);
+	else if (review === 'done') acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	else acts.push(`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`);
 	if (inReview) acts.push(`<button class="btn" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
@@ -1154,7 +1274,8 @@ function queueLabelSave(list) {
 // ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
 function drawerMenuHtml(c) {
 	const item = (act, key, tip, danger) => `<button type="button" class="menu-item${danger ? ' danger-text' : ''}" role="menuitem" data-act="${act}"${tip ? ` title="${esc(t(tip))}"` : ''}>${esc(t(key))}</button>`;
-	const work = [c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
+	const results = reviewAction(c) === 'answer' && c.needs.some((n) => n.kind === 'result');
+	const work = [results && item('done', 'review.doneResults', 'review.doneTip'), c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
 	const organise = [item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')];
 	const danger = [c.jobId && c.live && c.kind === 'background' && item('stop', 'drawer.stop', null, true), removable(c) && item('remove', 'drawer.remove', 'drawer.removeTip', true)].filter(Boolean);
 	return [['drawer.grpWork', work], ['drawer.grpOrganise', organise], ['drawer.grpDanger', danger]]
@@ -1218,12 +1339,12 @@ async function drawerAct(act) {
 		if (act === 'converse') return openConverse(c.key);
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
+		if (act === 'answer') return openReviewItem(c.key);
 		if (act === 'ask') {
 			const picks = reviewers();
 			const got = await askDialog({
 				title: t('ask.title'),
 				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
-				body: t('ask.prompt'),
 				choices: picks.map((id) => ({ value: id, label: AGENT_LABELS[id] })),
 				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
 				choicesLabel: t('ask.reviewer'),
@@ -1339,11 +1460,13 @@ function closeModal(el) {
 // ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
 let dialogQueue = Promise.resolve();
 /**
- * One modal for every question. Options: title, body, input { placeholder, value, multiline, required },
+ * One modal for every question. Options: title, body, input { label, placeholder, value, multiline, required },
+ * fields [{ name, label, value, required, maxlength }] (more labelled one-line boxes), checks [{ name, label, checked }],
  * choices [{ value, label }] (+ `choice`: the preselected value), remember { key, label }, confirm, cancel (null: no
  * Cancel button, an alert), danger.
  * Resolves null on cancel; true when it only confirms; the text for an input; the value for choices; { input, choice }
- * for both. `remember`: a ticked box stores `key` and later calls resolve true without showing.
+ * for both; { fields, checks, choice } when fields or checks are given (fields and checks keyed by name).
+ * `remember`: a ticked box stores `key` and later calls resolve true without showing.
  * Dialogs queue, so two asked at once (several panes restoring) appear one after the other.
  */
 function askDialog(opts) {
@@ -1358,12 +1481,30 @@ function askDialog(opts) {
 			$('#askBody').textContent = opts.body || '';
 			$('#askBody').hidden = !opts.body;
 			$('#askText').hidden = $('#askMulti').hidden = true;
+			// UX4: a visible label names the box; a box without one keeps the title as its name.
+			const label = $('#askLabel');
+			label.hidden = !(input && opts.input.label);
+			label.textContent = (input && opts.input.label) || '';
+			$('#askText').removeAttribute('aria-label');
+			$('#askMulti').removeAttribute('aria-label');
 			if (input) {
 				input.hidden = false;
 				input.value = opts.input.value || '';
 				input.placeholder = opts.input.placeholder || '';
-				input.setAttribute('aria-label', opts.input.label || opts.title || '');
+				label.htmlFor = input.id;
+				if (!opts.input.label) input.setAttribute('aria-label', opts.title || '');
 			}
+			const fieldBox = $('#askFields');
+			fieldBox.innerHTML = (opts.fields || [])
+				.map((x, i) => `<label for="askField${i}">${esc(x.label)}</label><input class="input h10 ask-field" id="askField${i}" data-ask-field="${esc(x.name)}" autocomplete="off"${x.maxlength ? ` maxlength="${x.maxlength}"` : ''} />`)
+				.join('');
+			fieldBox.hidden = !(opts.fields && opts.fields.length);
+			const fields = [...fieldBox.querySelectorAll('[data-ask-field]')];
+			fields.forEach((el, i) => (el.value = opts.fields[i].value || ''));
+			const checkBox = $('#askChecks');
+			checkBox.innerHTML = (opts.checks || []).map((x) => `<label class="toggle"><input type="checkbox" data-ask-check="${esc(x.name)}"${x.checked ? ' checked' : ''} /> <span>${esc(x.label)}</span></label>`).join('');
+			checkBox.hidden = !(opts.checks && opts.checks.length);
+			const structured = !!(opts.fields || opts.checks);
 			const box = $('#askChoices');
 			box.hidden = !(opts.choices && opts.choices.length);
 			box.querySelectorAll('label').forEach((x) => x.remove());
@@ -1389,12 +1530,13 @@ function askDialog(opts) {
 			ok.classList.toggle('primary', !opts.danger);
 			cancel.textContent = opts.cancel || t('misc.cancel');
 			cancel.hidden = opts.cancel === null;
-			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
+			const sync = () => (ok.disabled = (!!input && required && !input.value.trim()) || fields.some((el, i) => opts.fields[i].required !== false && !el.value.trim()));
 			sync();
 			const done = (v) => {
 				form.removeEventListener('submit', onSubmit);
 				cancel.removeEventListener('click', onCancel);
 				if (input) input.removeEventListener('input', sync);
+				fieldBox.removeEventListener('input', sync);
 				closeModal(m);
 				resolve(v);
 			};
@@ -1404,6 +1546,12 @@ function askDialog(opts) {
 				if (opts.remember && $('#askRememberBox').checked) store.set(opts.remember.key, true);
 				const choice = opts.choices && opts.choices.length ? (box.querySelector('input:checked') || {}).value : undefined;
 				const text = input ? input.value.trim() : undefined;
+				if (structured)
+					return done({
+						fields: Object.fromEntries(fields.map((el) => [el.dataset.askField, el.value.trim()])),
+						checks: Object.fromEntries([...checkBox.querySelectorAll('[data-ask-check]')].map((el) => [el.dataset.askCheck, el.checked])),
+						choice,
+					});
 				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
 			};
 			const onCancel = () => done(null);
@@ -1417,8 +1565,10 @@ function askDialog(opts) {
 			form.addEventListener('submit', onSubmit);
 			cancel.addEventListener('click', onCancel);
 			if (input) input.addEventListener('input', sync);
+			fieldBox.addEventListener('input', sync);
 			openModal(m, { onEscape: onCancel, onKey });
 			if (input) input.focus();
+			else if (fields.length) fields[0].focus();
 			// A confirm that destroys something gets no default focus on its confirm button.
 			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
 			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
@@ -1448,11 +1598,28 @@ $('#dTabs').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tab]');
 	if (b) showTab(b.dataset.tab);
 });
+// UX18: a tablist; arrows, Home and End move between tabs and open them (automatic activation).
+$('#dTabs').addEventListener('keydown', (e) => {
+	const tabs = [...$('#dTabs').querySelectorAll('[role="tab"]')].filter((b) => b.offsetParent);
+	const at = tabs.indexOf(document.activeElement);
+	if (at < 0) return;
+	const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+	if (to === undefined) return;
+	e.preventDefault();
+	const b = tabs[(to + tabs.length) % tabs.length];
+	showTab(b.dataset.tab);
+	b.focus();
+});
 function showTab(tab) {
 	activeTab = tab;
 	$('#dTabs')
-		.querySelectorAll('button')
-		.forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+		.querySelectorAll('[role="tab"]')
+		.forEach((b) => {
+			const on = b.dataset.tab === tab;
+			b.classList.toggle('active', on);
+			b.setAttribute('aria-selected', String(on));
+			b.tabIndex = on ? 0 : -1;
+		});
 	for (const t of ['overview', 'spec', 'agents', 'timeline', 'changes']) $('#tab-' + t).hidden = t !== tab;
 	const c = cardByKey(detailKey);
 	if (!c) return;
@@ -1514,7 +1681,7 @@ function drawChanges(el) {
 		const name = f.path.slice(f.path.lastIndexOf('/') + 1);
 		const from = f.oldPath ? `<span class="muted"> ← ${esc(f.oldPath)}</span>` : '';
 		const nums = f.binary ? `<span class="muted">${esc(t('changes.binary'))}</span>` : `${f.add ? `<span class="add">+${f.add}</span>` : ''} ${f.del ? `<span class="del">−${f.del}</span>` : ''}`;
-		return `<div class="cfile"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></div>`;
+		return `<button type="button" class="cfile" data-cfile="${esc(f.path)}" title="${esc(t('changes.fileTip', { path: f.path }))}"><span class="cst cst-${f.status === '?' ? 'u' : f.status.toLowerCase()}" title="${esc(t('changes.st.' + (f.status === '?' ? 'u' : f.status)))}">${f.status === '?' ? 'U' : esc(f.status)}</span><span class="cname" title="${esc(f.path)}">${esc(name)}${from}</span><span class="cnum">${nums}</span></button>`;
 	};
 	el.innerHTML =
 		tabs +
@@ -1536,6 +1703,8 @@ $('#tab-changes').addEventListener('click', (e) => {
 	const bb = e.target.closest('[data-base]');
 	if (bb) return openBasePicker(c.key, changesView.repo || (changesView.data && changesView.data.repo), bb, () => renderChanges(c, true));
 	if (e.target.closest('[data-cpane]')) openChangesPane(c.key, changesView.repo);
+	const cf = e.target.closest('[data-cfile]');
+	if (cf) openChangesPane(c.key, changesView.repo || (changesView.data && changesView.data.repo), { file: cf.dataset.cfile, mode: changesMode });
 	const r = e.target.closest('[data-crepo]');
 	if (r && r.dataset.crepo !== changesView.repo) {
 		changesView.repo = r.dataset.crepo;
@@ -1583,7 +1752,7 @@ function renderOverview(c) {
 	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
 	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
 	$('#tab-overview').innerHTML = `
-		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
+		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(needText(n))}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
 		${autoSecHtml(c)}
@@ -1591,7 +1760,7 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
 				? `<div class="progress" style="margin-bottom:8px"><div style="width:${Math.round((100 * c.progress.done) / c.progress.total)}%"></div></div>
-				<table class="list"><tr><th>#</th><th>${esc(t('drawer.thTask'))}</th><th>${esc(t('drawer.status'))}</th></tr>${c.tasks.map((tk) => `<tr><td>${esc(tk.id)}</td><td>${esc(tk.subject)}</td><td>${esc(tk.status)}</td></tr>`).join('')}</table>`
+				<table class="list"><tr><th>#</th><th>${esc(t('drawer.thTask'))}</th><th>${esc(t('drawer.status'))}</th></tr>${c.tasks.map((tk) => `<tr><td>${esc(tk.id)}</td><td>${esc(tk.subject)}</td><td>${esc(valueLabel(tk.status))}</td></tr>`).join('')}</table>`
 				: `<div class="muted">${esc(t('drawer.noTasks'))}</div>`
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.tab'))}</h3>${
@@ -1613,7 +1782,7 @@ function renderOverview(c) {
 							: esc(kindLabel(c)) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
 			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : observedUi(c) ? agentLabel(c.agent) : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
-			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).join(' / ') || '—')}</div>
+			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).map(valueLabel).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
@@ -1930,7 +2099,7 @@ function createPane(spec) {
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
-	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, pin: !!spec.pin, jobId: null, el, term: null, fit: null, ws: null };
+	const p = { id, kind: spec.kind || 'empty', key: spec.key || null, cwd: spec.cwd || null, mode: spec.mode || null, repo: spec.repo || null, sel: spec.sel || null, pin: !!spec.pin, jobId: null, el, term: null, fit: null, ws: null };
 	panes.set(id, p);
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
@@ -1954,7 +2123,7 @@ function paneAction(p, a) {
 	else if (a === 'pin') togglePin(p);
 	else if (a === 'each') changesForEach(p);
 	else if (a === 'converse') openConverse(p.key);
-	else if (a === 'done') markDone(p.key);
+	else if (a === 'done') reviewMain(p.key);
 	else if (a === 'move') startMove(p);
 }
 
@@ -2103,6 +2272,15 @@ function maxedSet() {
 	if (m.kind === 'card') for (const p of panes.values()) if (p.kind === 'changes' && p.key === m.key) out.add(p.id);
 	return out;
 }
+/** UX10: the width a subtree needs so each Changes pane in it gets CHANGES_MIN_W; 0 when it holds none. */
+const CHANGES_MIN_W = 320;
+function changesMinWidth(n) {
+	if (n.t === 'pane') return (panes.get(n.id) || {}).kind === 'changes' ? CHANGES_MIN_W : 0;
+	const a = changesMinWidth(n.a);
+	const b = changesMinWidth(n.b);
+	if (!a && !b) return 0;
+	return n.dir === 'row' ? (a || 60) + (b || 60) + 4 : Math.max(a, b);
+}
 const holds = (node, ids) => (node.t === 'pane' ? ids.has(node.id) : holds(node.a, ids) || holds(node.b, ids));
 function buildNode(node, shown) {
 	if (node.t === 'pane') return panes.get(node.id).el;
@@ -2113,6 +2291,11 @@ function buildNode(node, shown) {
 	a.className = b.className = 'slot';
 	a.style.flex = `${node.r} 1 0`;
 	b.style.flex = `${1 - node.r} 1 0`;
+	// UX10: a Changes pane beside terminals keeps a readable width (also inside nested splits); terminals give up the space.
+	for (const [slot, n] of [[a, node.a], [b, node.b]]) {
+		const w = changesMinWidth(n);
+		slot.style.minWidth = w ? `min(${w}px, 75%)` : '';
+	}
 	// Maximized: a side without a shown pane hides; a split showing both sides keeps its ratio and divider.
 	if (shown.size) {
 		const inA = holds(node.a, shown);
@@ -2231,11 +2414,12 @@ function updatePaneHeads() {
 		$('.pane-avatar', p.el).innerHTML = own ? avatarHtml(own, 18) : '';
 		$('.pane-chip', p.el).innerHTML = own ? stateChip(own) : '';
 		p.el.dataset.kind = p.kind;
-		// Phase R: Mark as done in the pane's top bar while its card is In Review.
-		const c = p.kind === 'card' ? cardByKey(p.key) : null;
+		// Phase R: the review action in the pane's top bar while its card is In Review (UX1: Answer or Mark reviewed).
+		const review = p.kind === 'card' ? reviewAction(cardByKey(p.key)) : null;
 		const done = $('[data-pa="done"]', p.el);
-		done.hidden = !(c && c.column === 'needs' && c.needs.length);
-		done.textContent = '✓ ' + t('review.done');
+		done.hidden = !review;
+		done.textContent = review === 'answer' ? t('review.answer') : '✓ ' + t('review.done');
+		done.title = t(review === 'answer' ? 'review.answerTip' : 'review.doneTip');
 		const ends = closeEndsProcess(p);
 		$('[data-pa="close"]', p.el).title = t(ends === null ? 'pane.closeTipPlain' : ends ? 'pane.closeTipEnds' : 'pane.closeTipKeeps');
 	}
@@ -2263,7 +2447,28 @@ function rekeyPanes() {
 	}
 }
 
-/** Phase R: every current item of the card is seen; it leaves In Review until a new one comes. */
+/** UX1: the main review button: open the item that waits for an answer, or mark the results reviewed. */
+function reviewMain(key) {
+	const a = reviewAction(cardByKey(key));
+	if (a === 'answer') openReviewItem(key);
+	else if (a === 'done') markDone(key);
+}
+/** UX1: opens In Review at the card's first item that needs an answer and puts the focus in it. */
+function openReviewItem(key) {
+	const c = cardByKey(key);
+	const item = c && (board.inbox || []).find((i) => i.key === c.key && i.kind !== 'result');
+	// An archived card has no In Review items: its terminal is where the answer goes.
+	if (!item) return c && openCardPane(c.key);
+	showPanelSide('inbox');
+	const el = [...$('#inboxList').querySelectorAll('.inbox-item')].find((x) => x.dataset.item === item.id);
+	if (!el) return;
+	el.scrollIntoView({ block: 'nearest' });
+	el.classList.remove('tpl-flash');
+	void el.offsetWidth; // restart the highlight when the same item opens twice
+	el.classList.add('tpl-flash');
+	(el.querySelector('textarea, .btn.primary, .btn') || el).focus();
+}
+/** Phase R: the card's results are seen; it leaves In Review when no question waits. */
 async function markDone(key) {
 	try {
 		await api(`/api/cards/${encodeURIComponent(key)}/done`, { method: 'POST' });
@@ -2545,6 +2750,7 @@ function ensureTerm(p) {
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
 	term.open($('.pane-term', p.el));
+	termLinks.attach(term, p);
 	const send = (data) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'in', data }));
 	term.onData(send);
 	term.onResize(({ cols, rows }) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'resize', cols, rows })));
@@ -2643,6 +2849,8 @@ function renderHelp() {
 		head('help.board'),
 		row('/', 'help.search'),
 		row('n', 'help.newTask'),
+		row('r', 'help.inbox'),
+		row('?', 'help.showHelp'),
 		row('j / k', 'help.moveCard'),
 		row('Enter', 'help.openCard'),
 		row('i', 'help.openDetails'),
@@ -2802,6 +3010,7 @@ async function preflight(p, c, mode) {
 }
 
 async function connectPane(p, restoring, confirmed) {
+	await signedIn;
 	if (p.kind === 'empty') return showPicker(p);
 	if (p.kind === 'changes') {
 		overlay(p, null);
@@ -2833,6 +3042,7 @@ async function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'shell') q.set('cwd', p.cwd || '~');
 	if (force) q.set('force', '1');
 	if (proposed) q.set('proposed', '1');
+	q.set('k', signKey());
 	const sock = new WebSocket(`ws://${location.host}/pty?${q}`);
 	p.ws = sock;
 	sock.onopen = () => {
@@ -2891,27 +3101,37 @@ const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
 const TURN_PANE_IDLE_MS = 15000; // "last turn" of a session that did not move: reloaded only this often (CR-18)
 
-function openChangesPane(key, repo) {
+/** `at` = { file, mode }: open at that file in that mode (UX8: a file row of the drawer's Changes tab). */
+function openChangesPane(key, repo, at) {
 	const c = cardByKey(key);
 	if (!c || !view.changes) return;
 	if (popped) return toTerminals({ type: 'open', key: c.key, kind: 'changes', repo });
 	showPanel(true);
+	const goTo = (p) => {
+		if (!at || !p.cv) return;
+		Object.assign(p.cv, { sel: at.file, all: false, mode: at.mode || p.cv.mode });
+		p.mode = p.cv.mode;
+		drawChangesPane(p);
+		loadChangesPane(p, true);
+	};
 	const existing = [...panes.values()].find((p) => p.kind === 'changes' && p.key === c.key);
 	if (existing) {
 		if (repo && existing.cv && existing.cv.repo !== repo) {
 			existing.cv.repo = repo;
-			loadChangesPane(existing, true);
+			if (!at) loadChangesPane(existing, true);
 		}
+		goTo(existing);
 		return focusPane(existing.id);
 	}
 	// One Changes pane per window by default (rule 6): an unpinned one moves to this session.
 	const follower = [...panes.values()].find((p) => p.kind === 'changes' && !p.pin);
 	if (follower) {
 		retarget(follower, c.key, repo);
+		goTo(follower);
 		return focusPane(follower.id);
 	}
 	const term = termPanes().find((p) => p.key === c.key);
-	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo });
+	splitPane(term ? term.id : focusedId, 'row', true, { kind: 'changes', key: c.key, repo, ...(at ? { sel: at.file, mode: at.mode } : {}) });
 	renderBoard();
 }
 
@@ -2980,7 +3200,7 @@ function openBothDiffs(aKey, aRepo, bKey, bRepo, file) {
 
 async function loadChangesPane(p, force) {
 	const c = cardByKey(p.key);
-	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
+	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: p.sel || null, diff: null, at: 0, seen: null, seq: 0 };
 	const cv = p.cv;
 	if (!c) return drawChangesPane(p);
 	// A poll reloads only when the session moved. "Last turn" also reloads every TURN_PANE_IDLE_MS: the user may edit files
@@ -3484,6 +3704,20 @@ $('#panelSplitter').addEventListener('mousedown', (e) => {
 	window.addEventListener('mouseup', up);
 });
 window.addEventListener('resize', () => requestAnimationFrame(fitAll));
+/** UX11: shows a shadow on each side of the board where columns are scrolled out of sight. */
+function syncBoardEdges() {
+	const b = $('#board');
+	const l = $('#boardEdgeL');
+	const r = $('#boardEdgeR');
+	const off = b.hidden || !b.clientWidth;
+	l.hidden = off || b.scrollLeft <= 1;
+	r.hidden = off || b.scrollLeft + b.clientWidth >= b.scrollWidth - 1;
+	for (const e of [l, r]) Object.assign(e.style, { top: b.offsetTop + 'px', height: b.clientHeight + 'px' });
+	l.style.left = b.offsetLeft + 'px';
+	r.style.left = b.offsetLeft + b.clientWidth - 14 + 'px';
+}
+$('#board').addEventListener('scroll', syncBoardEdges, { passive: true });
+new ResizeObserver(syncBoardEdges).observe($('#board'));
 
 // ---------- global shortcuts ----------
 document.addEventListener(
@@ -3522,7 +3756,7 @@ document.addEventListener(
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return closePanelSide(id);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -3531,7 +3765,7 @@ document.addEventListener(
 
 // Board shortcuts (PM-B12): only while no field, terminal or dialog has the keys.
 document.addEventListener('keydown', (e) => {
-	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k'].includes(e.key)) return;
+	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k', 'r', '?'].includes(e.key)) return;
 	const a = document.activeElement;
 	if (a && a.closest('input, textarea, select, [contenteditable], .pane, .xterm')) return;
 	if ([...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden)) return;
@@ -3542,6 +3776,14 @@ document.addEventListener('keydown', (e) => {
 	if (e.key === 'n') {
 		e.preventDefault();
 		return $('#btnNew').click();
+	}
+	if (e.key === 'r') {
+		e.preventDefault();
+		return openInbox();
+	}
+	if (e.key === '?') {
+		e.preventDefault();
+		return $('#btnHelp').click();
 	}
 	if (!$('#drawer').hidden) return;
 	const cards = [...document.querySelectorAll('#board .card')].filter((x) => x.offsetParent);
@@ -3558,11 +3800,20 @@ let inboxHtml = '';
 let inboxComposing = false;
 $('#inboxList').addEventListener('compositionstart', () => (inboxComposing = true));
 $('#inboxList').addEventListener('compositionend', () => (inboxComposing = false));
+/** UX20: an In Review item's place as repository and branch; the full path is the tooltip. */
+function inboxWhere(i) {
+	const c = cardByKey(i.key);
+	const repo = (c && c.repoName) || base(i.cwd);
+	const branch = c && c.branch && c.branch !== 'HEAD' ? c.branch : '';
+	return branch ? `${repo} · ${branch}` : repo;
+}
 function renderInbox() {
 	const items = board.inbox || [];
 	const badge = $('#inboxCount');
 	badge.textContent = items.length;
 	badge.classList.toggle('hot', items.length > 0);
+	$('#btnInbox').title = t('top.inboxTip', { n: items.length });
+	$('#btnInbox').setAttribute('aria-label', `${t('top.inbox')} ${items.length}`);
 	document.title = POPOUT ? `${t('pane.termWindow')} · Kanbash` : items.length ? `(${items.length}) Kanbash` : 'Kanbash';
 	const ids = new Set(items.map((i) => i.id));
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {
@@ -3579,23 +3830,29 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
+	// UX5: one action set per type. Question: answer here or in the terminal; permission: the board's buttons, or the
+	// terminal when only the terminal can answer; result: view the changes, mark reviewed.
 	const acts = (i) =>
 		i.run
 			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
+			: i.kind === 'approval'
+			? `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.approveTerm'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
 			: i.msg && i.kind === 'ask'
 			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
-			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
+			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="1">${esc(t('inbox.closeQ'))}</button></div>`
 			: i.msg
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
-			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
-				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
+			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button></div>`
+				: i.kind === 'result'
+					? `<div class="row">${view.changes ? `<button class="btn small" data-changes-of="${esc(i.key)}">${esc(t('inbox.viewChanges'))}</button>` : ''}<button class="btn primary small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`
+					: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}" data-ask="0">${esc(t('inbox.closeQ'))}</button></div>`;
 	const html =
 		items
 			.map(
-				(i) => `<div class="inbox-item">
+				(i) => `<div class="inbox-item" data-item="${esc(i.id)}" tabindex="-1">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
-			<div class="muted small mono">${esc(short(i.cwd))}</div>
-			<div class="text${i.run ? ' mono' : ''}">${esc(i.text)}</div>
+			<div class="muted small mono inbox-where" title="${esc(short(i.cwd))}">${esc(inboxWhere(i))}</div>
+			<div class="text${i.run ? ' mono' : ''}">${esc(needText(i))}</div>
 			${acts(i)}
 		</div>`,
 			)
@@ -3612,12 +3869,20 @@ function renderInbox() {
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
 $('#inboxList').addEventListener('click', async (e) => {
-	if (e.target.dataset.open) {
+	if (e.target.dataset.changesOf) {
+		// UX7: the result's diff, in the drawer's Changes tab.
+		$('#inbox').hidden = true;
+		openDetails(e.target.dataset.changesOf, 'changes');
+	} else if (e.target.dataset.open) {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
+		// UX1: closing a question without an answer is a deliberate act, so it asks first.
+		const ask = e.target.dataset.ask;
+		if (ask && !(await askDialog({ title: t('inbox.closeQTitle'), body: t(ask === '1' ? 'inbox.closeAskBody' : 'inbox.closeSessionBody'), confirm: t('inbox.closeQ'), danger: true }))) return;
 		try {
 			await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+			if (ask) toast(t(ask === '1' ? 'inbox.closedAsk' : 'inbox.closedSession'));
 		} catch (err) {
 			toast(err.message);
 		}
@@ -3638,9 +3903,35 @@ $('#inboxList').addEventListener('click', async (e) => {
 		refresh();
 	}
 });
+// UX17: the element that opened a side panel gets the focus back when the panel closes.
+const panelOpener = new Map();
+const PANEL_BUTTON = { inbox: 'btnInbox', comms: 'btnComms', help: 'btnHelp', settings: 'btnSettings', agentsMenu: 'btnAgents', moreMenu: 'btnMore' };
 function togglePanelSide(id) {
 	for (const x of ['inbox', 'comms', 'help', 'settings']) if (x !== id) $('#' + x).hidden = true;
-	$('#' + id).hidden = !$('#' + id).hidden;
+	const open = $('#' + id).hidden;
+	if (open) panelOpener.set(id, document.activeElement);
+	$('#' + id).hidden = !open;
+}
+/** Closes a side panel or menu and returns the focus to its opener (or its top bar button) when the focus was inside. */
+function closePanelSide(id) {
+	const el = $('#' + id);
+	const inside = el.contains(document.activeElement) || document.activeElement === document.body;
+	el.hidden = true;
+	if (PANEL_BUTTON[id]) $('#' + PANEL_BUTTON[id]).setAttribute('aria-expanded', 'false');
+	if (!inside) return;
+	const back = panelOpener.get(id);
+	const btn = PANEL_BUTTON[id] && $('#' + PANEL_BUTTON[id]);
+	(back && back.isConnected && back !== document.body && back.offsetParent ? back : btn && btn.offsetParent ? btn : $('#btnMore')).focus();
+}
+/** UX17: the R key: In Review opens with the focus on its first item. */
+function openInbox() {
+	showPanelSide('inbox');
+	const first = $('#inboxList .inbox-item');
+	(first ? first.querySelector('textarea, .btn.primary, .btn') || first : $('#inbox [data-close]')).focus();
+}
+/** Opens one side panel (never closes it), closing the others. */
+function showPanelSide(id) {
+	if ($('#' + id).hidden) togglePanelSide(id);
 }
 $('#btnInbox').addEventListener('click', () => togglePanelSide('inbox'));
 $('#btnHelp').addEventListener('click', () => togglePanelSide('help'));
@@ -4094,7 +4385,7 @@ function agentRow(a) {
 	const where = [];
 	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
 	// "? ?" rows are sessions whose file names no origin: nothing to show.
-	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
+	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`<span title="${esc([o.originator, o.source].filter(Boolean).join(' / '))}">${esc(originLabel(o.origin, o.originator))}</span> ×${o.count}`); // UX12: raw ids only in the tooltip
 	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
@@ -4171,19 +4462,36 @@ async function loadSettings() {
 }
 $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
+	$('#tplBack').hidden = true;
+	if (!$('#settings').hidden) loadSettingsPanel();
+});
+/** Fills every Settings section; each loader draws its own section when its data arrives. */
+function loadSettingsPanel() {
 	$('#setError').textContent = '';
-	if (!$('#settings').hidden) {
-		renderSettingsFrame();
-		loadTemplates();
-		renderAppSettings();
-		loadWorktrees();
-		loadAutomations();
-		loadHooks();
-		loadMcp();
-		loadSettings();
-		loadHosts();
-		loadAgents();
-	}
+	renderSettingsFrame();
+	loadTemplates();
+	renderAppSettings();
+	loadWorktrees();
+	loadAutomations();
+	loadHooks();
+	loadMcp();
+	loadSettings();
+	loadHosts();
+	loadAgents();
+}
+// T1: New task ↔ Settings → Templates. The form keeps what was typed; "Back to New task" reopens it.
+$('#tplManage').addEventListener('click', () => {
+	closeModal($('#newModal'));
+	openSettingsGroup('templates');
+	showPanelSide('settings');
+	loadSettingsPanel();
+	$('#tplBack').hidden = false;
+	$('#tplBack').focus();
+});
+$('#tplBack').addEventListener('click', () => {
+	$('#tplBack').hidden = true;
+	$('#settings').hidden = true;
+	$('#btnNew').click();
 });
 $('#settings').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-preset]');
@@ -4518,14 +4826,28 @@ const setMenu = (id, btn, open) => {
 	$('#' + id).hidden = !open;
 	$('#' + btn).setAttribute('aria-expanded', String(open));
 };
-$('#btnAgents').addEventListener('click', () => {
-	const open = $('#agentsMenu').hidden;
+function toggleAgentsMenu(open = $('#agentsMenu').hidden) {
 	setMenu('moreMenu', 'btnMore', false);
 	setMenu('agentsMenu', 'btnAgents', open);
 	if (open) {
 		renderAgentsMenu();
 		loadAgents();
 	}
+}
+$('#btnAgents').addEventListener('click', () => toggleAgentsMenu());
+// UX11: the narrow top bar's copies in the ⋯ menu.
+$('#moreAgents').addEventListener('click', () => {
+	toggleAgentsMenu(true);
+	const first = $('#agentsMenu').querySelector('button, [tabindex]');
+	if (first) first.focus();
+});
+$('#moreComms').addEventListener('click', () => {
+	setMenu('moreMenu', 'btnMore', false);
+	$('#btnComms').click();
+});
+$('#moreHelp').addEventListener('click', () => {
+	setMenu('moreMenu', 'btnMore', false);
+	$('#btnHelp').click();
 });
 $('#btnMore').addEventListener('click', () => {
 	setMenu('agentsMenu', 'btnAgents', false);
@@ -4708,12 +5030,33 @@ function tplForgetChoice() {
 	tplTouched.clear();
 	renderTplChips();
 }
+/** T3: what a template sets, in one line ("Claude · 편집 · 검사: npm test · 리뷰: Codex"); '' when it sets nothing shown here. */
+function templateSummary(x) {
+	const a = x.automation || {};
+	const check = a.check ? a.check.split('\n')[0].trim() : '';
+	return [
+		x.agent && agentLabel(x.agent),
+		x.readOnly === true ? t('newTask.modeRead') : x.readOnly === false ? t('newTask.modeEdit') : '',
+		x.labels && x.labels.length && t('tpl.sumLabels', { list: x.labels.join(', ') }),
+		check && t('tpl.sumCheck', { cmd: check.length > 40 ? check.slice(0, 39) + '…' : check }),
+		a.review && t('tpl.sumReview', { agent: agentLabel(a.review) }),
+	]
+		.filter(Boolean)
+		.join(' · ');
+}
 function renderTplChips() {
 	const items = [{ id: null, name: t('tpl.none') }, ...templates];
-	$('#tplChips').innerHTML = items.map((x) => `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}">${esc(x.name)}</button>`).join('');
+	// UX19: a chip whose template runs an automation says so in its tooltip; the chosen one shows the full line below.
+	$('#tplChips').innerHTML = items
+		.map((x) => {
+			const sum = x.id ? templateSummary(x) : '';
+			return `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}"${sum ? ` title="${esc(sum)}"` : ''}>${esc(x.name)}${x.automation ? ` <span class="tpl-auto" aria-hidden="true">⚙</span><span class="sr-only">${esc(t('tpl.hasAuto'))}</span>` : ''}</button>`;
+		})
+		.join('');
 	const cur = templates.find((x) => x.id === tplChosen);
-	$('#tplPurpose').textContent = cur ? cur.purpose : '';
-	$('#tplPurpose').hidden = !(cur && cur.purpose);
+	const sum = cur ? templateSummary(cur) : '';
+	$('#tplPurpose').innerHTML = cur ? [cur.purpose, sum].filter(Boolean).map((line, i) => `<div${i || !cur.purpose ? ' class="tpl-sum"' : ''}>${esc(line)}</div>`).join('') : '';
+	$('#tplPurpose').hidden = !(cur && (cur.purpose || sum));
 }
 $('#tplChips').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tpl]');
@@ -4750,18 +5093,31 @@ async function loadTemplates() {
 	renderTplChips();
 	renderTemplates();
 }
+// T2: one dialog with labelled fields. With a template chosen it can update that one; the goal goes in only when ticked.
 $('#btnSaveTpl').addEventListener('click', async () => {
 	const f = $('#newForm');
-	const name = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.saveName') }, confirm: t('settings.save') });
-	if (name === null) return;
-	if (name.length > TPL_MAX.name) return toast(t('tplset.err.nameLong', { n: TPL_MAX.name }));
-	const purpose = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.savePurpose'), required: false }, confirm: t('settings.save') });
-	if (purpose === null) return;
+	const cur = templates.find((x) => x.id === tplChosen) || null;
+	const got = await askDialog({
+		title: t('tpl.saveTitle'),
+		choices: cur ? [{ value: 'new', label: t('tpl.saveNew') }, { value: 'update', label: t('tpl.saveUpdate', { name: cur.name }) }] : null,
+		choicesLabel: t('tpl.saveHow'),
+		fields: [
+			{ name: 'name', label: t('tpl.saveName'), value: cur ? cur.name : '', maxlength: TPL_MAX.name },
+			{ name: 'purpose', label: t('tpl.savePurpose'), value: cur ? cur.purpose : '', required: false, maxlength: TPL_MAX.purpose },
+		],
+		checks: [{ name: 'goal', label: t('tpl.saveGoal') }],
+		confirm: t('settings.save'),
+	});
+	if (!got) return;
+	const update = !!cur && got.choice === 'update';
 	const worktree = $('#ownWorktree').checked && !$('#findRepo').checked;
-	const body = { name, purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal: f.goal.value, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null };
+	// Without the tick an update keeps the template's own goal; the automation is only edited in Settings.
+	const goal = got.checks.goal ? f.goal.value : update ? cur.goal : '';
+	const body = { name: got.fields.name, purpose: got.fields.purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null, automation: update ? cur.automation || null : null };
 	try {
-		const tpl = await api('/api/templates', { method: 'POST', body });
-		templates.push(tpl);
+		const tpl = await api(update ? `/api/templates/${encodeURIComponent(cur.id)}?lang=${LANG}` : '/api/templates', { method: update ? 'PUT' : 'POST', body });
+		if (update) templates = templates.map((x) => (x.id === tpl.id ? tpl : x));
+		else templates.push(tpl);
 		// The form already holds the template's values; they belong to it, so "None" or another choice replaces them.
 		tplTouched.clear();
 		tplOwned.clear();
@@ -4769,7 +5125,7 @@ $('#btnSaveTpl').addEventListener('click', async () => {
 		for (const k of TPL_FIELDS) if (tplDefined(k, tpl)) tplOwned.add(k);
 		renderTplChips();
 		renderTemplates();
-		toast(t('tpl.saved', { name: tpl.name }));
+		toast(t(update ? 'tpl.updated' : 'tpl.saved', { name: tpl.name }));
 	} catch (err) {
 		toast(err.message);
 	}
@@ -4785,7 +5141,7 @@ function renderTemplates() {
 	box.innerHTML = `<div class="tpl-top"><button type="button" class="btn primary small" data-tpl-new>${esc(t('tplset.new'))}</button></div><ul class="tpl-list clean">${templates
 		.map(
 			(x) =>
-				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
+				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}${templateSummary(x) ? `<div class="muted small tpl-sum">${esc(templateSummary(x))}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
 		)
 		.join('')}</ul>`;
 }
@@ -4962,6 +5318,7 @@ $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	openModal($('#newModal'));
 	$('#newError').textContent = '';
+	markModelError('');
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
 	syncDrafter();
@@ -5017,13 +5374,25 @@ $('#newForm').addEventListener('submit', async (e) => {
 		// A backlog card opens no pane by itself: the user is still adding cards.
 		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
-		$('#newError').textContent = err.message;
+		if (err.data && err.data.code === 'bad-model') markModelError(err.message);
+		else $('#newError').textContent = err.message;
 	} finally {
 		for (const b of submits) b.disabled = false;
 	}
 });
+/** UX25: a bad model name is shown at the field itself: marked invalid, the message beside it, the focus on it. */
+function markModelError(msg) {
+	const f = $('#newForm').model;
+	$('#modelError').textContent = msg || '';
+	f.setAttribute('aria-invalid', msg ? 'true' : 'false');
+	if (!msg) return;
+	$('#newAdv').open = true;
+	f.focus();
+}
+$('#newForm').model.addEventListener('input', () => markModelError(''));
 
-document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal($('#' + b.dataset.close))));
+// A side panel's ✕ returns the focus like Esc does (UX17); a modal's goes through closeModal.
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => (PANEL_BUTTON[b.dataset.close] ? closePanelSide(b.dataset.close) : closeModal($('#' + b.dataset.close)))));
 
 setLang(LANG);
 applyPanel();
@@ -5034,14 +5403,15 @@ loadTemplates();
 const HIDDEN_POLL_MS = 30000;
 let lastPoll = 0;
 function pollTick() {
+	if (signedOut()) return;
 	if (document.hidden && !(notifyOn && Date.now() - lastPoll >= HIDDEN_POLL_MS)) return;
 	lastPoll = Date.now();
 	refresh();
 }
 setInterval(pollTick, POLL_MS);
-document.addEventListener('visibilitychange', () => document.hidden || refresh());
+document.addEventListener('visibilitychange', () => document.hidden || signedOut() || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
-if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
+if (window.EventSource) signedIn.then((ok) => ok && (new EventSource(`/api/stream?k=${encodeURIComponent(signKey())}`).onmessage = () => refresh()));
 
 // ---------- Resizable right panels ----------
 // Drag the left edge to change the width; it is kept per panel. Double-click the edge for the default width.

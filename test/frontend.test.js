@@ -145,7 +145,7 @@ test('openModal / closeModal: Esc closes the top modal only, Tab wraps inside, f
 
 test('index.html: every modal is a labelled modal dialog (CR-44)', () => {
 	const html = read('index.html');
-	for (const id of ['converseModal', 'newModal', 'askModal', 'logModal']) {
+	for (const id of ['converseModal', 'newModal', 'askModal', 'logModal', 'signinModal']) {
 		const at = html.indexOf(`id="${id}"`);
 		const inner = html.slice(at, html.indexOf('>', html.indexOf('class="modal', at)) + 1);
 		assert.match(inner, /role="dialog"/, id);
@@ -198,7 +198,7 @@ test('i18n: every server error code that reaches the UI has KO and EN text (CR-4
 	const OWN_TEXT = ['rm-refused', 'cli', 'editor-missing', 'no-auth'];
 	// Codes the scan below cannot see (set from a variable).
 	const EXTRA = ['parse', 'claude-not-found'];
-	const files = [path.join(__dirname, '..', 'server.js'), ...fs.readdirSync(path.join(__dirname, '..', 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, '..', 'lib', f))];
+	const files = [path.join(__dirname, '..', 'server.js'), ...['lib', 'lib/routes'].flatMap((d) => fs.readdirSync(path.join(__dirname, '..', d)).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, '..', d, f)))];
 	const found = new Set(EXTRA);
 	for (const f of files) {
 		const src = fs.readFileSync(f, 'utf8');
@@ -299,7 +299,11 @@ test('arm: a two-click button disarms after ARM_MS or on blur and gets its label
 test('pollTick: a hidden tab skips the poll, unless notifications are on and HIDDEN_POLL_MS passed (CR-19)', () => {
 	let n = 0;
 	let now = 100000;
-	const ctx = sandbox('app.js', ['pollTick'], { document: { hidden: false }, notifyOn: false, lastPoll: 0, HIDDEN_POLL_MS: 30000, refresh: () => n++, Date: { now: () => now } });
+	let out = true;
+	const ctx = sandbox('app.js', ['pollTick'], { document: { hidden: false }, notifyOn: false, lastPoll: 0, HIDDEN_POLL_MS: 30000, refresh: () => n++, Date: { now: () => now }, signedOut: () => out });
+	ctx.__fns.pollTick();
+	assert.equal(n, 0, 'signed out: no poll (UX24)');
+	out = false;
 	ctx.__fns.pollTick();
 	assert.equal(n, 1, 'a visible tab polls');
 	ctx.document.hidden = true;
@@ -312,7 +316,7 @@ test('pollTick: a hidden tab skips the poll, unless notifications are on and HID
 	now += 30000;
 	ctx.__fns.pollTick();
 	assert.equal(n, 2, 'with notifications: once per HIDDEN_POLL_MS');
-	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
+	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| signedOut\(\) \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
 });
 
 test('loadChangesPane: "last turn" reloads on a moved card, else at most every TURN_PANE_IDLE_MS (CR-18)', async () => {
@@ -341,4 +345,292 @@ test('loadChangesPane: "last turn" reloads on a moved card, else at most every T
 	now += 15000;
 	await ctx.__fns.loadChangesPane(p);
 	assert.equal(calls.length, 3, 'still: one reload per TURN_PANE_IDLE_MS');
+});
+
+test('reviewAction: the main button answers while a question, approval or first message waits, else marks results (UX1)', () => {
+	const { reviewAction } = sandbox('app.js', ['reviewAction'], {}).__fns;
+	const card = (column, ...kinds) => ({ column, needs: kinds.map((kind) => ({ kind, text: 'x' })) });
+	assert.equal(reviewAction(null), null);
+	assert.equal(reviewAction(card('idle')), null, 'not in review');
+	assert.equal(reviewAction(card('needs')), null, 'no item left');
+	assert.equal(reviewAction(card('working', 'result')), null, 'a working card has no review button');
+	assert.equal(reviewAction(card('needs', 'result', 'result')), 'done', 'results only: Mark reviewed');
+	for (const kind of ['ask', 'question', 'needs-input', 'needs', 'blocked', 'approval', 'contact', 'automation'])
+		assert.equal(reviewAction(card('needs', 'result', kind)), 'answer', `${kind}: Answer, never a silent close`);
+	assert.match(fnSource('app.js', 'reviewMain'), /openReviewItem\(key\)[\s\S]*markDone\(key\)/);
+	assert.match(read('app.js'), /a === 'done'\) reviewMain\(p\.key\)/, 'the pane button goes through reviewMain');
+	assert.match(read('office.js'), /reviewMain\(c\.key\)/, 'office R goes through reviewMain');
+});
+
+/** The real I18N table with t and tn in one language, for tests that check the words a user reads. */
+function i18nFns(lang) {
+	const src = read('i18n.js');
+	const ctx = vm.createContext({ LANG: lang });
+	vm.runInContext(`${src.slice(src.indexOf('const I18N = '), src.indexOf('\n};', src.indexOf('const I18N = ')) + 3)}\n${fnSource('i18n.js', 't')}\nthis.I18N = I18N; this.t = t;`, ctx);
+	const t = ctx.t;
+	const tn = (key, n, vars) => t(n === 1 && ctx.I18N[lang][key + '.one'] ? key + '.one' : key, { n, ...vars });
+	return { t, tn, I18N: ctx.I18N };
+}
+
+test('top bar: the chip counts cards in review, the button counts items, each with its own words (UX2)', () => {
+	const esc = (s) => String(s);
+	const cards = [{ column: 'needs' }, { column: 'needs' }, { column: 'working' }, { column: 'idle' }];
+	for (const [lang, two, one] of [
+		['ko', '검토 카드 2', '검토 카드 1'],
+		['en', '2 cards in review', '1 card in review'],
+	]) {
+		const { t, tn } = i18nFns(lang);
+		const { topCountsHtml } = sandbox('app.js', ['topCountsHtml'], { t, tn, esc }).__fns;
+		assert.match(topCountsHtml(cards), new RegExp(`>${two}<`));
+		assert.match(topCountsHtml(cards.slice(1)), new RegExp(`>${one}<`));
+		assert.notEqual(t('top.inbox'), t('col.needs'), 'the button names items, not the column');
+		assert.match(t('office.countWaiting', { n: 3 }), lang === 'ko' ? /^검토 3$/ : /^In Review 3$/);
+	}
+});
+
+test('i18n KO: Backlog is "할 일", Idle stays "유휴" (Gini); no KO string uses the Backlog "대기" (UX3)', () => {
+	const { t } = i18nFns('ko');
+	assert.equal(t('col.backlog'), '할 일');
+	assert.equal(t('col.idle'), '유휴');
+	assert.equal(t('newTask.backlog'), '할 일에 추가');
+	const { I18N } = i18nFns('ko');
+	for (const [k, v] of Object.entries(I18N.ko)) {
+		assert.doesNotMatch(v, /쉬는 중|대기열/, k);
+		assert.doesNotMatch(v, /^대기$/, k);
+	}
+	assert.doesNotMatch(read('index.html'), /대기열/);
+});
+
+test('Save as template: one dialog with labelled fields, Update for a chosen template, the goal only when ticked (T2, UX4)', () => {
+	const src = read('app.js');
+	const at = src.indexOf("$('#btnSaveTpl').addEventListener");
+	const handler = src.slice(at, src.indexOf('\n});', at));
+	assert.equal((handler.match(/askDialog\(/g) || []).length, 1, 'one dialog');
+	assert.match(handler, /fields: \[/);
+	assert.match(handler, /tpl\.saveUpdate/);
+	assert.match(handler, /checks\.goal \? f\.goal\.value/);
+	assert.match(handler, /method: update \? 'PUT' : 'POST'/);
+	assert.match(read('index.html'), /<label class="ask-label" id="askLabel"/, 'askDialog shows its label');
+	for (const lang of ['ko', 'en']) for (const k of ['tpl.saveName', 'tpl.savePurpose', 'tpl.saveNew', 'tpl.saveUpdate', 'tpl.saveGoal', 'tpl.updated']) assert.ok(i18nFns(lang).I18N[lang][k], `${lang} ${k}`);
+});
+
+test('templateSummary: one line with agent, mode, labels, check and reviewer (T3, UX19)', () => {
+	const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
+	const make = (lang) => sandbox('app.js', ['templateSummary'], { t: i18nFns(lang).t, agentLabel: (id) => AGENT_LABELS[id] || id }).__fns.templateSummary;
+	const tpl = { agent: 'claude', readOnly: false, labels: ['ui'], automation: { check: 'npm test\nnpm run lint', review: 'codex' } };
+	assert.equal(make('ko')(tpl), 'Claude · 편집 · 라벨: ui · 검사: npm test · 리뷰: Codex');
+	assert.equal(make('en')(tpl), 'Claude · Edit · Labels: ui · Check: npm test · Review: Codex');
+	assert.equal(make('en')({ agent: null, readOnly: true, labels: [], automation: null }), 'Read-only');
+	assert.equal(make('en')({ agent: null, readOnly: null, labels: [], automation: null }), '', 'a template that sets none of these shows no line');
+	assert.match(make('en')({ automation: { check: 'x'.repeat(60) } }), /^Check: x{39}…$/);
+	assert.match(fnSource('app.js', 'renderTemplates'), /templateSummary\(x\)/, 'the Settings list shows it too');
+});
+
+test('In Review items: three types, and the approval sentence comes from the tool name (UX5, UX6)', () => {
+	const src = read('app.js');
+	const map = new Function(`${src.match(/^const NEED_TYPE = .*$/m)[0]}; return NEED_TYPE;`)();
+	assert.deepEqual([...new Set(Object.values(map))].sort(), ['permission', 'question', 'result']);
+	for (const lang of ['ko', 'en']) {
+		const { t, I18N } = i18nFns(lang);
+		for (const type of ['question', 'permission', 'result']) assert.ok(I18N[lang]['need.' + type], `${lang} need.${type}`);
+		const { needText } = sandbox('app.js', ['needText'], { t }).__fns;
+		assert.equal(needText({ kind: 'approval', text: 'Bash', tool: 'Bash' }), t('need.approvalText', { tool: 'Bash' }));
+		assert.match(needText({ kind: 'approval', text: 'Bash', tool: 'Bash' }), /Bash/);
+		assert.equal(needText({ kind: 'approval', text: '?', tool: null }), t('need.approvalAny'));
+		assert.equal(needText({ kind: 'ask', text: 'Deploy?' }), 'Deploy?');
+	}
+	assert.doesNotMatch(read('i18n.js'), /'state\.need\./, 'the six old item names are gone');
+	assert.match(src, /data-changes-of=/, 'a result offers View changes (UX7)');
+});
+
+test('Korean text breaks between words, and the page language follows the UI language (UX9)', () => {
+	const css = read('style.css');
+	const rule = cssRules(css).find(([sel]) => sel.includes('html:lang(ko) body'));
+	assert.ok(rule, 'a KO rule');
+	assert.match(rule[1], /word-break: keep-all/);
+	assert.match(cssRules(css).find(([sel]) => sel === '.seg-btn')[1], /white-space: nowrap/);
+	assert.match(fnSource('i18n.js', 'setLang'), /document\.documentElement\.lang = lang/);
+});
+
+test('changesMinWidth: a Changes pane keeps 320 px, also inside nested row splits (UX10)', () => {
+	const kinds = { t1: 'card', t2: 'card', t3: 'card', c: 'changes' };
+	const panes = new Map(Object.entries(kinds).map(([id, kind]) => [id, { kind }]));
+	const { changesMinWidth } = sandbox('app.js', ['changesMinWidth'], { panes, CHANGES_MIN_W: 320 }).__fns;
+	const leaf = (id) => ({ t: 'pane', id });
+	const row = (a, b) => ({ t: 'split', dir: 'row', a, b });
+	assert.equal(changesMinWidth(leaf('t1')), 0);
+	assert.equal(changesMinWidth(leaf('c')), 320);
+	assert.equal(changesMinWidth(row(leaf('t3'), leaf('c'))), 384, 'the terminal beside it keeps 60 px');
+	assert.equal(changesMinWidth(row(leaf('t1'), row(leaf('t2'), leaf('t3')))), 0, 'terminals only: no minimum');
+	assert.equal(changesMinWidth({ t: 'split', dir: 'col', a: leaf('t1'), b: leaf('c') }), 320);
+});
+
+test('narrow top bar: Agents, Messages and Shortcuts move into ⋯ at 1240 px and below; the board edges get a shadow token (UX11)', () => {
+	const css = read('style.css');
+	assert.match(css, /@media \(max-width: 1240px\) \{\s*\.narrow-only \{\s*display: flex;\s*\}\s*#btnAgents,\s*#btnComms,\s*#btnHelp \{\s*display: none;/);
+	assert.match(css, /\.topbar #filter \{[^}]*flex: 1 1 120px;[^}]*max-width: 220px;/, 'the search field starts small: a wrapping row wraps before it shrinks');
+	const html = read('index.html');
+	assert.match(html, /id="moreAgents"/);
+	assert.match(html, /id="moreComms"/);
+	assert.match(html, /id="moreHelp"/);
+	assert.match(css, /--edge-shadow:[^;]+;[\s\S]*prefers-color-scheme: dark[\s\S]*--edge-shadow:/, 'light and dark values');
+	assert.match(fnSource('app.js', 'syncBoardEdges'), /scrollLeft/);
+});
+
+test('valueLabel: task and session status words read in the UI language; unknown words stay (UX12)', () => {
+	for (const [lang, want] of [
+		['ko', ['완료', '하는 중', '할 일', '작업 중', '바쁨']],
+		['en', ['Done', 'In progress', 'To do', 'Working', 'Busy']],
+	]) {
+		const { t, I18N } = i18nFns(lang);
+		const { valueLabel } = sandbox('app.js', ['valueLabel'], { t, I18N }).__fns;
+		assert.deepEqual(['completed', 'in_progress', 'pending', 'working', 'busy'].map(valueLabel), want);
+		assert.equal(valueLabel('weird_state'), 'weird_state');
+		assert.match(t('drawer.subJob', { id: 'job1' }), /job1/);
+	}
+	assert.doesNotMatch(read('app.js'), /`job \$\{c\.jobId\}`|`session \$\{c\.sessionId/, 'the drawer header is translated');
+});
+
+test('setOffline: the board goes inert, New task is off, the title loses its count; a network error reads as offline (UX13)', () => {
+	const els = Object.fromEntries(['board', 'office', 'drawer', 'inboxList', 'btnNew'].map((id) => [id, { id, inert: false, disabled: false }]));
+	const cls = new Set();
+	const document = { title: '(3) Kanbash', body: { classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) } } };
+	const { setOffline } = sandbox('app.js', ['setOffline'], { document, POPOUT: false, $: (s) => els[s.slice(1)] }).__fns;
+	setOffline(true);
+	assert.ok(cls.has('offline'));
+	assert.ok(['board', 'office', 'drawer', 'inboxList'].every((id) => els[id].inert));
+	assert.equal(els.btnNew.disabled, true);
+	assert.equal(document.title, 'Kanbash');
+	setOffline(false);
+	assert.ok(!cls.has('offline') && !els.board.inert && !els.btnNew.disabled);
+	assert.match(fnSource('app.js', 'api'), /catch \{[\s\S]*t\('err\.offline'\)/);
+	for (const lang of ['ko', 'en']) assert.match(i18nFns(lang).t('top.errConn', { time: '10:00' }), /npm run service:restart[\s\S]*10:00$/);
+});
+
+test('i18n KO: one word for editing, plain terms for transcript and snapshots (UX14)', () => {
+	const { I18N } = i18nFns('ko');
+	for (const [k, v] of Object.entries(I18N.ko)) assert.doesNotMatch(v, /고치기|고친|고치지|고치세요|트랜스크립트|기준점/, k);
+	assert.equal(I18N.ko['tplset.edit'], '편집');
+	assert.equal(I18N.ko['changes.uncommitted'], '커밋 전 변경');
+	assert.equal(I18N.ko['snap.clear'], '스냅샷 비우기');
+	assert.match(I18N.ko['newTask.worktree'], /worktree/, 'worktree terms stay (Gini, 2026-12-10)');
+});
+
+test('muted text (--fg-3) reaches 4.5:1 on every surface, light and dark (UX16)', () => {
+	const css = read('style.css');
+	const lum = (h) => {
+		const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+		return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+	};
+	const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+	const dark = css.indexOf('@media (prefers-color-scheme: dark)');
+	for (const block of [css.slice(0, dark), css.slice(dark)]) {
+		const v = (name) => block.match(new RegExp(`--${name}: (#[0-9a-f]{6});`))[1];
+		for (const bg of ['bg', 'surface', 'surface-2']) assert.ok(ratio(v('fg-3'), v(bg)) >= 4.5, `--fg-3 on --${bg}: ${ratio(v('fg-3'), v(bg)).toFixed(2)}`);
+	}
+});
+
+test('side panels: Esc or ✕ returns the focus to the opener; R opens In Review (UX17)', () => {
+	const doc = { activeElement: null, body: { name: 'body' } };
+	const el = (name, parent) => {
+		const n = { name, hidden: false, isConnected: true, offsetParent: {}, attrs: {}, setAttribute: (k, v) => (n.attrs[k] = v), focus: () => (doc.activeElement = n), contains: (x) => x === n || (x && x.parent === n) };
+		n.parent = parent;
+		return n;
+	};
+	const inbox = el('inbox');
+	const inside = el('answer', inbox);
+	const btnInbox = el('btnInbox');
+	const card = el('card');
+	const els = { inbox, btnInbox, btnMore: el('btnMore') };
+	const ctx = sandbox('app.js', ['closePanelSide'], { document: doc, $: (s) => els[s.slice(1)], panelOpener: new Map([['inbox', card]]), PANEL_BUTTON: { inbox: 'btnInbox' } });
+	inside.focus();
+	ctx.__fns.closePanelSide('inbox');
+	assert.equal(inbox.hidden, true);
+	assert.equal(doc.activeElement, card, 'back to the card that opened it');
+	inbox.hidden = false;
+	card.isConnected = false; // the board re-rendered
+	inside.focus();
+	ctx.__fns.closePanelSide('inbox');
+	assert.equal(doc.activeElement, btnInbox, 'else the top bar button');
+	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r'/);
+	assert.match(fnSource('app.js', 'renderHelp'), /row\('r', 'help\.inbox'\)/, 'the help lists R');
+});
+
+test('drawer tabs are a tablist: tabs control their panels, one is selected, arrows move (UX18)', () => {
+	const html = read('index.html');
+	assert.match(html, /id="dTabs" role="tablist"/);
+	for (const tab of ['overview', 'spec', 'agents', 'timeline', 'changes']) {
+		assert.match(html, new RegExp(`role="tab" id="tabbtn-${tab}" aria-controls="tab-${tab}" aria-selected="(true|false)"`));
+		assert.match(html, new RegExp(`id="tab-${tab}" role="tabpanel" aria-labelledby="tabbtn-${tab}"`));
+	}
+	assert.match(fnSource('app.js', 'showTab'), /aria-selected', String\(on\)[\s\S]*tabIndex = on \? 0 : -1/);
+	assert.match(read('app.js'), /\{ ArrowRight: at \+ 1, ArrowLeft: at - 1, Home: 0, End: tabs\.length - 1 \}/);
+});
+
+test('inboxWhere: repository and branch, not the full path (UX20)', () => {
+	const cards = { a: { repoName: 'kanbash', branch: 'fix/ux' }, b: { branch: 'HEAD' } };
+	const { inboxWhere } = sandbox('app.js', ['inboxWhere'], { cardByKey: (k) => cards[k] || null, base: (p) => p.split('/').pop() }).__fns;
+	assert.equal(inboxWhere({ key: 'a', cwd: '/Users/x/dev/kanbash' }), 'kanbash · fix/ux');
+	assert.equal(inboxWhere({ key: 'b', cwd: '/Users/x/dev/other' }), 'other');
+	assert.equal(inboxWhere({ key: 'gone', cwd: '/Users/x/dev/third' }), 'third');
+	assert.match(read('app.js'), /class="muted small mono inbox-where" title="\$\{esc\(short\(i\.cwd\)\)\}"/, 'full path in the tooltip');
+});
+
+test('board cards: no chip repeats the column; Done cards do not say "ended" (UX22)', () => {
+	const { boardStateChip } = sandbox('app.js', ['boardStateChip', 'stateChip'], { t: (k) => k, esc: (s) => s }).__fns;
+	for (const column of ['working', 'needs', 'done', 'idle', 'backlog']) assert.equal(boardStateChip({ column }), '', column);
+	assert.match(boardStateChip({ column: 'needs', failed: 'boom' }), /state\.failed/);
+	assert.match(boardStateChip({ column: 'working', state: 'starting' }), /state\.starting/);
+	assert.match(fnSource('app.js', 'cardHtml'), /\$\{boardStateChip\(c\)\}/);
+	assert.match(fnSource('app.js', 'cardHtml'), /c\.live === false && c\.kind !== 'board' && c\.column !== 'done'/);
+});
+
+test('search with no match: one message with the query and a Clear search button (UX23)', () => {
+	for (const [lang, want, btn] of [
+		['ko', "'xyz'와 맞는 카드가 없습니다.", '검색 지우기'],
+		['en', "No cards match 'xyz'.", 'Clear search'],
+	]) {
+		const { t } = i18nFns(lang);
+		const { searchEmptyHtml } = sandbox('app.js', ['searchEmptyHtml'], { t, esc: (s) => String(s).replace(/</g, '&lt;') }).__fns;
+		const html = searchEmptyHtml('xyz');
+		assert.ok(html.includes(want), lang);
+		assert.ok(html.includes(`data-clear-search>${btn}<`), lang);
+		assert.match(html, /role="status"/);
+	}
+	assert.match(fnSource('app.js', 'renderBoard'), /q && !cards\.length \? searchEmptyHtml\(q\)/);
+});
+
+test('sign-in: a link that failed says it expired; signed out, the board stops polling (UX24)', () => {
+	const { signinBodyKey } = sandbox('app.js', ['signinBodyKey'], {}).__fns;
+	assert.equal(signinBodyKey('a-used-code'), 'signin.expired');
+	assert.equal(signinBodyKey(null), 'signin.body');
+	assert.equal(signinBodyKey(''), 'signin.body');
+	assert.match(i18nFns('ko').t('signin.expired'), /^로그인 링크가 만료되었거나 이미 쓰였습니다\. Kanbash 폴더에서 <code>npm run url<\/code>을 실행해 새 링크를 여세요\.$/);
+	assert.match(i18nFns('en').t('signin.expired'), /^This sign-in link expired or was already used\. Run <code>npm run url<\/code> in the Kanbash folder and open the new link\.$/);
+	assert.match(fnSource('app.js', 'pollTick'), /if \(signedOut\(\)\) return;/);
+	assert.match(read('app.js'), /showSignIn\(true, signinBodyKey\(code \|\| token\)\)/);
+	// Browser check: the first 401 replaced the expired text; signed out without a key, api() sends nothing.
+	let shown = 0;
+	const { keyRefused } = sandbox('app.js', ['keyRefused'], { KEY_ITEM: 'k', signKey: () => '', localStorage: { removeItem() {} }, signedOut: () => true, showSignIn: () => shown++ }).__fns;
+	keyRefused('');
+	assert.equal(shown, 0, 'a screen already up keeps its reason');
+	assert.match(fnSource('app.js', 'api'), /if \(!\(await signedIn\) && !signKey\(\)\) throw/);
+});
+
+test('small gaps: ? opens the shortcuts; a bad model name marks the model field (UX25)', () => {
+	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r', '\?'\]/);
+	assert.match(fnSource('app.js', 'renderHelp'), /row\('\?', 'help\.showHelp'\)/);
+	const f = { attrs: {}, setAttribute: (k, v) => (f.attrs[k] = v), focus: () => (f.focused = true) };
+	const els = { '#newForm': { model: f }, '#modelError': { textContent: '' }, '#newAdv': { open: false } };
+	const { markModelError } = sandbox('app.js', ['markModelError'], { $: (s) => els[s] }).__fns;
+	markModelError('Model name: 1 to 60 characters');
+	assert.equal(f.attrs['aria-invalid'], 'true');
+	assert.equal(els['#modelError'].textContent, 'Model name: 1 to 60 characters');
+	assert.equal(els['#newAdv'].open, true, 'the field is in the closed Advanced section');
+	assert.ok(f.focused);
+	markModelError('');
+	assert.equal(f.attrs['aria-invalid'], 'false');
+	assert.match(read('index.html'), /name="model"[^>]*aria-describedby="modelError"/);
+	assert.match(read('app.js'), /err\.data\.code === 'bad-model'\) markModelError\(err\.message\)/);
+	assert.doesNotMatch(read('../README.md'), /KO \/ EN switch in the top bar|switch with KO \/ EN in the top bar\./);
 });
