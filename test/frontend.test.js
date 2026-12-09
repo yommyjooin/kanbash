@@ -225,3 +225,33 @@ test('errText: a translation keeps the server message when the reply lacks a val
 	assert.equal(ctx.f.errText({ code: 'off', error: 'Automations are off.' }), '자동화가 꺼져 있습니다.');
 	assert.equal(ctx.f.errText({ error: 'plain' }), 'plain');
 });
+
+test('queueLabelSave: a label change on a second card does not cancel the first card\'s save (CR-51)', async () => {
+	const timers = new Map();
+	let next = 1;
+	const saved = [];
+	const ctx = sandbox('app.js', ['queueLabelSave'], {
+		labelTimers: new Map(),
+		labelSeq: 0,
+		labelPending: null,
+		drawerLabelsKey: 'a',
+		drawerLabels: { set: () => {} },
+		setTimeout: (fn) => (timers.set(next, fn), next++),
+		clearTimeout: (id) => timers.delete(id),
+		cardByKey: () => null,
+		renderBoard: () => {},
+		toast: () => {},
+		encodeURIComponent,
+		api: async (url, o) => (saved.push([url, o.body.labels]), { labels: o.body.labels }),
+	});
+	ctx.__fns.queueLabelSave(['x']);
+	ctx.__fns.queueLabelSave(['x', 'y']); // the same card: replaces its pending save
+	ctx.drawerLabelsKey = 'b';
+	ctx.__fns.queueLabelSave(['z']);
+	assert.equal(timers.size, 2, 'one pending save per card');
+	for (const fn of timers.values()) await fn();
+	assert.deepEqual(saved.sort(), [
+		['/api/cards/a/labels', ['x', 'y']],
+		['/api/cards/b/labels', ['z']],
+	]);
+});

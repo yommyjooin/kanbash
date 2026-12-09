@@ -1120,7 +1120,7 @@ let drawerLabels = null;
 let drawerLabelsKey = null;
 let labelPending = null; // { key, seq } while a change waits for its save or is being saved
 let labelSeq = 0;
-let labelTimer = null;
+const labelTimers = new Map(); // per card key: a change on another card must not cancel this card's save (CR-51)
 function syncDrawerLabels(c) {
 	if (!drawerLabels) drawerLabels = labelInput($('#dLabels'), { onChange: queueLabelSave, label: t('label.title') });
 	// The poll must not reset what the user is typing or what is still being saved.
@@ -1134,8 +1134,9 @@ function queueLabelSave(list) {
 	const key = drawerLabelsKey;
 	const seq = ++labelSeq;
 	labelPending = { key, seq };
-	clearTimeout(labelTimer);
-	labelTimer = setTimeout(async () => {
+	clearTimeout(labelTimers.get(key));
+	labelTimers.set(key, setTimeout(async () => {
+		labelTimers.delete(key);
 		const c = cardByKey(key);
 		try {
 			const r = await api(`/api/cards/${encodeURIComponent(key)}/labels`, { method: 'PUT', body: { labels: list } });
@@ -1147,7 +1148,7 @@ function queueLabelSave(list) {
 			if (labelPending && labelPending.seq === seq) labelPending = null;
 			if (c && drawerLabelsKey === key) drawerLabels.set(c.labels || []); // show what the board really has
 		}
-	}, 300);
+	}, 300));
 }
 
 // ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
