@@ -500,3 +500,12 @@ test('setOffline: the board goes inert, New task is off, the title loses its cou
 	assert.match(fnSource('app.js', 'api'), /catch \{[\s\S]*t\('err\.offline'\)/);
 	for (const lang of ['ko', 'en']) assert.match(i18nFns(lang).t('top.errConn', { time: '10:00' }), /npm run service:restart[\s\S]*10:00$/);
 });
+
+test('i18n KO: one word for editing, plain terms for transcript and snapshots (UX14)', () => {
+	const { I18N } = i18nFns('ko');
+	for (const [k, v] of Object.entries(I18N.ko)) assert.doesNotMatch(v, /고치기|고친|고치지|고치세요|트랜스크립트|기준점/, k);
+	assert.equal(I18N.ko['tplset.edit'], '편집');
+	assert.equal(I18N.ko['changes.uncommitted'], '커밋 전 변경');
+	assert.equal(I18N.ko['snap.clear'], '스냅샷 비우기');
+	assert.match(I18N.ko['newTask.worktree'], /worktree/, 'worktree terms stay (Gini, 2026-12-10)');
+});
