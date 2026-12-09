@@ -2,6 +2,7 @@
 // Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS; `--version` prints 9.9.9.
 // `mcp add|remove --scope user` edits mcpServers in $CLAUDE_CONFIG_DIR/.claude.json.
 // `--bg …` appends its args and folder to FAKE_CLAUDE_BG_LOG (one JSON line) and prints a job id, when that is set.
+// `-p` (the drafter) answers a JSON card.
 // Anything else fails, so a test that reaches an unexpected command sees an error instead of a real agent.
 'use strict';
 const args = process.argv.slice(2);
@@ -31,6 +32,14 @@ if (args[0] === '--version') {
 		j.mcpServers[name] = { type: 'stdio', command: args[sep + 1], args: args.slice(sep + 2), env };
 	}
 	fs.writeFileSync(file, JSON.stringify(j, null, 2));
+} else if (args[0] === '-p') {
+	// The drafter: the prompt arrives on stdin; the answer is FAKE_CLAUDE_DRAFT or a fixed card, and the prompt goes to FAKE_CLAUDE_DRAFT_LOG.
+	let input = '';
+	process.stdin.on('data', (d) => (input += d));
+	process.stdin.on('end', () => {
+		if (process.env.FAKE_CLAUDE_DRAFT_LOG) require('fs').appendFileSync(process.env.FAKE_CLAUDE_DRAFT_LOG, JSON.stringify({ args, input }) + '\n');
+		console.log(process.env.FAKE_CLAUDE_DRAFT || JSON.stringify({ title: 'Claude draft', goal: 'Drafted by Claude', doing: '', dos: ['claude do'], donts: [], done: ['claude done'], verify: [] }));
+	});
 } else if (args[0] === 'agents' && args.includes('--json')) {
 	console.log(process.env.FAKE_CLAUDE_AGENTS || '[]');
 } else {

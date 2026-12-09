@@ -77,3 +77,47 @@ test('Ask the other agent: Codex card → read-only Claude review; Claude card �
 	const out = await pane(b, { mode: 'start', key: `card:${r2.body.id}` }, /fake-codex start/);
 	assert.match(out, /fake-codex start --sandbox read-only in /);
 });
+
+test('Ask: the reviewer can be picked, a bad pick is 400, and the original card points to its review', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'one\n' });
+	const b = await startBoard({
+		KANBASH_TMUX: '',
+		FAKE_CLAUDE_AGENTS: JSON.stringify([{ sessionId: '33333333-4444-4555-8666-777777777777', cwd: dir, state: 'idle', status: 'idle', name: 'claude work', startedAt: Date.now() - 60000 }]),
+	});
+	t.after(() => b.stop());
+	codexRollout(b.codexHome, CID, [{ timestamp: iso(5000), type: 'session_meta', payload: { id: CID, timestamp: iso(5000), cwd: dir, cli_version: '8.8.8', originator: 'codex_cli_rs', source: 'cli' } }]);
+	const claudeCard = (await b.req('GET', '/api/board')).body.cards.find((c) => c.agent === 'claude' && c.kind !== 'board');
+	const ask = (key, body) => b.req('POST', `/api/cards/${encodeURIComponent(key)}/ask`, { body: { question: 'Review this?', ...body } });
+
+	for (const agent of ['gemini', 'opencode', '', null, 5]) assert.equal((await ask(claudeCard.key, { agent })).body.code, 'bad-agent', `agent ${JSON.stringify(agent)}`);
+	// A Claude card may be reviewed by Claude too (the default would be Codex).
+	const same = await ask(claudeCard.key, { agent: 'claude' });
+	assert.equal(same.status, 201);
+	assert.equal(same.body.options.agent, 'claude');
+	assert.equal(same.body.options.permissionMode, 'plan');
+	// Without the field the default stays: Claude → Codex.
+	assert.equal((await ask(claudeCard.key, {})).body.options.agent, 'codex');
+	assert.equal((await ask(`codex:${CID}`, { agent: 'codex' })).body.options.agent, 'codex');
+
+	// The review card records what it reviews; the original card shows a pointer to it.
+	const cards = (await b.req('GET', '/api/board')).body.cards;
+	const origin = cards.find((c) => c.key === claudeCard.key);
+	assert.ok(origin.review, 'the reviewed card points to a review card');
+	const target = cards.find((c) => c.key === origin.review.key);
+	assert.ok(target && target.reviewOf === claudeCard.key, 'the review card points back');
+});
+
+test('Ask: a reviewer whose CLI is missing is 400 no-cli', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'one\n' });
+	const b = await startBoard({
+		KANBASH_TMUX: '',
+		KANBASH_CODEX: '/nonexistent/codex',
+		FAKE_CLAUDE_AGENTS: JSON.stringify([{ sessionId: '33333333-4444-4555-8666-777777777777', cwd: dir, state: 'idle', status: 'idle', name: 'claude work', startedAt: Date.now() - 60000 }]),
+	});
+	t.after(() => b.stop());
+	const card = (await b.req('GET', '/api/board')).body.cards.find((c) => c.agent === 'claude' && c.kind !== 'board');
+	const r = await b.req('POST', `/api/cards/${encodeURIComponent(card.key)}/ask`, { body: { question: 'x', agent: 'codex' } });
+	assert.equal(r.status, 400);
+	assert.equal(r.body.code, 'no-cli');
+	assert.equal((await b.req('POST', `/api/cards/${encodeURIComponent(card.key)}/ask`, { body: { question: 'x', agent: 'claude' } })).status, 201);
+});

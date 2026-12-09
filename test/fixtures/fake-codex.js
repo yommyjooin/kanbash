@@ -57,6 +57,18 @@ if (a[0] === 'archive') {
 	console.log(`Archived session ${a[1]}.`);
 	process.exit(0);
 }
+if (a[0] === 'exec') {
+	// The drafter: `exec --sandbox read-only … --output-last-message <file> -` reads the prompt on stdin and writes only the answer to the file.
+	const out = a[a.indexOf('--output-last-message') + 1];
+	let input = '';
+	process.stdin.on('data', (d) => (input += d));
+	process.stdin.on('end', () => {
+		if (process.env.FAKE_CODEX_DRAFT_LOG) fs.appendFileSync(process.env.FAKE_CODEX_DRAFT_LOG, JSON.stringify({ args: a, input }) + '\n');
+		console.log('fake-codex exec progress noise');
+		fs.writeFileSync(out, JSON.stringify({ title: 'Codex draft', goal: 'Drafted by Codex', doing: '', dos: ['codex do'], donts: [], done: ['codex done'], verify: [] }));
+	});
+	return;
+}
 // The real CLI keeps writer locks in this folder (Phase 2b); the board reads a missing folder as "cannot tell".
 fs.mkdirSync(path.join(process.env.CODEX_HOME, 'thread-writer-locks'), { recursive: true });
 if (a[0] === 'resume') console.log(`fake-codex resume ${a[1]}`);

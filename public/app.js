@@ -4,6 +4,8 @@
 const COLUMNS = ['backlog', 'working', 'needs', 'idle', 'done'].map((id) => ({ id, labelKey: 'col.' + id }));
 // Labels are resolved at render time so a language switch applies without a reload.
 const needsLabel = (kind) => (I18N.ko['state.need.' + kind] ? t('state.need.' + kind) : kind);
+/** `t` with a singular form: key.one is used for n = 1 when the language has it ("1 file", not "1 files"). */
+const tn = (key, n, vars) => t(n === 1 && I18N[LANG][key + '.one'] ? key + '.one' : key, { n, ...vars });
 const subLabel = (status) => t('state.sub.' + status);
 const POLL_MS = 4000;
 
@@ -80,7 +82,8 @@ function renderErrorBar() {
 				: t('top.errRead', { msg: barError.msg });
 }
 function renderUpdated() {
-	$('#updated').textContent = board.at ? t('top.updated', { time: new Date(board.at).toLocaleTimeString(LANG) }) : '';
+	// A tooltip, not a label: the text was clipped in the bar at medium widths.
+	$('#brand').title = board.at ? t('top.updated', { time: new Date(board.at).toLocaleTimeString(LANG) }) : '';
 }
 async function refresh() {
 	try {
@@ -122,9 +125,16 @@ function cardByKey(key) {
 	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
 
-// Label filter (Phase L): one label at a time; '' shows every card. Kept across reloads.
+// Filter row (PM-F2): agents, repository, label. All kept across reloads; the search box stays in the top bar.
+// Label: one at a time; '' shows every card.
 let labelFilter = store.get('cb_label', '');
 const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
+// Agents switched off. Storing the off ones keeps a newly seen agent visible.
+let agentOff = new Set(store.get('cb_agents_off', []));
+let repoFilter = store.get('cb_repo', '');
+const repoNameOf = (c) => c.repoName || short(c.cwd);
+const presentAgents = () => [...new Set([...Object.keys(AGENT_LABELS), ...(board.agents || [])])].filter((a) => (board.agents || []).includes(a));
+const filtersActive = () => !!(labelFilter || repoFilter || presentAgents().some((a) => agentOff.has(a)));
 
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
@@ -132,6 +142,8 @@ function visibleCards() {
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
 		if (labelFilter && !hasLabel(c, labelFilter)) return false;
+		if (agentOff.has(c.agent)) return false;
+		if (repoFilter && repoNameOf(c) !== repoFilter) return false;
 		if (!q) return true;
 		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
@@ -159,6 +171,64 @@ function setLabelFilter(l) {
 	renderBoard();
 }
 $('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+
+function renderRepoFilter() {
+	const names = new Set(board.cards.map(repoNameOf).filter(Boolean));
+	if (repoFilter) names.add(repoFilter);
+	const html = `<option value="">${esc(t('filter.allRepos'))}</option>` + [...names].sort((a, b) => a.localeCompare(b)).map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+	const sel = $('#repoFilter');
+	if (sel.dataset.html !== html) {
+		sel.innerHTML = html;
+		sel.dataset.html = html;
+	}
+	sel.value = repoFilter;
+}
+/** One toggle per agent on the board. Ring solid: these are choices, not a watch-only mark. */
+function renderAgentToggles() {
+	const html = presentAgents()
+		.map((a) => {
+			const on = !agentOff.has(a);
+			const name = agentLabel(a);
+			const initials = AGENT_INITIALS[a] || name.slice(0, 2).toUpperCase();
+			return `<button type="button" class="agent-toggle" data-agent="${esc(a)}" aria-pressed="${on}" aria-label="${esc(name)}" title="${esc(t(on ? 'filter.agentOn' : 'filter.agentOff', { agent: name }))}"><span class="avatar agent-${esc(a)}" style="--size:24px" aria-hidden="true">${esc(initials)}</span></button>`;
+		})
+		.join('');
+	const box = $('#agentToggles');
+	if (box.dataset.html !== html) {
+		box.innerHTML = html;
+		box.dataset.html = html;
+	}
+	box.hidden = !html;
+}
+function renderFilterRow(shown) {
+	renderRepoFilter();
+	renderAgentToggles();
+	const total = board.cards.filter((c) => !c.archived || $('#showArchived').checked).length;
+	$('#clearFilters').hidden = !filtersActive();
+	$('#filterCount').textContent = t('filter.count', { n: shown, m: total });
+}
+$('#agentToggles').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-agent]');
+	if (!b) return;
+	agentOff.has(b.dataset.agent) ? agentOff.delete(b.dataset.agent) : agentOff.add(b.dataset.agent);
+	store.set('cb_agents_off', [...agentOff]);
+	renderBoard();
+	$(`#agentToggles [data-agent="${b.dataset.agent}"]`).focus(); // the row redraws; keep the keyboard on the toggle
+});
+$('#repoFilter').addEventListener('change', (e) => {
+	repoFilter = e.target.value;
+	store.set('cb_repo', repoFilter);
+	renderBoard();
+});
+$('#clearFilters').addEventListener('click', () => {
+	agentOff = new Set();
+	repoFilter = '';
+	labelFilter = '';
+	store.set('cb_agents_off', []);
+	store.set('cb_repo', '');
+	store.set('cb_label', '');
+	renderBoard();
+});
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
@@ -166,26 +236,147 @@ function labelsHtml(c) {
 		.join('')}</div>`;
 }
 
+// PM-F3: Done keeps its 20 newest; "Show more" opens the rest until the page reloads.
+const DONE_SHOWN = 20;
+let doneExpanded = false;
+const QUIET_MS = 30 * 60000; // In Progress with nothing written this long
+const IDLE_OLD_MS = 3 * 86400000;
+/** "45m", "2h", "3d": the largest whole unit. */
+function spanText(ms) {
+	const m = Math.floor(ms / 60000);
+	return m < 60 ? t('dur.m', { n: m }) : m < 2880 ? t('dur.h', { n: Math.floor(m / 60) }) : t('dur.d', { n: Math.floor(m / 1440) });
+}
+/** PM-F3: a quiet In Progress card (may be stuck) or one idle for days. Nothing for other cards. */
+function staleChip(c) {
+	const age = c.updatedAt ? Date.now() - Date.parse(c.updatedAt) : 0;
+	if (c.column === 'working' && age >= QUIET_MS) return `<span class="chip needs" title="${esc(t('card.quietTip', { m: Math.floor(age / 60000) }))}">${esc(t('card.quiet', { span: spanText(age) }))}</span>`;
+	if (c.column === 'idle' && age >= IDLE_OLD_MS) return `<span class="chip" title="${esc(t('card.idleOldTip', { d: Math.floor(age / 86400000) }))}">${esc(t('card.idleOld', { span: spanText(age) }))}</span>`;
+	return '';
+}
+
+// ---------- column menus (PM-F18): bulk actions, manual only (decision U8) ----------
+const COLUMN_MENUS = { done: [['archiveOlder', 'bulk.archiveItem']], needs: [['markResults', 'bulk.resultsItem']] };
+let colMenuFor = null;
+function closeColMenu(refocus) {
+	const btn = colMenuFor && $(`.col-more[data-col="${colMenuFor}"]`);
+	$('#colMenu').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	colMenuFor = null;
+}
+function openColMenu(btn) {
+	const col = btn.dataset.col;
+	if (colMenuFor === col && !$('#colMenu').hidden) return closeColMenu(true);
+	closeColMenu(false);
+	const menu = $('#colMenu');
+	menu.innerHTML = COLUMN_MENUS[col].map(([a, key]) => `<button type="button" class="menu-item" role="menuitem" data-ca="${a}">${esc(t(key))}</button>`).join('');
+	colMenuFor = col;
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#colMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-ca]');
+	if (!a) return;
+	closeColMenu(true);
+	if (a.dataset.ca === 'archiveOlder') archiveDoneOlder();
+	else markAllResults();
+});
+$('#colMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#colMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closeColMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#colMenu').hidden && !e.target.closest('#colMenu') && !e.target.closest('.col-more')) closeColMenu(false);
+});
+
+async function archiveDoneOlder() {
+	const got = await askDialog({
+		title: t('bulk.archiveTitle'),
+		choicesLabel: t('bulk.olderThan'),
+		choices: [1, 7, 30].map((n) => ({ value: String(n), label: tn('bulk.days', n) })),
+		choice: '7',
+		confirm: t('dlg.continue'),
+	});
+	if (got === null) return;
+	const days = Number(got);
+	const cutoff = Date.now() - days * 86400000;
+	const n = board.cards.filter((c) => c.column === 'done' && !c.archived && c.updatedAt && Date.parse(c.updatedAt) < cutoff).length;
+	if (!n) return toast(t('bulk.archiveNone', { days }));
+	if (!(await askDialog({ title: t('bulk.archiveTitle'), body: tn('bulk.archiveConfirm', n), confirm: t('bulk.archiveGo') }))) return;
+	try {
+		const r = await api('/api/cards/archive-bulk', { method: 'POST', body: { olderThanDays: days } });
+		toast(tn('bulk.archived', r.archived), {
+			label: t('bulk.undo'),
+			run: async () => {
+				await Promise.all(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' }).catch(() => {})));
+				refresh();
+			},
+		});
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
+}
+async function markAllResults() {
+	const n = board.cards.reduce((sum, c) => sum + (!c.archived && c.column === 'needs' ? (c.needs || []).filter((x) => x.kind === 'result' && !x.msg).length : 0), 0);
+	if (!n) return toast(t('bulk.resultsNone'));
+	if (!(await askDialog({ title: t('bulk.resultsItem'), body: tn('bulk.resultsConfirm', n), confirm: t('bulk.resultsGo') }))) return;
+	try {
+		const r = await api('/api/review/done-results', { method: 'POST' });
+		toast(tn('bulk.resultsDone', r.marked));
+	} catch (err) {
+		toast(err.message);
+	}
+	refresh();
+}
+
 function renderBoard() {
 	renderLabelFilter();
 	const cards = visibleCards();
+	renderFilterRow(cards.length);
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
+	// The board redraws on every refresh: a card the keyboard sits on keeps its focus.
+	const focusedKey = document.activeElement && document.activeElement.classList.contains('card') && el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
 			// In Review: questions and approvals on top, result checks below (Phase R); newest first within each.
 			.sort((a, b) => (col.id === 'needs' ? (a.reviewRank || 0) - (b.reviewRank || 0) : 0) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
-		const body = $('#groupRepo').checked ? groupedHtml(list, openKeys) : list.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
+		const hidden = col.id === 'done' && !doneExpanded ? Math.max(0, list.length - DONE_SHOWN) : 0;
+		const shownList = hidden ? list.slice(0, DONE_SHOWN) : list;
+		const body = $('#groupRepo').checked ? groupedHtml(shownList, openKeys) : shownList.map((c) => cardHtml(c, openKeys.has(c.key))).join('');
+		const more = hidden ? `<button type="button" class="btn small show-more" data-showmore>${esc(tn('col.showMore', hidden))}</button>` : '';
+		const menu = COLUMN_MENUS[col.id]
+			? `<button type="button" class="col-more" data-col="${col.id}" aria-haspopup="menu" aria-expanded="${colMenuFor === col.id}" title="${esc(t('col.more'))}" aria-label="${esc(t('col.moreFor', { col: t(col.labelKey) }))}">⋯</button>`
+			: '';
 		return `<div class="column ${col.id}">
-			<div class="column-head">${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span></div>
-			<div class="column-body">${body || `<div class="empty">${esc(t('col.empty'))}</div>`}</div>
+			<div class="column-head"${col.id === 'idle' ? ` title="${esc(t('col.idleTip'))}"` : ''}>${esc(t(col.labelKey))} <span class="badge ${col.id === 'needs' && list.length ? 'hot' : ''}">${list.length}</span>${menu}</div>
+			<div class="column-body">${body || `<div class="empty">${esc(t('col.empty'))}</div>`}${more}</div>
 		</div>`;
 	}).join('');
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
+	if (focusedKey) {
+		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
+		if (again) again.focus({ preventScroll: true });
+	}
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
+	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
 }
 
 // Worktree sessions count under their original repository.
@@ -228,6 +419,16 @@ function subsHtml(c) {
 	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
 }
 
+/** ✓ after "Mark reviewed", until the session does anything new. */
+function reviewedMark(c) {
+	return c.reviewedAt && !c.needs.length && c.column !== 'working' && (!c.updatedAt || c.reviewedAt >= c.updatedAt) ? `<span class="chip" title="${esc(t('review.markTip'))}">✓ ${esc(t('review.marked'))}</span>` : '';
+}
+/** The state chip's words, for screen readers. */
+function stateText(c) {
+	if (c.failed) return t('state.failed');
+	if (c.state === 'starting') return t('state.starting');
+	return ['working', 'needs', 'done', 'idle', 'backlog'].includes(c.column) ? t('state.' + c.column) : c.state || '';
+}
 function stateChip(c) {
 	if (!c) return '';
 	if (c.failed) return `<span class="chip failed">${esc(t('state.failed'))}</span>`;
@@ -238,8 +439,40 @@ function stateChip(c) {
 	return `<span class="chip ${cls}">${esc(c.state === 'starting' ? t('state.starting') : label)}</span>`;
 }
 
-const AGENT_LABELS = { claude: 'Claude', codex: 'Codex' };
+const AGENT_LABELS = { claude: 'Claude', codex: 'Codex', opencode: 'opencode', antigravity: 'Antigravity' };
+// Phase 5: agents the board only observes (read-only). `source` names where the card data comes from.
+const OBSERVED_UI = {
+	opencode: { resume: 'opencode -s', relogin: 'opencode auth login', install: 'brew install opencode', source: 'opencode.db', model: false },
+	antigravity: { resume: 'agy --conversation', relogin: 'agy', install: 'brew install --cask antigravity-cli', source: 'conversation_summaries.db', model: true },
+};
+/** The agent "Ask" sends a card to (same rule as the server): Claude ↔ Codex; observed agents ask Claude, else Codex. */
+const askTarget = (c) => (c.agent === 'codex' ? 'claude' : OBSERVED_UI[c.agent] ? (board.clis && board.clis.claude ? 'claude' : 'codex') : 'codex');
+/** Agents that can review a card: Claude and Codex, the two with a checked read-only mode (Decision U7), when their CLI is there. */
+const reviewers = () => ['claude', 'codex'].filter((id) => board.clis && board.clis[id]);
+const observedUi = (c) => (c && c.kind !== 'board' && Object.prototype.hasOwnProperty.call(OBSERVED_UI, c.agent) ? OBSERVED_UI[c.agent] : null);
 const agentLabel = (id) => AGENT_LABELS[id] || id;
+
+// ---------- avatars (Decision U1) ----------
+const AGENT_INITIALS = { claude: 'CL', codex: 'CX', opencode: 'OC', antigravity: 'AG' };
+/** Solid ring: the board can type into the session (live Claude, an alive hosted terminal, a card it owns). */
+function boardCanType(c) {
+	if (c.hosted) return c.hosted.alive !== false;
+	if (c.kind === 'board') return true;
+	return c.agent === 'claude' && c.live !== false;
+}
+/** Round agent avatar. `you` puts a filled "You" circle in front: the card waits for the user's review. */
+// A person mark, like Jira's default avatar: a word does not fit a 20 px circle. The name is in aria-label and title.
+const YOU_ICON = '<svg viewBox="0 0 16 16" width="62%" height="62%" aria-hidden="true"><circle cx="8" cy="5.2" r="3" fill="currentColor"/><path d="M2.2 15c0-3.3 2.6-5.6 5.8-5.6s5.8 2.3 5.8 5.6z" fill="currentColor"/></svg>';
+function avatarHtml(c, size = 20, { you = false } = {}) {
+	if (!c || !c.agent) return '';
+	const solid = boardCanType(c);
+	const name = agentLabel(c.agent);
+	const label = t(solid ? 'avatar.label' : 'avatar.watch', { agent: name });
+	const initials = AGENT_INITIALS[c.agent] || name.slice(0, 2).toUpperCase();
+	const agent = `<span class="avatar agent-${esc(c.agent)}${solid ? '' : ' watch'}" role="img" aria-label="${esc(label)}" title="${esc(label)}">${esc(initials)}</span>`;
+	const me = you ? `<span class="avatar you" role="img" aria-label="${esc(t('avatar.you'))}" title="${esc(t('avatar.youTip'))}">${YOU_ICON}</span>` : '';
+	return `<span class="avatars" style="--size:${size}px">${me}${agent}</span>`;
+}
 
 /** Repository tabs of a session: home, edited and visited repositories with file counts. */
 function repoTabsHtml(repos, current, attr) {
@@ -259,9 +492,9 @@ function diffstatHtml(c) {
 	if (!view.numbers || !ch || !ch.files) return '';
 	const multi = ch.repos && ch.repos.length > 1;
 	const tip = multi
-		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${t('changes.files', { n: r.files })}`).join('\n')
+		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${tn('changes.files', r.files)}`).join('\n')
 		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(t('changes.files', { n: ch.files }))}${multi ? ` · ${esc(t('changes.repos', { n: ch.repos.length }))}` : ''}</span>`;
+	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</span>`;
 }
 
 // ---------- base branch ----------
@@ -328,12 +561,12 @@ function overlapChipHtml(c) {
 	const o = c.overlap;
 	const first = o.others[0];
 	const name = o.others.length > 1 ? t('overlap.andMore', { name: first.name, n: o.others.length - 1 }) : first.name;
-	// Red: the same lines, or the other branch is already in an open pull request.
-	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? t('overlap.chipPr', { n: o.files, name }) : t('overlap.chipFile', { n: o.files, name });
+	// Red: the same lines, or the other branch is already in an open pull request (P8).
+	const text = o.level === 'lines' ? t('overlap.chipLines', { name }) : o.pr ? tn('overlap.chipPr', o.files, { name }) : tn('overlap.chipFile', o.files, { name });
 	const red = o.level === 'lines' || o.pr;
 	return `<div class="card-overlap">${prChipHtml(c)}<button type="button" class="chip click ${red ? 'failed' : 'needs'}" data-overlap="${esc(c.key)}" title="${esc(t('overlap.tip'))}">${esc(text)}</button></div>`;
 }
-/** The card's own open pull request: a link to the hosting service. */
+/** The card's own open pull request (P8): a link to the hosting service. */
 function prChipHtml(c) {
 	if (!c.pr || !/^https:\/\//.test(c.pr.url || '')) return '';
 	return `<a class="chip click pr-chip" data-pr href="${esc(c.pr.url)}" target="_blank" rel="noopener" title="${esc(c.pr.title || '')}">PR #${esc(String(c.pr.number))}</a>`;
@@ -358,7 +591,7 @@ function openOverlap(key, anchor) {
 							f.level === 'lines' ? `${t('overlap.mine')} ${rng(f.mine)} · ${o.name} ${rng(f.theirs)}` : t('overlap.noLines'),
 						)}</span></div>`,
 				)
-				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(t('overlap.more', { n: o.count - o.files.length }))}</div>` : ''}</div>
+				.join('')}${o.count > o.files.length ? `<div class="ov-file muted">${esc(tn('overlap.more', o.count - o.files.length))}</div>` : ''}</div>
 			<div class="ov-who muted">${esc(t('overlap.other', { name: o.name, repo: short(o.otherRepo) }))}${
 				o.pr && /^https:\/\//.test(o.pr.url || '') ? ` · <a class="ov-pr" href="${esc(o.pr.url)}" target="_blank" rel="noopener" title="${esc(o.pr.title || '')}">${esc(t('overlap.inPr', { n: o.pr.number }))}</a>` : ''
 			}</div>
@@ -404,20 +637,33 @@ document.addEventListener('mousedown', (e) => {
 
 /** Codex origin as a word ("Desktop", "CLI", …); the raw originator when the pair is not known. */
 const originLabel = (origin, raw) => (origin && origin !== 'other' ? t('origin.' + origin) : raw || 'Codex');
+/** One word per card kind. Origin (Desktop, CLI) is shown only for sessions the board reads, never for its own cards. */
+function kindLabel(c) {
+	if (c.kind === 'board') return t(c.hosted ? 'kind.interactive' : c.jobId ? 'kind.background' : 'kind.backlog');
+	if (c.kind === 'hosted') return t('kind.interactive');
+	if (c.agent === 'codex') return originLabel(c.origin, c.originator);
+	if (observedUi(c)) return t('origin.cli');
+	return I18N.ko['kind.' + c.kind] ? t('kind.' + c.kind) : c.kind;
+}
 function cardHtml(c, inPane) {
-	const kind = c.agent === 'codex' ? originLabel(c.origin, c.originator) : c.kind === 'background' ? 'bg' : c.kind === 'interactive' ? 'interactive' : 'board';
-	// The agent badge appears only when the board shows more than one agent; a Claude-only board stays as it was.
-	const agentChip = c.agent && board.agents && board.agents.length > 1 ? `<span class="chip agent agent-${esc(c.agent)}">${esc(agentLabel(c.agent))}</span>` : '';
+	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
+	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
+	// A hosted card says who started it instead of the terminal kind; its worktree chip names the branch, so the plain branch is not repeated.
+	const kindText = c.hosted ? t('card.hostedChip') : kind;
+	const wtText = c.worktree ? (c.hosted && c.worktree.branch) || c.worktree.name : '';
+	const showBranch = c.branch && c.branch !== 'HEAD' && !(c.hosted && wtText === c.branch);
+	const reviewChip = c.review ? `<button type="button" class="chip click" data-review="${esc(c.review.key)}" title="${esc(t('card.reviewTip', { agent: agentLabel(c.review.agent) }))}">${esc(t('card.reviewChip'))}</button>` : '';
 	const pct = c.progress ? Math.round((100 * c.progress.done) / c.progress.total) : null;
 	const comm = [];
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" title="${esc(t('card.tip'))}">
-		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${agentChip}<span class="chip">${esc(kind)}</span>${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(c.worktree.name)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
-			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${c.branch && c.branch !== 'HEAD' ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
+		<div class="card-meta">${stateChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
+		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
 		${c.needs.length ? `<div class="card-needs">${esc(c.needs[0].text)}</div>` : ''}
 		${c.result && !c.needs.length ? `<div class="card-result">${esc(c.result)}</div>` : ''}
 		${!c.needs.length && !c.result && doing ? `<div class="card-text">${esc(doing)}</div>` : ''}
@@ -426,11 +672,17 @@ function cardHtml(c, inPane) {
 		${labelsHtml(c)}
 		${subsHtml(c)}
 		${cardLinksHtml(c)}
-		<div class="card-meta">${diffstatHtml(c)}${c.unread ? `<span title="${esc(t('card.unreadTip', { n: c.unread }))}">✉ ${c.unread}</span>` : ''}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span></div>
+		<div class="card-meta">${diffstatHtml(c)}${c.unread ? `<span title="${esc(t('card.unreadTip', { n: c.unread }))}">✉ ${c.unread}</span>` : ''}${comm.map((x) => `<span title="${esc(x.startsWith('↔') ? t('card.msgSubTip') : t('card.msgSessionTip'))}">${esc(x)}</span>`).join('')}<span class="spacer"></span><span>${esc(ago(c.updatedAt))}</span>${avatarHtml(c, 20, { you: c.column === 'needs' })}</div>
 	</div>`;
 }
 
 $('#board').addEventListener('click', (e) => {
+	const cm = e.target.closest('.col-more');
+	if (cm) return openColMenu(cm);
+	if (e.target.closest('[data-showmore]')) {
+		doneExpanded = true;
+		return renderBoard();
+	}
 	const sub = e.target.closest('[data-sub]');
 	if (sub) {
 		highlightTool = sub.dataset.tool || null;
@@ -443,11 +695,25 @@ $('#board').addEventListener('click', (e) => {
 	if (ch) return openDetails(ch.dataset.changes, 'changes');
 	const ov = e.target.closest('[data-overlap]');
 	if (ov) return openOverlap(ov.dataset.overlap, ov);
+	const rv = e.target.closest('[data-review]');
+	if (rv) return openCardPane(rv.dataset.review);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
 	const lb = e.target.closest('[data-label]');
 	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
+});
+// Keyboard (UX-8): Enter on a focused card opens its terminal, `i` its details.
+$('#board').addEventListener('keydown', (e) => {
+	const card = e.target.classList && e.target.classList.contains('card') ? e.target : null;
+	if (!card || e.ctrlKey || e.metaKey || e.altKey) return;
+	if (e.key === 'Enter') {
+		e.preventDefault();
+		openCardPane(card.dataset.key);
+	} else if (e.key === 'i' || e.key === 'I') {
+		e.preventDefault();
+		openDetails(card.dataset.key);
+	}
 });
 $('#board').addEventListener('dragstart', (e) => {
 	const card = e.target.closest('.card');
@@ -486,21 +752,21 @@ $('#dClose').addEventListener('click', closeDetails);
 
 function renderDrawerHead(c) {
 	$('#dTitle').textContent = c.title || c.name;
+	$('#dAvatar').innerHTML = avatarHtml(c, 24);
 	$('#dChangesCount').textContent = c.changes && c.changes.files ? c.changes.files : '';
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
-	const acts = [`<button class="btn primary" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`];
+	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
+	const acts = [`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`];
 	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
-	if (c.kind !== 'board' && c.agent !== 'codex')
+	if (canConverse(c))
 		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
 	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
 	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
 	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
-	const other = c.agent === 'codex' ? 'claude' : 'codex';
-	if (c.kind !== 'board' && board.clis && board.clis[other])
-		acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button', { agent: AGENT_LABEL[other] }))}</button>`);
+	if (c.kind !== 'board' && reviewers().length) acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button'))}</button>`);
 	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
 	acts.push(
 		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
@@ -518,20 +784,28 @@ $('#dActions').addEventListener('click', async (e) => {
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
 		if (act === 'ask') {
-			const other = c.agent === 'codex' ? 'claude' : 'codex';
-			const question = prompt(t('ask.prompt', { agent: AGENT_LABEL[other] }), t('ask.default'));
-			if (!question || !question.trim()) return;
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question } });
+			const picks = reviewers();
+			const got = await askDialog({
+				title: t('ask.title'),
+				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
+				body: t('ask.prompt'),
+				choices: picks.map((id) => ({ value: id, label: AGENT_LABEL[id] })),
+				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
+				choicesLabel: t('ask.reviewer'),
+				confirm: t('ask.send'),
+			});
+			if (!got) return;
+			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/ask`, { method: 'POST', body: { question: got.input, agent: got.choice } });
 			await refresh();
 			return openAndStart('card:' + r.id);
 		}
 		if (act === 'stop') {
-			if (!confirm(t('drawer.confirmStop', { name: c.name }))) return;
+			if (!(await askDialog({ title: t('drawer.stop'), body: t('drawer.confirmStop', { name: c.name }), confirm: t('drawer.stop'), danger: true }))) return;
 			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/stop`, { method: 'POST' });
 			toast(r.output || t('drawer.stopped'));
 		} else if (act === 'remove') {
 			const backlog = c.kind === 'board' && !c.jobId && !c.hosted;
-			if (!confirm(backlog ? t('drawer.confirmDelete') : t('drawer.confirmRemove', { name: c.title || c.name }))) return;
+			if (!(await askDialog({ title: t('drawer.remove'), body: backlog ? t('drawer.confirmDelete') : t('drawer.confirmRemove', { name: c.title || c.name }), confirm: t('drawer.remove'), danger: true }))) return;
 			if (await removeSession(c)) closeDetails();
 		} else {
 			await api(`/api/cards/${encodeURIComponent(c.key)}/${act}`, { method: 'POST' });
@@ -548,6 +822,7 @@ $('#dActions').addEventListener('click', async (e) => {
 function removable(c) {
 	if (c.kind === 'board' || c.hosted) return true;
 	if (c.agent === 'codex') return !!(board.clis && board.clis.codex);
+	if (observedUi(c)) return false; // their own delete commands delete the conversation (Phase 5: observed only)
 	return !!(c.jobId && c.kind === 'background');
 }
 async function removeSession(c) {
@@ -561,7 +836,7 @@ async function removeSession(c) {
 		} catch (err) {
 			const d = err.data || {};
 			if (d.code === 'writer-unknown' && !writerUnknown) {
-				if (!confirm(t('pane.writerUnknown'))) return false;
+				if (!(await askDialog({ title: t('drawer.remove'), body: t('pane.writerUnknown'), confirm: t('dlg.continue'), danger: true }))) return false;
 				writerUnknown = true;
 				continue;
 			}
@@ -569,25 +844,142 @@ async function removeSession(c) {
 			// Claude names discard/worktree overrides; a Codex task offers deleting ignored files, or keeping the worktree.
 			force = d.offer.discard ? 'discard' : d.offer.worktree ? 'worktree' : d.offer.ignored ? 'ignored' : d.offer.keep ? 'keep' : null;
 			if (!force) {
-				alert(t('drawer.removeRefused', { output: d.output }));
+				await askDialog({ title: t('drawer.remove'), body: t('drawer.removeRefused', { output: d.output }), cancel: null });
 				return false;
 			}
 			const ask = { discard: 'drawer.confirmDiscard', worktree: 'drawer.confirmForceWt', ignored: 'drawer.confirmIgnored', keep: 'drawer.confirmKeepWt' }[force];
-			if (!confirm(t(ask, { output: d.output }))) {
+			const sure = (key) => askDialog({ title: t('drawer.remove'), body: t(key, { output: d.output }), confirm: t('dlg.continue'), danger: true });
+			if (!(await sure(ask))) {
 				// Not deleting the ignored files: offer the other way out, keeping the worktree.
-				if (force !== 'ignored' || !d.offer.keep || !confirm(t('drawer.confirmKeepWt', { output: d.output }))) return false;
+				if (force !== 'ignored' || !d.offer.keep || !(await sure('drawer.confirmKeepWt'))) return false;
 				force = 'keep';
 			}
 		}
 	}
 }
 
-function toast(text) {
+// ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
+let dialogQueue = Promise.resolve();
+/**
+ * One modal for every question. Options: title, body, input { placeholder, value, multiline, required },
+ * choices [{ value, label }] (+ `choice`: the preselected value), remember { key, label }, confirm, cancel (null: no
+ * Cancel button, an alert), danger.
+ * Resolves null on cancel; true when it only confirms; the text for an input; the value for choices; { input, choice }
+ * for both. `remember`: a ticked box stores `key` and later calls resolve true without showing.
+ * Dialogs queue, so two asked at once (several panes restoring) appear one after the other.
+ */
+function askDialog(opts) {
+	if (opts.remember && store.get(opts.remember.key, false)) return Promise.resolve(true);
+	const run = () =>
+		new Promise((resolve) => {
+			const m = $('#askModal');
+			const form = $('#askForm');
+			const opener = document.activeElement;
+			const input = opts.input && (opts.input.multiline ? $('#askMulti') : $('#askText'));
+			const required = !opts.input || opts.input.required !== false;
+			$('#askTitle').textContent = opts.title || t('dlg.confirmTitle');
+			$('#askBody').textContent = opts.body || '';
+			$('#askBody').hidden = !opts.body;
+			$('#askText').hidden = $('#askMulti').hidden = true;
+			if (input) {
+				input.hidden = false;
+				input.value = opts.input.value || '';
+				input.placeholder = opts.input.placeholder || '';
+				input.setAttribute('aria-label', opts.input.label || opts.title || '');
+			}
+			const box = $('#askChoices');
+			box.hidden = !(opts.choices && opts.choices.length);
+			box.querySelectorAll('label').forEach((x) => x.remove());
+			$('#askChoicesLabel').textContent = opts.choicesLabel || opts.title || '';
+			(opts.choices || []).forEach((ch, i) => {
+				const l = document.createElement('label');
+				l.className = 'toggle';
+				const r = document.createElement('input');
+				r.type = 'radio';
+				r.name = 'askChoice';
+				r.value = ch.value;
+				r.checked = opts.choice !== undefined ? ch.value === opts.choice : i === 0;
+				l.append(r, ' ', document.createTextNode(ch.label));
+				box.append(l);
+			});
+			$('#askRemember').hidden = !opts.remember;
+			$('#askRememberBox').checked = false;
+			if (opts.remember) $('#askRemember span').textContent = opts.remember.label;
+			const ok = $('#askOk');
+			const cancel = $('#askCancel');
+			ok.textContent = opts.confirm || t('dlg.ok');
+			ok.classList.toggle('danger', !!opts.danger);
+			ok.classList.toggle('primary', !opts.danger);
+			cancel.textContent = opts.cancel || t('misc.cancel');
+			cancel.hidden = opts.cancel === null;
+			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
+			sync();
+			const done = (v) => {
+				m.hidden = true;
+				form.removeEventListener('submit', onSubmit);
+				cancel.removeEventListener('click', onCancel);
+				document.removeEventListener('keydown', onKey, true);
+				if (input) input.removeEventListener('input', sync);
+				// A confirm that destroys something gets no default focus on its confirm button; the opener may be gone by now.
+				if (opener && opener.isConnected && opener.focus) opener.focus();
+				resolve(v);
+			};
+			const onSubmit = (e) => {
+				e.preventDefault();
+				if (ok.disabled) return;
+				if (opts.remember && $('#askRememberBox').checked) store.set(opts.remember.key, true);
+				const choice = opts.choices && opts.choices.length ? (box.querySelector('input:checked') || {}).value : undefined;
+				const text = input ? input.value.trim() : undefined;
+				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
+			};
+			const onCancel = () => done(null);
+			// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
+			const onKey = (e) => {
+				if (e.key === 'Escape') {
+					e.preventDefault();
+					e.stopPropagation();
+					return onCancel();
+				}
+				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target === input) {
+					e.preventDefault();
+					return form.requestSubmit();
+				}
+				if (e.key !== 'Tab') return;
+				const items = [...form.querySelectorAll('input, textarea, button')].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
+				if (!items.length) return;
+				const at = items.indexOf(document.activeElement);
+				const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+				e.preventDefault();
+				items[next].focus();
+			};
+			form.addEventListener('submit', onSubmit);
+			cancel.addEventListener('click', onCancel);
+			document.addEventListener('keydown', onKey, true);
+			if (input) input.addEventListener('input', sync);
+			m.hidden = false;
+			if (input) input.focus();
+			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
+			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
+		});
+	const next = dialogQueue.then(run);
+	dialogQueue = next;
+	return next;
+}
+
+/** `action` = { label, run }: one button in the toast, for a message the user may want to follow up. */
+function toast(text, action) {
 	const el = document.createElement('div');
 	el.className = 'toast';
 	el.textContent = text;
+	if (action) {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = action.label;
+		b.onclick = () => (el.remove(), action.run());
+		el.append(' ', b);
+	}
 	document.body.appendChild(el);
-	setTimeout(() => el.remove(), 4000);
+	setTimeout(() => el.remove(), action ? 8000 : 4000);
 }
 
 $('#dTabs').addEventListener('click', (e) => {
@@ -664,7 +1056,7 @@ function drawChanges(el) {
 	el.innerHTML =
 		tabs +
 		head(sum) +
-		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</div>` +
+		`<div class="changes-total mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(tn('changes.files', d.totals.files))}</div>` +
 		[...groups].map(([dir, fs]) => `<div class="cdir mono">${esc(dir || './')}</div>${fs.map(row).join('')}`).join('') +
 		(d.untrackedCut ? `<div class="muted" style="margin-top:8px">${esc(t('changes.cut'))}</div>` : '');
 }
@@ -699,14 +1091,34 @@ document.addEventListener('click', (e) => {
 	if (el) navigator.clipboard.writeText(el.dataset.copy).then(() => toast(t('misc.copied')));
 });
 
+/** PM-F13: the card's "Done when" lines as checkboxes. A tick saves at once, keyed by the line's text. */
+function checklist(c) {
+	const items = (c.spec && c.spec.done) || [];
+	if (!items.length) return '<span class="muted">—</span>';
+	const on = (c.checks && c.checks.items) || {};
+	return `<ul class="checklist" data-ckey="${esc(c.key)}">${items.map((x) => `<li><label class="toggle"><input type="checkbox" data-check="${esc(x)}" ${on[x] ? 'checked' : ''} /> <span>${esc(x)}</span></label></li>`).join('')}</ul>`;
+}
+document.addEventListener('change', async (e) => {
+	const box = e.target.closest && e.target.closest('input[data-check]');
+	if (!box) return;
+	const key = box.closest('[data-ckey]').dataset.ckey;
+	try {
+		await api(`/api/cards/${encodeURIComponent(key)}/check`, { method: 'POST', body: { item: box.dataset.check, checked: box.checked } });
+		refresh();
+	} catch (err) {
+		box.checked = !box.checked;
+		toast(err.message);
+	}
+});
 function renderOverview(c) {
 	const s = c.spec || {};
 	const how = [];
 	if (s.verify && s.verify.length) how.push(...s.verify.map((v) => `<li>${esc(v)}</li>`));
 	for (const l of c.links || []) how.push(`<li><a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a></li>`);
-	if (c.jobId) how.push(`<li>${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}</li>`);
-	if (c.sessionId) how.push(`<li>${copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : 'claude --resume'} ${c.sessionId}`)}</li>`);
-	if (c.transcript) how.push(`<li>${t('drawer.transcript', { path: copyable(short(c.transcript)) })}</li>`);
+	// Commands and files belong to the session info, not to "How to verify" (that list is the user's checks).
+	const resume = [];
+	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
+	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
 	// The poll re-renders this tab: unsaved label text and the cursor survive it.
 	const prev = $('#ovLabels');
 	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
@@ -725,7 +1137,7 @@ function renderOverview(c) {
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.tab'))}</h3>${
 			c.spec
-				? `<div class="kv"><div>${esc(t('spec.dosShort'))}</div><div>${list(s.dos)}</div><div>${esc(t('spec.donts'))}</div><div>${list(s.donts)}</div><div>${esc(t('spec.done'))}</div><div>${list(s.done)}</div></div>`
+				? `<div class="kv"><div>${esc(t('spec.dosShort'))}</div><div>${list(s.dos)}</div><div>${esc(t('spec.donts'))}</div><div>${list(s.donts)}</div><div>${esc(t('spec.done'))}</div><div>${checklist(c)}</div></div>`
 				: `<div class="muted">${esc(t('drawer.noSpec'))}</div>`
 		}</div>
 		<div class="sec"><h3>${esc(t('spec.verify'))}</h3><ul class="clean">${how.join('') || '<li class="muted">—</li>'}</ul></div>
@@ -733,13 +1145,21 @@ function renderOverview(c) {
 		<div class="sec"><h3>${esc(t('drawer.lastReply'))}</h3><pre>${esc(c.lastText || '—')}</pre></div>
 		<div class="sec"><h3>${esc(t('drawer.info'))}</h3><div class="kv">
 			<div>${esc(t('drawer.kind'))}</div><div>${
-				c.agent === 'codex' ? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved')) : esc(c.kind) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
+				c.hosted
+					? esc(t(c.hosted.via === 'board' ? 'drawer.hostedBoard' : 'drawer.hostedTmux'))
+					: c.agent === 'codex'
+						? esc(`Codex · ${originLabel(c.origin, c.originator)}`) + esc(t('drawer.codexObserved'))
+						: observedUi(c)
+							? esc(agentLabel(c.agent)) + esc(t('drawer.observed', { source: observedUi(c).source }))
+							: esc(kindLabel(c)) + esc(t(c.live ? 'drawer.running' : 'drawer.noProcess'))
 			}</div>
-			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
-			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, c.status].filter(Boolean).join(' / ') || '—')}</div>
+			<div>${esc(t('drawer.agent'))}</div><div>${esc([c.agent === 'codex' ? `Codex (${originLabel(c.origin, c.originator)})` : observedUi(c) ? agentLabel(c.agent) : 'Claude Code', c.model, c.version && 'v' + c.version].filter(Boolean).join(' · '))}</div>
+			<div>${esc(t('drawer.status'))}</div><div>${esc([c.state, observedUi(c) ? null : c.status].filter(Boolean).join(' / ') || '—')}</div>
 			<div>${esc(t('drawer.started'))}</div><div>${esc(c.startedAt ? new Date(c.startedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.lastChange'))}</div><div>${esc(c.updatedAt ? new Date(c.updatedAt).toLocaleString(LANG) : '—')}</div>
 			<div>${esc(t('drawer.folder'))}</div><div class="mono">${esc(short(c.cwd))}</div>
+			${resume.length ? `<div>${esc(t('drawer.resumeCmd'))}</div><div>${resume.join('<br>')}</div>` : ''}
+			${c.transcript ? `<div>${esc(t('drawer.transcriptRow'))}</div><div>${copyable(short(c.transcript))}</div>` : ''}
 			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
 	fillOverviewInstructions(c);
@@ -823,8 +1243,12 @@ function deliveryOf(c) {
 			kind: 'type',
 			note: t('spec.noteType'),
 		};
+	// A live hosted task: the board owns its terminal, so it types into it as it does for a background session.
+	if (c.hosted && c.hosted.alive) return { kind: 'type', note: t('spec.noteHosted') };
 	if (c.live)
 		return { kind: 'copy', note: t('spec.noteCopyLive', { pid: c.pid }) };
+	// Codex and the observed agents report no process state: say what we do not know, not "ended".
+	if (c.live !== false && !c.hosted && c.agent && c.agent !== 'claude') return { kind: 'copy', note: t('spec.noteObserved') };
 	return { kind: 'copy', note: t('spec.noteEnded') };
 }
 
@@ -836,13 +1260,14 @@ function renderSpec(c, draft, quiet) {
 	$('#tab-spec').innerHTML = `
 		<div class="notice" style="margin-bottom:10px">${esc(d.note)}</div>
 		<div class="row" style="margin-bottom:12px">
-			${c.kind !== 'board' ? `<button class="btn" id="specDraft">${esc(t('spec.draftBtn'))}</button>` : ''}
+			${c.kind !== 'board' && board.drafter ? `<button class="btn" id="specDraft" title="${esc(t('spec.draftTip', { name: board.drafter === 'codex' ? 'Codex' : 'Claude (haiku)' }))}">${esc(t('spec.draftBtn'))}</button>` : ''}
 			<span class="muted small" id="specMsg">${esc(quiet ? '' : draft ? t('spec.draftNote') : c.spec ? '' : t('spec.none'))}</span>
 			<span class="spacer"></span>
 			<button class="btn" id="specSave">${esc(t('spec.save'))}</button>
 			${d.kind === 'type' ? `<button class="btn primary" id="specSend">${esc(t('spec.send'))}</button>` : ''}
 			${d.kind === 'copy' ? `<button class="btn" id="specCopy">${esc(t('spec.copy'))}</button>` : ''}
 		</div>
+		${c.spec && c.spec.done && c.spec.done.length && !draft ? `<div class="sec"><h3>${esc(t('spec.done'))}</h3>${checklist(c)}<div class="muted small">${esc(t('spec.checksHint'))}</div></div>` : ''}
 		<form id="specForm">${SPEC_FIELDS.map(([k, labelKey, rows]) => `<label>${esc(t(labelKey))}<textarea name="${k}" rows="${rows}">${esc(val(k))}</textarea></label>`).join('')}</form>`;
 	const save = async () => {
 		await api(`/api/cards/${encodeURIComponent(c.jobId || c.key)}/spec`, { method: 'PUT', body: formSpec() });
@@ -858,12 +1283,18 @@ function renderSpec(c, draft, quiet) {
 			try {
 				await save();
 				$('#specMsg').textContent = t('spec.sending');
-				const pane = [...panes.values()].find((p) => p.key === c.key && p.ws && p.ws.readyState === 1);
+				const pane = [...panes.values()].find((p) => (p.key === c.key || cardByKey(p.key) === c) && p.ws && p.ws.readyState === 1);
 				if (pane) {
 					// Visible path: type into the pane that is already attached.
-					pane.ws.send(JSON.stringify({ type: 'in', data: `${UPDATE_LEAD}\x1b\r\x1b[200~${specBody(formSpec())}\x1b[201~` }));
+					// Claude takes the lead as typed text and the card as a paste; other agents get all of it as one paste.
+					const data = c.agent && c.agent !== 'claude' ? `\x1b[200~${UPDATE_LEAD}\n\n${specBody(formSpec())}\x1b[201~` : `${UPDATE_LEAD}\x1b\r\x1b[200~${specBody(formSpec())}\x1b[201~`;
+					pane.ws.send(JSON.stringify({ type: 'in', data }));
 					setTimeout(() => pane.ws && pane.ws.send(JSON.stringify({ type: 'in', data: '\r' })), 400);
 					focusPane(pane.id);
+				} else if (c.hosted) {
+					// No terminal attached yet: open it, so the user can press the button again once it is connected.
+					openCardPane(c.key);
+					return ($('#specMsg').textContent = t('spec.openFirst'));
 				} else await api(`/api/cards/${encodeURIComponent(c.key)}/send`, { method: 'POST' });
 				$('#specMsg').textContent = t('spec.sent');
 			} catch (e) {
@@ -923,7 +1354,7 @@ async function renderDetail(c, tab) {
 		return m < 1 ? t('agents.durLt') : t('agents.durMin', { m });
 	};
 	el.innerHTML = `
-		<div class="sec"><h3>${esc(t('agents.title'))}</h3>
+		<div class="sec" data-subs><h3>${esc(t('agents.title'))}</h3>
 		<div class="filter-chips">${chip('all', t('agents.fAll'), subs.length)}${chip('running', t('state.sub.running'), counts.running)}${chip('failed', t('state.sub.failed'), counts.failed)}${chip('stopped', t('agents.fStopped'), counts.stopped + counts.stale)}${chip('done', t('state.sub.done'), counts.done)}</div>
 		${
 			shown.length
@@ -944,7 +1375,7 @@ async function renderDetail(c, tab) {
 			peers.length
 				? `<table class="list"><tr><th>${esc(t('agents.thDir'))}</th><th>${esc(t('agents.thPeerSession'))}</th><th>${esc(t('agents.thSummary'))}</th><th>${esc(t('misc.time'))}</th></tr>${peers.map(msgRow).join('')}</table>`
 				: `<div class="muted">${esc(t('agents.noPeers'))}</div>`
-		}<div style="margin-top:8px"><button class="btn small" data-converse="${esc(c.key)}">${esc(t('drawer.converse'))}</button></div></div>
+		}${canConverse(c) ? `<div style="margin-top:8px"><button class="btn small" data-converse="${esc(c.key)}">${esc(t('drawer.converse'))}</button></div>` : ''}</div>
 		<div class="sec"><h3>${esc(t('agents.inner', { n: d.messageList.length - peers.length }))}</h3>${
 			d.messageList.length - peers.length
 				? `<table class="list"><tr><th>${esc(t('agents.thDir'))}</th><th>${esc(t('agents.thPeer'))}</th><th>${esc(t('agents.thSummary'))}</th><th>${esc(t('misc.time'))}</th></tr>${d.messageList
@@ -953,6 +1384,8 @@ async function renderDetail(c, tab) {
 						.join('')}</table>`
 				: `<div class="muted">${esc(t('col.empty'))}</div>`
 		}</div>`;
+	// Only Claude has subagents; for other agents the section and its filters would always read 0.
+	if (c.agent && c.agent !== 'claude') el.querySelector('[data-subs]').remove();
 	el.onclick = (e) => {
 		const f = e.target.closest('[data-filter]');
 		if (f) {
@@ -1001,7 +1434,12 @@ function terminalOptions(c) {
 	if (c.hosted && c.hosted.alive) return { mode: 'hosted', label: t('pane.reconnect'), auto: true, note: c.hosted.via === 'board' ? t('pane.hostedHeld') : null };
 	if (c.hosted)
 		return c.sessionId && c.resumable !== false
-			? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.hostedEnded') }
+			? {
+					mode: 'resume',
+					label: observedUi(c) ? t('pane.labelResumeObserved', { cmd: observedUi(c).resume }) : t('pane.labelResumeCodex'),
+					auto: false,
+					note: t('pane.hostedEnded', { cmd: observedUi(c) ? observedUi(c).resume : 'codex resume' }),
+				}
 			: { mode: null, note: t('pane.hostedGone') };
 	if (c.kind === 'board')
 		return c.jobId
@@ -1010,6 +1448,11 @@ function terminalOptions(c) {
 	// Codex: resume needs the Codex CLI; never automatic, the Desktop app may still hold the session.
 	if (c.agent === 'codex')
 		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeCodex'), auto: false, note: t('pane.noteCodex') } : { mode: null, note: t('pane.codexNoCli') };
+	if (observedUi(c)) {
+		const o = observedUi(c);
+		const agent = agentLabel(c.agent);
+		return c.resumable ? { mode: 'resume', label: t('pane.labelResumeObserved', { cmd: o.resume }), auto: false, note: t('pane.noteObserved', { agent }) } : { mode: null, note: t('pane.observedNoCli', { agent, install: o.install }) };
+	}
 	if (c.kind === 'background' && c.jobId) return { mode: 'attach', label: t('pane.reconnect'), auto: true };
 	if (c.kind === 'interactive' && c.live)
 		return {
@@ -1037,17 +1480,10 @@ function createPane(spec) {
 	el.className = 'pane';
 	el.dataset.pane = id;
 	el.innerHTML = `<div class="pane-head">
-			<span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
+			<span class="pane-avatar"></span><span class="pane-chip"></span><span class="pane-title" data-i18n-title="pane.detailTip"></span><span class="spacer"></span>
 			<button class="pane-btn pane-done" data-pa="done" data-i18n-title="review.doneTip" hidden></button>
-			<button class="pane-btn" data-pa="right" data-i18n-title="pane.splitRight">⫿</button>
-			<button class="pane-btn" data-pa="down" data-i18n-title="pane.splitDown">⊟</button>
-			<button class="pane-btn" data-pa="changes" data-i18n-title="pane.changesTip">±</button>
-			<button class="pane-btn" data-pa="pin">📌</button>
-			<button class="pane-btn" data-pa="each" data-i18n-title="pane.eachTip">⊞</button>
-			<button class="pane-btn" data-pa="converse" data-i18n-title="pane.converseTip">💬</button>
-			<button class="pane-btn" data-pa="reconnect" data-i18n-title="pane.reconnect">↻</button>
-			<button class="pane-btn" data-pa="max" data-i18n-title="pane.maxTip">⤢</button>
-			<button class="pane-btn" data-pa="close" data-i18n-title="pane.closeTip">✕</button>
+			<button class="pane-btn pane-more" data-pa="more" aria-haspopup="menu" aria-expanded="false" data-i18n-title="pane.more" data-i18n-aria-label="pane.more">⋯</button>
+			<button class="pane-btn" data-pa="close" data-i18n-aria-label="pane.closePane">✕</button>
 		</div>
 		<div class="pane-body"><div class="pane-term"></div><div class="pane-changes"></div><div class="pane-overlay" hidden></div></div>`;
 	applyI18n(el);
@@ -1056,20 +1492,92 @@ function createPane(spec) {
 	el.addEventListener('mousedown', () => focusPane(id, false));
 	el.querySelector('.pane-head').addEventListener('click', (e) => {
 		const a = e.target.dataset.pa;
-		if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
-		else if (a === 'close') closePane(id);
-		else if (a === 'max') toggleMax(id);
-		else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
-		else if (a === 'changes') openChangesPane(p.key);
-		else if (a === 'pin') togglePin(p);
-		else if (a === 'each') changesForEach(p);
-		else if (a === 'converse') openConverse(p.key);
-		else if (a === 'done') markDone(p.key);
+		if (a === 'more') return togglePaneMenu(p, e.target);
+		if (a) paneAction(p, a);
 		else if (e.target.classList.contains('pane-title') && p.key) openDetails(p.key);
 	});
 	wireDrop(el, id);
+	wirePaneDrag(el, id);
 	return p;
 }
+
+function paneAction(p, a) {
+	const id = p.id;
+	if (a === 'right' || a === 'down') splitPane(id, a === 'right' ? 'row' : 'col', true, { kind: 'empty' });
+	else if (a === 'close') closePaneByUser(id);
+	else if (a === 'max') toggleMax(id);
+	else if (a === 'reconnect') p.kind === 'changes' ? loadChangesPane(p, true) : connectPane(p, false, true);
+	else if (a === 'changes') openChangesPane(p.key);
+	else if (a === 'pin') togglePin(p);
+	else if (a === 'each') changesForEach(p);
+	else if (a === 'converse') openConverse(p.key);
+	else if (a === 'done') markDone(p.key);
+	else if (a === 'move') startMove(p);
+}
+
+// ---------- pane menu (UX-25): the pane head's small actions in one ⋯ menu ----------
+let paneMenuFor = null;
+function paneMenuItems(p) {
+	const c = p.kind === 'card' ? cardByKey(p.key) : null;
+	const live = p.kind !== 'empty';
+	return [
+		['right', t('pane.splitRight')],
+		['down', t('pane.splitDown')],
+		['max', t('pane.maxTip')],
+		live && ['changes', t('pane.changesTip')],
+		['pin', t(p.pin ? 'pane.unpinTip' : 'pane.pinTip'), p.pin],
+		['each', t('pane.eachTip')],
+		p.kind === 'card' && canConverse(c) && ['converse', t('pane.converseTip')],
+		live && ['reconnect', t('pane.reconnect')],
+		panes.size > 1 && ['move', t('pane.move')],
+	].filter(Boolean);
+}
+function closePaneMenu(refocus) {
+	const menu = $('#paneMenu');
+	const btn = paneMenuFor && paneMenuFor.el.isConnected ? $('.pane-more', paneMenuFor.el) : null;
+	menu.hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	paneMenuFor = null;
+}
+function togglePaneMenu(p, btn) {
+	if (paneMenuFor === p && !$('#paneMenu').hidden) return closePaneMenu(true);
+	closePaneMenu(false);
+	const menu = $('#paneMenu');
+	menu.innerHTML = paneMenuItems(p)
+		.map(([a, label, on]) => `<button type="button" class="menu-item" role="${a === 'pin' ? 'menuitemcheckbox' : 'menuitem'}"${a === 'pin' ? ` aria-checked="${!!on}"` : ''} data-pa="${a}">${esc(label)}</button>`)
+		.join('');
+	paneMenuFor = p;
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#paneMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-pa]');
+	const p = paneMenuFor;
+	if (!a || !p) return;
+	closePaneMenu(false);
+	paneAction(p, a.dataset.pa);
+});
+$('#paneMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#paneMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closePaneMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#paneMenu').hidden && !e.target.closest('#paneMenu') && !e.target.closest('.pane-more')) closePaneMenu(false);
+});
 
 // ---------- tree operations ----------
 function replaceNode(node, id, fn) {
@@ -1106,6 +1614,20 @@ function closePane(id) {
 	renderLayout();
 	if (focusedId) focusPane(focusedId);
 	renderBoard();
+}
+/** The user's X on a pane: closing the last one folds the whole panel away (Gini, 2026-12-09). */
+async function closePaneByUser(id) {
+	const p = panes.get(id);
+	// Closing ends the process of a running shell or of a card that is working: ask first (UX-2).
+	const c = p && p.kind === 'card' ? cardByKey(p.key) : null;
+	const ends = p && closeEndsProcess(p) === true;
+	const shell = ends && p.kind === 'shell' && p.ws && p.exitCode === null;
+	if (shell || (ends && c && c.column === 'working')) {
+		const body = shell ? t('pane.confirmCloseShell') : t('pane.confirmCloseTask', { name: c.title || c.name });
+		if (!(await askDialog({ title: t('pane.closePane'), body, confirm: t('pane.closePane'), danger: true }))) return;
+	}
+	closePane(id);
+	if (!panes.size) showPanel(false);
 }
 function toggleMax(id) {
 	maxedId = maxedId === id ? null : id;
@@ -1230,8 +1752,13 @@ function focusPane(id, focusTerm = true) {
 	if (p.kind === 'card' && p.key) followFocus(p.key);
 }
 function focusNeighbor(dir) {
-	const cur = panes.get(focusedId);
-	if (!cur) return;
+	const id = neighborOf(focusedId, dir);
+	if (id) focusPane(id);
+}
+/** The pane nearest to `fromId` in an arrow direction; null when none lies that way. */
+function neighborOf(fromId, dir) {
+	const cur = panes.get(fromId);
+	if (!cur) return null;
 	const r0 = cur.el.getBoundingClientRect();
 	const cx = r0.left + r0.width / 2;
 	const cy = r0.top + r0.height / 2;
@@ -1248,23 +1775,35 @@ function focusNeighbor(dir) {
 		const d = horizontal ? Math.abs(x) + Math.abs(y) * 2 : Math.abs(y) + Math.abs(x) * 2;
 		if (!best || d < best.d) best = { d, id: p.id };
 	}
-	if (best) focusPane(best.id);
+	return best ? best.id : null;
 }
 
 function updatePaneHeads() {
 	for (const p of panes.values()) {
 		$('.pane-title', p.el).textContent = paneTitle(p);
-		$('.pane-chip', p.el).innerHTML = p.kind === 'card' || p.kind === 'changes' ? stateChip(cardByKey(p.key)) : '';
+		const own = p.kind === 'card' || p.kind === 'changes' ? cardByKey(p.key) : null;
+		$('.pane-avatar', p.el).innerHTML = own ? avatarHtml(own, 18) : '';
+		$('.pane-chip', p.el).innerHTML = own ? stateChip(own) : '';
 		p.el.dataset.kind = p.kind;
 		// Phase R: Mark as done in the pane's top bar while its card is In Review.
 		const c = p.kind === 'card' ? cardByKey(p.key) : null;
 		const done = $('[data-pa="done"]', p.el);
 		done.hidden = !(c && c.column === 'needs' && c.needs.length);
 		done.textContent = '✓ ' + t('review.done');
-		const pin = $('[data-pa="pin"]', p.el);
-		pin.setAttribute('aria-pressed', String(!!p.pin));
-		pin.title = t(p.pin ? 'pane.unpinTip' : 'pane.pinTip');
+		const ends = closeEndsProcess(p);
+		$('[data-pa="close"]', p.el).title = t(ends === null ? 'pane.closeTipPlain' : ends ? 'pane.closeTipEnds' : 'pane.closeTipKeeps');
 	}
+}
+/** What the ✕ does to the process: a background job or tmux session keeps running; anything the board spawned itself ends. */
+function closeEndsProcess(p) {
+	if (p.kind === 'shell' || p.kind === 'update' || p.kind === 'respawn') return true;
+	if (p.kind !== 'card') return null;
+	const c = cardByKey(p.key);
+	if (!c) return null;
+	// Hosted terminals live in tmux when there is one; without tmux the board holds the process and the close ends it.
+	if (c.hosted) return (c.hosted.alive ? c.hosted.via : board.hostedVia) !== 'tmux';
+	if (c.kind === 'board') return c.agent !== 'claude' && board.hostedVia !== 'tmux';
+	return c.agent === 'codex' || !!observedUi(c);
 }
 // A started backlog card reappears under its session id: follow it by job id.
 function rekeyPanes() {
@@ -1358,14 +1897,16 @@ function showPicker(p) {
 	ov.onclick = (e) => {
 		const it = e.target.closest('[data-key]');
 		if (it) assignPane(p, { kind: 'card', key: it.dataset.key });
-		else if (e.target.closest('[data-shell]')) assignPane(p, { kind: 'shell', cwd: promptCwd() });
-		else if (e.target.closest('[data-close]')) closePane(p.id);
+		else if (e.target.closest('[data-shell]')) promptCwd().then((cwd) => cwd && assignPane(p, { kind: 'shell', cwd }));
+		else if (e.target.closest('[data-close]')) closePaneByUser(p.id);
 	};
 	draw();
 	p.redrawOverlay = draw;
 }
-function promptCwd() {
-	return prompt(t('pane.shellPrompt'), short(repoRoots[0]) || '~') || '~';
+/** The folder for a new shell; null when the user cancels, `~` when the field is left empty. */
+async function promptCwd() {
+	const got = await askDialog({ title: t('pane.shellPrompt'), input: { value: short(repoRoots[0]) || '~', required: false, label: t('pane.shellPrompt') }, confirm: t('pane.openShell') });
+	return got === null ? null : got || '~';
 }
 
 // ---------- drag and drop: card → pane edge/centre ----------
@@ -1392,8 +1933,112 @@ function showDropBox(el, box) {
 function hideDropBox() {
 	if (dropBox) dropBox.remove();
 }
+// A pane lands on one of four halves, split along the diagonals; there is no "replace" slot for a pane.
+const SIDE_BOX = { left: [0, 0, 0.5, 1], right: [0.5, 0, 0.5, 1], top: [0, 0, 1, 0.5], bottom: [0, 0.5, 1, 0.5] };
+function paneSide(e, el) {
+	const r = el.getBoundingClientRect();
+	const x = (e.clientX - r.left) / r.width - 0.5;
+	const y = (e.clientY - r.top) / r.height - 0.5;
+	return Math.abs(x) > Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'top' : 'bottom';
+}
+let dragPaneId = null;
+function wirePaneDrag(el, id) {
+	const head = $('.pane-head', el);
+	// Only the title area drags: a press on a button leaves the head undraggable.
+	head.addEventListener('mousedown', (e) => (head.draggable = !e.target.closest('button') && panes.size > 1));
+	head.addEventListener('dragstart', (e) => {
+		dragPaneId = id;
+		e.dataTransfer.setData('text/x-pane-id', id);
+		e.dataTransfer.effectAllowed = 'move';
+		el.classList.add('dragging');
+	});
+	head.addEventListener('dragend', () => {
+		dragPaneId = null;
+		head.draggable = false;
+		el.classList.remove('dragging');
+		hideDropBox();
+	});
+}
+const layoutShape = (n) => (n.t === 'pane' ? n.id : `${n.dir}(${layoutShape(n.a)},${layoutShape(n.b)})`);
+/** Moves a pane's node in the layout tree. The pane's element, terminal and socket stay: only the layout is rebuilt. */
+function movePane(srcId, targetId, side) {
+	if (!layout || srcId === targetId || !panes.has(srcId) || !panes.has(targetId)) return false;
+	const dir = side === 'left' || side === 'right' ? 'row' : 'col';
+	const after = side === 'right' || side === 'bottom';
+	const leaf = { t: 'pane', id: srcId };
+	const next = replaceNode(replaceNode(layout, srcId, () => null), targetId, (n) => ({ t: 'split', dir, r: 0.5, a: after ? n : leaf, b: after ? leaf : n }));
+	if (layoutShape(next) === layoutShape(layout)) return false; // already there
+	layout = next;
+	maxedId = null;
+	renderLayout(); // fits every terminal on the next frame
+	focusPane(srcId, false);
+	return true;
+}
+
+// Keyboard way (UX-K3): ⋯ → Move pane…, arrows walk the drop spot, Enter drops, Esc cancels.
+let moveMode = null;
+function announceMove() {
+	const tp = panes.get(moveMode.target);
+	$('#moveLive').textContent = t('pane.moveAt', { side: t('pane.side.' + moveMode.side), title: paneTitle(tp) });
+}
+function showMoveBox() {
+	const tp = panes.get(moveMode.target);
+	showDropBox(tp.el, SIDE_BOX[moveMode.side]);
+	announceMove();
+}
+function startMove(p) {
+	const others = [...panes.values()].filter((x) => x.id !== p.id && x.el.offsetWidth);
+	if (!others.length) return;
+	moveMode = { src: p.id, target: others[0].id, side: 'right' };
+	p.el.classList.add('move-source');
+	showMoveBox();
+	$('#moveLive').textContent = t('pane.moveStart', { title: paneTitle(p) }) + ' ' + $('#moveLive').textContent;
+}
+function endMove(drop) {
+	if (!moveMode) return;
+	const m = moveMode;
+	moveMode = null;
+	hideDropBox();
+	const src = panes.get(m.src);
+	if (src) src.el.classList.remove('move-source');
+	if (drop && movePane(m.src, m.target, m.side)) $('#moveLive').textContent = t('pane.moved', { title: paneTitle(panes.get(m.src)) });
+	else $('#moveLive').textContent = t(drop ? 'pane.moveSame' : 'pane.moveCancel');
+	if (src && src.term) src.term.focus();
+}
+document.addEventListener(
+	'keydown',
+	(e) => {
+		if (!moveMode) return;
+		if (!panes.has(moveMode.src) || !panes.has(moveMode.target)) return endMove(false);
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		if (e.key === 'Escape') return endMove(false);
+		if (e.key === 'Enter') return endMove(true);
+		const side = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'top', ArrowDown: 'bottom' }[e.key];
+		if (!side) return;
+		if (side !== moveMode.side) moveMode.side = side;
+		else {
+			// Same arrow again: walk to the pane beyond this one, landing on its near edge.
+			let next = neighborOf(moveMode.target, e.key);
+			if (next === moveMode.src) next = neighborOf(next, e.key);
+			if (next) {
+				moveMode.target = next;
+				moveMode.side = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }[side];
+			}
+		}
+		showMoveBox();
+	},
+	true,
+);
+
 function wireDrop(el, id) {
 	el.addEventListener('dragover', (e) => {
+		if (e.dataTransfer.types.includes('text/x-pane-id')) {
+			if (dragPaneId === id) return; // on its own place: not a target
+			e.preventDefault();
+			e.stopPropagation();
+			return showDropBox(el, SIDE_BOX[paneSide(e, el)]);
+		}
 		if (!e.dataTransfer.types.includes('text/x-card-key')) return;
 		e.preventDefault();
 		e.stopPropagation();
@@ -1403,6 +2048,14 @@ function wireDrop(el, id) {
 		if (!el.contains(e.relatedTarget)) hideDropBox();
 	});
 	el.addEventListener('drop', (e) => {
+		const pid = e.dataTransfer.getData('text/x-pane-id');
+		if (pid) {
+			hideDropBox();
+			e.preventDefault();
+			e.stopPropagation();
+			if (pid !== id) movePane(pid, id, paneSide(e, el));
+			return;
+		}
 		const key = e.dataTransfer.getData('text/x-card-key');
 		hideDropBox();
 		if (!key) return;
@@ -1540,6 +2193,12 @@ function renderHelp() {
 		row(k.changes, 'help.changes'),
 		row('Ctrl `', 'help.togglePanel'),
 		row('Esc', 'help.esc'),
+		head('help.board'),
+		row('/', 'help.search'),
+		row('n', 'help.newTask'),
+		row('j / k', 'help.moveCard'),
+		row('Enter', 'help.openCard'),
+		row('i', 'help.openDetails'),
 		head('help.session'),
 		row('←', 'help.agentList'),
 		row('Ctrl Z', 'help.detach'),
@@ -1559,9 +2218,11 @@ function fitAll() {
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fitAll());
 
 // text and buttonLabel are functions, so a language switch can redraw the overlay (p.redrawOverlay).
-function overlay(p, text, buttonLabel) {
+function overlay(p, text, buttonLabel, bottom) {
 	const ov = $('.pane-overlay', p.el);
 	p.redrawOverlay = null;
+	// At the bottom the terminal output (the error) stays readable above it.
+	ov.classList.toggle('bottom', !!bottom);
 	if (!text) return (ov.hidden = true);
 	ov.hidden = false;
 	ov.onclick = (e) => {
@@ -1603,7 +2264,16 @@ function connectPane(p, restoring, confirmed) {
 		if (mode === 'resume' && c && c.agent === 'codex') {
 			if (p.writerChecked !== c.key) {
 				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then((r) => r.writer && !confirm(r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' })))
+					.then(
+						(r) =>
+							r.writer &&
+							askDialog({
+								title: t('pane.observedTitle'),
+								body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
+								confirm: t('pane.observedOpen'),
+								danger: true,
+							}).then((ok) => !ok),
+					)
 					.then((stop) => {
 						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
 						p.writerChecked = c.key;
@@ -1614,16 +2284,42 @@ function connectPane(p, restoring, confirmed) {
 			p.writerChecked = null;
 			force = true;
 		}
+		// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
+		if (mode === 'resume' && c && observedUi(c)) {
+			if (p.observedChecked !== c.key) {
+				askDialog({
+					title: t('pane.observedTitle'),
+					body: t('pane.observedWriters'),
+					confirm: t('pane.observedOpen'),
+					remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
+				}).then((ok) => {
+					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+					p.observedChecked = c.key;
+					connectPane(p, restoring, true);
+				});
+				return;
+			}
+			p.observedChecked = null;
+		}
 		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
 		if (mode === 'start' && c && c.proposedBy) {
-			const sp = c.spec || {};
-			const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
-			if (!confirm(t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }))) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+			if (p.proposedChecked !== c.key) {
+				const sp = c.spec || {};
+				const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+				askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') }).then((ok) => {
+					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
+					p.proposedChecked = c.key;
+					connectPane(p, restoring, true);
+				});
+				return;
+			}
+			p.proposedChecked = null;
 			proposed = true;
 		}
 	}
 	disconnect(p);
 	ensureTerm(p);
+	p.exitCode = null;
 	overlay(p, null);
 	fitPane(p);
 	const q = new URLSearchParams({ mode, cols: p.term.cols, rows: p.term.rows });
@@ -1655,17 +2351,19 @@ function connectPane(p, restoring, confirmed) {
 			}
 		}
 		else if (msg.type === 'job') p.jobId = msg.id;
-		else if (msg.type === 'exit') p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
+		else if (msg.type === 'exit') (p.exitCode = msg.code), p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
 	};
 	sock.onclose = () => {
 		if (p.ws !== sock) return;
 		p.ws = null;
 		if (mode === 'update') {
-			loadVersion(true);
+			setTimeout(() => loadAgents(true), 500);
 			return toast(t('version.updated'));
 		}
 		if (mode === 'respawn') return toast(t('version.respawned'));
 		if (mode === 'start') setTimeout(refresh, 1500);
+		// A failed start says why; "keeps running" would hide the error and is false when the process exited.
+		if (typeof p.exitCode === 'number' && p.exitCode !== 0) return overlay(p, () => t('pane.exitedCode', { code: p.exitCode }), () => t('pane.reconnect'), true);
 		overlay(p, () => t(p.kind === 'card' ? 'pane.lost' : 'pane.ended'), () => t('pane.reconnect'));
 	};
 }
@@ -1713,7 +2411,7 @@ function retarget(p, key, repo) {
 	drawChangesPane(p);
 	loadChangesPane(p, true);
 }
-/** Unpinned Changes panes follow the focused terminal, unless a pane already shows that session. */
+/** Unpinned Changes panes follow the focused terminal, unless a pane already shows that session (plan P3). */
 function followFocus(key) {
 	const all = [...panes.values()].filter((p) => p.kind === 'changes');
 	if (!cardByKey(key) || all.some((p) => p.key === key)) return;
@@ -1836,14 +2534,14 @@ function drawChangesPane(p) {
 	let sum = '';
 	const notes = [];
 	if (d) {
-		sum = `<span class="mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(t('changes.files', { n: d.totals.files }))}</span>`;
+		sum = `<span class="mono"><span class="add">+${d.totals.add}</span> <span class="del">−${d.totals.del}</span> · ${esc(tn('changes.files', d.totals.files))}</span>`;
 		if (d.mode === 'turn') {
 			const at = new Date(d.turnAt);
 			const today = at.toDateString() === new Date().toDateString();
 			const time = at.toLocaleString(LANG, today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 			sum += `<span class="muted">${esc(t('changes.sinceTurn', { time }))}</span>`;
 			if (d.late) notes.push(['needs', t('changes.late')]);
-			if (d.skipped) notes.push(['info', t('changes.skipped', { n: d.skipped })]);
+			if (d.skipped) notes.push(['info', tn('changes.skipped', d.skipped)]);
 			if (d.others && d.others.length) notes.push(['needs', t('changes.mixed', { names: d.others.join(', ') })]);
 		} else sum += baseLabelHtml(d);
 	}
@@ -1945,7 +2643,9 @@ const PRESETS = ['one', 'two', 'editor', 'custom'];
 function applyView() {
 	document.body.classList.toggle('no-changes', !view.changes);
 	if (!view.changes) {
-		for (const p of [...panes.values()]) if (p.kind === 'changes') closePane(p.id);
+		const had = [...panes.values()].filter((p) => p.kind === 'changes');
+		had.forEach((p) => closePane(p.id));
+		if (had.length && !panes.size) showPanel(false);
 		if (activeTab === 'changes' && detailKey) showTab('overview');
 	}
 }
@@ -1960,7 +2660,11 @@ function setView(patch) {
 /** ⌘⇧E: closes the Changes panes, or opens one for the focused (else first) terminal. */
 function toggleChangesPane() {
 	const open = [...panes.values()].filter((p) => p.kind === 'changes');
-	if (open.length) return open.forEach((p) => closePane(p.id));
+	if (open.length) {
+		open.forEach((p) => closePane(p.id));
+		if (!panes.size) showPanel(false);
+		return;
+	}
 	const f = panes.get(focusedId);
 	const term = f && f.kind === 'card' ? f : termPanes().find((p) => p.kind === 'card');
 	if (term) openChangesPane(term.key);
@@ -2232,8 +2936,9 @@ $('#btnDock').addEventListener('click', () => {
 	applyPanel();
 	saveLayout();
 });
-$('#btnShell').addEventListener('click', () => {
-	const cwd = promptCwd();
+$('#btnShell').addEventListener('click', async () => {
+	const cwd = await promptCwd();
+	if (!cwd) return; // cancelled
 	const f = panes.get(focusedId);
 	if (f && f.kind === 'empty') return assignPane(f, { kind: 'shell', cwd });
 	splitPane(focusedId, 'row', true, { kind: 'shell', cwd });
@@ -2264,6 +2969,7 @@ window.addEventListener('resize', () => requestAnimationFrame(fitAll));
 document.addEventListener(
 	'keydown',
 	(e) => {
+		if (!$('#askModal').hidden) return; // askDialog has its own key handling
 		const k = isPanelKey(e);
 		if (k === 'toggle') {
 			e.preventDefault();
@@ -2288,13 +2994,37 @@ document.addEventListener(
 			e.preventDefault();
 			return toggleChangesPane();
 		}
+		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
+		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'claudeMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
 	true,
 );
+
+// Board shortcuts (PM-B12): only while no field, terminal or dialog has the keys.
+document.addEventListener('keydown', (e) => {
+	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k'].includes(e.key)) return;
+	const a = document.activeElement;
+	if (a && a.closest('input, textarea, select, [contenteditable], .pane, .xterm')) return;
+	if ([...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden)) return;
+	if (e.key === '/') {
+		e.preventDefault();
+		return $('#filter').focus();
+	}
+	if (e.key === 'n') {
+		e.preventDefault();
+		return $('#btnNew').click();
+	}
+	if (!$('#drawer').hidden) return;
+	const cards = [...document.querySelectorAll('#board .card')].filter((x) => x.offsetParent);
+	if (!cards.length) return;
+	e.preventDefault();
+	const at = cards.indexOf(a && a.closest('.card'));
+	cards[at < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, at + (e.key === 'j' ? 1 : -1)))].focus();
+});
 
 // =====================================================================================
 // Inbox, comms, help
@@ -2390,8 +3120,6 @@ function renderSettings() {
 	$('#setEnv').hidden = d.source !== 'env';
 	$('#setAuto').textContent = d.auto.length ? t('settings.auto', { list: d.auto.join(', ') }) : t('settings.autoNone');
 	$('#setEffective').textContent = `${t('settings.effective', { source: t('settings.src.' + d.source), n: d.repoCount })}: ${d.effective.join(', ')}`;
-	$('#setClaude').textContent = d.claude.found ? d.claude.bin : t('settings.claudeMissing');
-	$('#setClaude').classList.toggle('danger-text', !d.claude.found);
 	$('#setData').textContent = d.dataDir;
 	if (d.snapshots) $('#setSnap').textContent = t('snap.stats', { size: fmtBytes(d.snapshots.bytes), n: d.snapshots.repos });
 	const ed = $('#setEditor');
@@ -2400,7 +3128,7 @@ function renderSettings() {
 	renderViewSettings();
 }
 
-// ---------- Settings → Hosting (ADR 0001) ----------
+// ---------- Settings → Hosting ----------
 // Off per host until the user turns it on; the board never sees a token (the user writes the keychain item).
 let hostsData = null;
 async function loadHosts(check) {
@@ -2508,7 +3236,7 @@ function renderHooks() {
 			${hookOpen.has(h.agent) && step ? diffHtml(step.diff) : ''}
 			<div class="row-end">${acts}</div></div>`;
 		})
-		.join('');
+		.join('') + `<div class="muted small">${esc(t('hook.agentsNote'))}</div>`;
 }
 $('#setHooks').addEventListener('click', async (e) => {
 	const show = e.target.closest('[data-hook-show]');
@@ -2562,7 +3290,7 @@ function renderMcp() {
 			<div class="muted small">${esc(t('mcp.command'))}</div>${copyable(m.shell)}
 			<div class="row-end">${acts}</div></div>`;
 		})
-		.join('');
+		.join('') + `<div class="muted small">${esc(t('mcp.agentsNote'))}</div>`;
 }
 $('#setMcp').addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-mcp]');
@@ -2644,7 +3372,7 @@ async function loadAgents(fresh) {
 		agentsData = await api('/api/agents' + (fresh ? '?fresh=1' : ''));
 		renderAgents();
 		// Usage is counted in the background on the first open: ask again once it is ready.
-		if (agentsData.agents.some((a) => !a.usage.ready)) setTimeout(() => !$('#settings').hidden && loadAgents(), 2500);
+		if (agentsData.agents.some((a) => a.usage && !a.usage.ready)) setTimeout(() => !$('#settings').hidden && loadAgents(), 2500);
 	} catch (e) {
 		$('#setAgents').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
 	}
@@ -2653,16 +3381,17 @@ function agentRow(a) {
 	const kv = [];
 	const where = [];
 	if (a.cli) where.push(`${esc(t('inv.cli'))} <span class="mono">${esc(short(a.cli.path))}</span> ${esc(a.cli.version || '?')}`);
-	for (const o of a.apps) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
+	// "? ?" rows are sessions whose file names no origin: nothing to show.
+	for (const o of a.apps.filter((x) => !(x.origin === 'other' && x.originator === '?'))) where.push(`${esc(originLabel(o.origin, o.originator))} <span class="muted mono">${esc([o.originator, o.source].filter(Boolean).join(' / '))}</span> ×${o.count}`);
 	kv.push([t('inv.where'), where.join('<br />') || esc(t('inv.noCli'))]);
 	const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
 	if (old.length) kv.push([t('inv.lag'), esc(t('inv.lagText', { n: old.reduce((n, s) => n + s.count, 0), versions: old.map((s) => s.version).join(', ') }))]);
 	kv.push([t('inv.model'), esc([a.model.default || t('inv.modelDefault'), a.model.effort && `effort ${a.model.effort}`].filter(Boolean).join(' · '))]);
 	// Files only: an expired login still looks present (found 2026-12-08), so say how to sign in again.
-	const relogin = a.id === 'codex' ? 'codex logout && codex login' : 'claude auth login';
-	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
-	const u = a.usage;
-	let use = u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
+	const relogin = a.id === 'codex' ? 'codex logout && codex login' : OBSERVED_UI[a.id] ? OBSERVED_UI[a.id].relogin : 'claude auth login';
+	kv.push([t('inv.auth'), `${esc(a.auth.signedIn ? t('inv.signedIn', { mode: a.auth.mode || '?' }) : a.auth.signedIn === null ? t('inv.signInUnknown') : t('inv.signedOut'))}<div class="muted small">${esc(t('inv.signInNote'))}</div>${copyable(relogin)}`]);
+	const u = a.usage || { ready: false };
+	let use = !a.usage ? t('inv.noUsage') : u.ready ? t('inv.usageText', { dIn: fmtTokens(u.day.in), dOut: fmtTokens(u.day.out), wIn: fmtTokens(u.week.in), wOut: fmtTokens(u.week.out) }) : t('inv.counting');
 	if (a.limits) {
 		const w = (x) => x && x.usedPercent !== null && t('inv.limit', { pct: x.usedPercent, h: Math.round((x.windowMinutes || 0) / 60) });
 		use += ` · ${[w(a.limits.primary), w(a.limits.secondary)].filter(Boolean).join(', ')} ${t('inv.asOf', { at: new Date(a.limits.at).toLocaleString(LANG) })}`;
@@ -2675,6 +3404,7 @@ function agentRow(a) {
 function renderAgents() {
 	const d = agentsData;
 	if (!d) return;
+	renderAgentsMenu();
 	const user = [];
 	if (d.user.claude) user.push(`Claude: <span class="mono">${esc(short(d.user.claude.file))}</span> (${fmtBytes(d.user.claude.bytes)})`);
 	if (d.user.codex) user.push(`Codex: <span class="mono">${esc(short(d.user.codex.file))}</span> (${fmtBytes(d.user.codex.bytes)})`);
@@ -2749,7 +3479,7 @@ $('#setViewChanges').addEventListener('change', (e) => setView({ changes: e.targ
 $('#setViewNumbers').addEventListener('change', (e) => setView({ numbers: e.target.checked }));
 const fmtBytes = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 $('#setSnapClear').addEventListener('click', async () => {
-	if (!confirm(t('snap.confirm'))) return;
+	if (!(await askDialog({ title: t('settings.title'), body: t('snap.confirm'), confirm: t('dlg.continue'), danger: true }))) return;
 	try {
 		settingsData = await api('/api/snapshots/clear', { method: 'POST' });
 		renderSettings();
@@ -2789,12 +3519,14 @@ window.addEventListener('langchange', () => {
 	for (const p of panes.values()) if (p.kind === 'changes') drawChangesPane(p);
 	renderHelp();
 	renderSettings();
+	renderAgentsMenu();
 	renderViewSettings();
 	renderErrorBar();
 	renderUpdated();
 	applyPanel();
 	renderPaneCount();
 	renderFindRepoNote();
+	syncMode();
 	if (board) {
 		renderBoard();
 		renderInbox();
@@ -2913,6 +3645,10 @@ $('#commsBody').addEventListener('click', (e) => {
 // =====================================================================================
 // Session ↔ session: the board asks the sender to use ListAgents + SendMessage
 // =====================================================================================
+/** Only a live Claude session can run ListAgents and SendMessage; a backlog card has no session yet. */
+function canConverse(c) {
+	return !!c && c.kind !== 'board' && (!c.agent || c.agent === 'claude') && !!c.live;
+}
 function converseCandidates() {
 	return board.cards
 		.filter((c) => c.kind !== 'board' && c.live && !c.archived)
@@ -2927,14 +3663,16 @@ function senderRoute(c) {
 }
 function fillConverseOptions(list) {
 	const opt = (c) => `<option value="${esc(c.key)}">${esc(c.title || c.name)} · ${esc(base(c.cwd))}${c.kind === 'interactive' ? esc(t('converse.otherWindow')) : ''}</option>`;
-	$('#cvFrom').innerHTML = list.map(opt).join('');
+	$('#cvFrom').innerHTML = list.filter(canConverse).map(opt).join('');
 	$('#cvTo').innerHTML = list.map(opt).join('');
 }
 function openConverse(fromKey, toKey, text) {
 	const list = converseCandidates();
-	if (list.length < 2) return toast(t('converse.needTwo'));
+	// Never fall back to another sender: the user asked for this card, so say why it cannot send.
+	if (fromKey && !canConverse(cardByKey(fromKey))) return toast(t('converse.cannotSend'));
+	if (list.length < 2 || !list.some(canConverse)) return toast(t('converse.needTwo'));
 	fillConverseOptions(list);
-	const from = list.find((c) => c.key === fromKey) || list[0];
+	const from = list.find((c) => c.key === fromKey) || list.find(canConverse);
 	$('#cvFrom').value = from.key;
 	$('#cvTo').value = (list.find((c) => c.key === toKey && c.key !== from.key) || list.find((c) => c.key !== from.key) || list[0]).key;
 	$('#converseForm').message.value = text || '';
@@ -3018,32 +3756,64 @@ document.addEventListener('click', (e) => {
 });
 
 // =====================================================================================
-// Claude version · update
+// Agents menu (top bar): version, older sessions, update command per agent; Claude keeps update / respawn
 // =====================================================================================
-async function loadVersion(force) {
-	if (force) await new Promise((r) => setTimeout(r, 500));
-	try {
-		const v = await api('/api/version');
-		$('#btnClaude').textContent = v.version ? `Claude v${v.version}` : 'Claude ?';
-		$('#claudeBin').textContent = v.bin;
-	} catch {}
+function renderAgentsMenu() {
+	const d = agentsData;
+	const m = $('#agentsMenu');
+	if (!d) return (m.innerHTML = `<div class="muted small">${esc(t('misc.loading'))}</div>`);
+	m.innerHTML = d.agents
+		.map((a) => {
+			const old = a.cli && a.cli.version ? a.seen.filter((s) => s.version !== a.cli.version) : [];
+			const lag = old.reduce((n, s) => n + s.count, 0);
+			const ver = a.cli ? (a.cli.version ? `v${a.cli.version}` : '?') : t('inv.noCliShort');
+			const run =
+				a.id === 'claude'
+					? `<button class="menu-item" data-run="update"><span>${esc(t('version.update'))}</span><span class="muted small">claude update</span></button>
+						<button class="menu-item" data-run="respawn"><span>${esc(t('version.respawn'))}</span><span class="muted small">${esc(t('version.respawnHint'))}</span></button>`
+					: '';
+			return `<div class="agent-menu-row"><div class="agent-menu-head"><b>${esc(a.label)}</b><span class="mono small">${esc(ver)}</span></div>
+				${a.cli ? `<div class="muted small mono">${esc(short(a.cli.path))}</div>` : ''}
+				${lag ? `<div class="small needs-text">${esc(t('agents.menuLag', { n: lag }))}</div>` : ''}
+				${a.upgrade && a.id !== 'claude' ? `<div class="small">${esc(t('inv.upgrade'))}: ${copyable(a.upgrade)}</div>` : ''}${run}</div>`;
+		})
+		.join('');
 }
-$('#btnClaude').addEventListener('click', () => ($('#claudeMenu').hidden = !$('#claudeMenu').hidden));
-$('#claudeMenu').addEventListener('click', (e) => {
+const setMenu = (id, btn, open) => {
+	$('#' + id).hidden = !open;
+	$('#' + btn).setAttribute('aria-expanded', String(open));
+};
+$('#btnAgents').addEventListener('click', () => {
+	const open = $('#agentsMenu').hidden;
+	setMenu('moreMenu', 'btnMore', false);
+	setMenu('agentsMenu', 'btnAgents', open);
+	if (open) {
+		renderAgentsMenu();
+		loadAgents();
+	}
+});
+$('#btnMore').addEventListener('click', () => {
+	setMenu('agentsMenu', 'btnAgents', false);
+	setMenu('moreMenu', 'btnMore', $('#moreMenu').hidden);
+});
+$('#agentsMenu').addEventListener('click', async (e) => {
 	const run = e.target.closest('[data-run]');
 	if (!run) return;
-	$('#claudeMenu').hidden = true;
+	setMenu('agentsMenu', 'btnAgents', false);
 	if (run.dataset.run === 'respawn') {
 		const busy = board.cards.filter((c) => c.kind === 'background' && c.column === 'working').length;
 		const warn = busy ? t('version.busyWarn', { n: busy }) : '';
-		if (!confirm(t('version.confirmRespawn', { warn }))) return;
-	} else if (!confirm(t('version.confirmUpdate'))) return;
+		if (!(await askDialog({ title: t('top.agents'), body: t('version.confirmRespawn', { warn }), confirm: t('dlg.continue'), danger: true }))) return;
+	} else if (!(await askDialog({ title: t('top.agents'), body: t('version.confirmUpdate'), confirm: t('dlg.continue') }))) return;
 	if (popped) return toTerminals({ type: 'run', kind: run.dataset.run });
 	showPanel(true);
 	splitPane(focusedId, 'row', true, { kind: run.dataset.run });
 });
 document.addEventListener('click', (e) => {
-	if (!e.target.closest('.menu-wrap')) $('#claudeMenu').hidden = true;
+	if (!e.target.closest('.menu-wrap')) {
+		setMenu('agentsMenu', 'btnAgents', false);
+		setMenu('moreMenu', 'btnMore', false);
+	}
 });
 
 // =====================================================================================
@@ -3072,7 +3842,7 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
-const AGENT_LABEL = { claude: 'Claude', codex: 'Codex' };
+const AGENT_LABEL = AGENT_LABELS;
 /** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
 function openAndStart(key) {
 	if (popped) return toTerminals({ type: 'open', key, start: true });
@@ -3086,10 +3856,99 @@ function syncFindRepo() {
 	$('#findRepoNote').hidden = !on;
 	// "Find the repository" starts outside any repository, so there is nothing to branch a worktree from.
 	$('#ownWorktree').disabled = on;
+	syncAdv();
 }
+// Mode (PM-F7): Edit or Read-only for every agent; the server maps it to each agent's own read-only switch.
+let newMode = 'edit';
+let doneWarned = false;
+function setMode(mode) {
+	newMode = mode;
+	for (const b of $('#modeSeg').querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+	// Nothing to isolate when the agent will not change files; Edit leaves the box as the user set it.
+	if (mode === 'readonly') $('#ownWorktree').checked = false;
+	syncAdv();
+}
+function syncMode() {
+	const ro = $('#modeSeg [data-mode="readonly"]');
+	const none = $('#newForm').agent.value === 'opencode';
+	ro.disabled = none;
+	ro.title = none ? t('newTask.noReadOnly') : t('newTask.modeReadTip');
+	if (none && newMode === 'readonly') setMode('edit');
+}
+$('#modeSeg').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-mode]');
+	if (b && !b.disabled) setMode(b.dataset.mode);
+});
+// Base branch and submodules only mean something when the task gets its own worktree.
+function syncAdv() {
+	const wt = $('#ownWorktree').checked && !$('#findRepo').checked;
+	$('#baseWrap').hidden = !wt;
+	$('#subWrap').hidden = !wt;
+	if (wt) loadBranches();
+}
+let branchesFor = null;
+async function loadBranches() {
+	const cwd = $('#newForm').cwd.value.trim();
+	if (!cwd || cwd === branchesFor) return;
+	branchesFor = cwd;
+	try {
+		const r = await api('/api/repos/branches?cwd=' + encodeURIComponent(cwd));
+		if (branchesFor === cwd) $('#baseList').innerHTML = r.branches.map((b) => `<option value="${esc(b)}"></option>`).join('');
+	} catch {
+		$('#baseList').innerHTML = '';
+	}
+}
+$('#newForm').cwd.addEventListener('change', syncAdv);
+$('#ownWorktree').addEventListener('change', syncAdv);
+// Templates fill empty fields only; the lines come from i18n in the current language.
+function applyTemplate(id) {
+	const f = $('#newForm');
+	for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && I18N.en[`tpl.${id}.${k}`] !== undefined) f[k].value = t(`tpl.${id}.${k}`);
+	if (id === 'investigate' && !$('#modeSeg [data-mode="readonly"]').disabled) setMode('readonly');
+}
+$('#tplChips').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-tpl]');
+	if (b) applyTemplate(b.dataset.tpl);
+});
+function syncDrafter() {
+	const has = !!(board && board.drafter);
+	$('#btnDraft').hidden = !has;
+	$('#draftMsg').textContent = has ? '' : t('newTask.draftNone');
+}
+// The text goes to the drafter as it is: a ticket URL in it is never fetched (Decision U6).
+$('#btnDraft').addEventListener('click', async () => {
+	const text = $('#describe').value.trim();
+	const msg = $('#draftMsg');
+	$('#newError').textContent = '';
+	if (!text) {
+		msg.textContent = t('newTask.draftNeedText');
+		return $('#describe').focus();
+	}
+	const btn = $('#btnDraft');
+	btn.disabled = true;
+	msg.textContent = t('newTask.drafting');
+	try {
+		const d = await api('/api/draft-task', { method: 'POST', body: { text } });
+		const f = $('#newForm');
+		if (!f.title.value.trim()) f.title.value = d.title || '';
+		if (!f.goal.value.trim()) f.goal.value = d.goal || text;
+		for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && d[k] && d[k].length) f[k].value = d[k].join('\n');
+		if (f.done.value.trim()) $('#doneWarn').hidden = true;
+		msg.textContent = t('newTask.drafted');
+	} catch (err) {
+		msg.textContent = '';
+		$('#newError').textContent = t('spec.draftFail', { msg: err.message });
+	} finally {
+		btn.disabled = false;
+	}
+});
+$('#newDone').addEventListener('input', () => {
+	if ($('#newDone').value.trim()) $('#doneWarn').hidden = true;
+});
 // Phase 2b: the agent picks the model list; permission modes are Claude's only.
 // Codex's list comes from its own model cache (board.codexModels); the field also takes any other name.
-const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [] };
+// Phase 5: opencode and Antigravity have no model list; opencode's interactive start takes no model at all.
+const MODELS = { claude: ['fable', 'opus', 'sonnet', 'haiku'], codex: [], opencode: [], antigravity: [] };
 function syncAgent() {
 	const f = $('#newForm');
 	const agent = f.agent.value;
@@ -3097,25 +3956,34 @@ function syncAgent() {
 	$('#modelList').innerHTML = MODELS[agent].map((m) => `<option value="${m}"></option>`).join('');
 	if (f.model.value && !MODELS[agent].includes(f.model.value)) f.model.value = '';
 	$('#permWrap').hidden = agent !== 'claude';
+	$('#modelWrap').hidden = !!OBSERVED_UI[agent] && !OBSERVED_UI[agent].model;
+	if ($('#modelWrap').hidden) f.model.value = '';
 	$('#findRepo').closest('label').hidden = agent !== 'claude';
 	if (agent !== 'claude' && $('#findRepo').checked) {
 		$('#findRepo').checked = false;
 		syncFindRepo();
 	}
-	const held = agent === 'codex' && board.hostedVia === 'board';
+	const held = agent !== 'claude' && board.hostedVia === 'board';
 	$('#hostedNote').hidden = !held;
+	syncMode();
 }
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	$('#newModal').hidden = false;
 	$('#newError').textContent = '';
-	const codexOpt = $('#newForm').agent.querySelector('option[value="codex"]');
-	codexOpt.disabled = !(board.clis && board.clis.codex);
-	codexOpt.textContent = codexOpt.disabled ? t('newTask.codexMissing') : 'Codex';
+	doneWarned = false;
+	$('#doneWarn').hidden = true;
+	syncDrafter();
+	for (const id of ['codex', ...Object.keys(OBSERVED_UI)]) {
+		const opt = $('#newForm').agent.querySelector(`option[value="${id}"]`);
+		opt.disabled = !(board.clis && board.clis[id]);
+		opt.textContent = opt.disabled ? t('newTask.cliMissing', { agent: agentLabel(id) }) : agentLabel(id);
+	}
 	syncAgent();
+	syncAdv();
 	loadRepos();
-	$('#newForm').title.focus();
+	$('#describe').focus();
 });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
@@ -3123,17 +3991,32 @@ $('#newForm').addEventListener('submit', async (e) => {
 	const body = Object.fromEntries(new FormData(e.target));
 	body.findRepo = $('#findRepo').checked;
 	body.worktree = $('#ownWorktree').checked && !body.findRepo;
+	// U3: an empty "Done when" is a warning, never a block: the second submit goes through.
+	if (!String(body.done || '').trim() && !doneWarned) {
+		doneWarned = true;
+		$('#doneWarn').hidden = false;
+		$('#doneWarn').scrollIntoView({ block: 'nearest' });
+		return $('#newDone').focus();
+	}
+	body.readOnly = newMode === 'readonly';
+	body.submodules = $('#newSub').checked;
+	if (!body.worktree || !body.base) delete body.base;
+	if (!body.worktree) delete body.submodules;
+	if (body.agent !== 'claude') body.permissionMode = '';
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
+		setMode('edit');
+		branchesFor = null;
+		$('#newAdv').open = false;
 		syncFindRepo();
 		syncAgent();
 		$('#newModal').hidden = true;
 		await refresh();
 		const key = 'card:' + card.id;
 		if (startNow) openAndStart(key);
-		else if (popped) toTerminals({ type: 'open', key, start: false });
-		else openCardPane(key);
+		// A backlog card opens no pane by itself: the user is still adding cards.
+		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
 		$('#newError').textContent = err.message;
 	}
@@ -3143,7 +4026,6 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 
 setLang(LANG);
 applyPanel();
-loadVersion();
 refresh();
 setInterval(refresh, POLL_MS);
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
