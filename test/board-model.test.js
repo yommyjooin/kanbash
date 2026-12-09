@@ -163,3 +163,30 @@ test('CR-28: a failed `claude agents` call keeps the last Claude cards', { skip 
 	assert.ok(x.cards.some((c) => c.sessionId === SID && c.name === 'kept'), 'the card stays');
 	assert.deepEqual(x.failed, ['claude']);
 });
+
+test('CR-26: hosted tasks in one folder: a stored session is never taken by another task; no match on update time', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const home = tmp('kanbash-home-');
+	const S0 = 'dddddddd-0000-4000-8000-000000000000';
+	const S1 = 'dddddddd-0000-4000-8000-000000000001';
+	const S2 = 'dddddddd-0000-4000-8000-000000000002';
+	const task = (id, ago, sessionId) => ({ id, title: `task ${id}`, cwd: dir, createdAt: iso(ago), options: { agent: 'codex' }, spec: { goal: id }, hosted: { name: `kb-${id}`, via: 'board', at: iso(ago) }, ...(sessionId ? { sessionId } : {}) });
+	fs.mkdirSync(path.join(home, '.claude-board'), { recursive: true });
+	fs.writeFileSync(path.join(home, '.claude-board', 'board.json'), JSON.stringify({ cards: [task('t1', 60000), task('t2', 30000, S2)] }));
+	const meta = (id, at) => ({ timestamp: iso(1000), type: 'session_meta', payload: { id, cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli', ...(at === null ? {} : { timestamp: iso(at) }) } });
+	const user = { timestamp: iso(500), type: 'event_msg', payload: { type: 'user_message', message: 'go' } };
+	fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+	codexRollout(path.join(home, '.codex'), S0, [meta(S0, null), user]); // an older session with no start time, written just now
+	codexRollout(path.join(home, '.codex'), S2, [meta(S2, 25000), user]);
+	const b = await startBoard({ CLAUDE_BOARD_TMUX: '' }, { home });
+	t.after(() => b.stop());
+	const boardCard = (x, id) => x.cards.find((c) => c.hosted && c.hosted.boardCard === id && c.kind === 'hosted');
+	let x = (await b.req('GET', '/api/board')).body;
+	assert.equal((boardCard(x, 't2') || {}).sessionId, S2, 't2 keeps its stored session');
+	assert.equal(boardCard(x, 't1'), undefined, 't1 takes neither S2 nor the older S0');
+	assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.claude-board', 'board.json'), 'utf8')).cards.find((c) => c.id === 't1').sessionId, undefined, 'nothing stored for t1');
+	codexRollout(b.codexHome, S1, [meta(S1, 20000), user]);
+	x = await until(b, (x) => boardCard(x, 't1'), 't1 never joined its own session');
+	assert.equal(boardCard(x, 't1').sessionId, S1);
+	assert.equal(boardCard(x, 't2').sessionId, S2);
+});

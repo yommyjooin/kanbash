@@ -119,6 +119,19 @@ function board() {
 			});
 	return again;
 }
+// card key -> when this board first listed it (ms); 0 for cards of its first build, whose start it cannot tell.
+const firstSeen = new Map();
+let seenOnce = false;
+function noteFirstSeen(cards) {
+	for (const c of cards) if (!firstSeen.has(c.key)) firstSeen.set(c.key, seenOnce ? Date.now() : 0);
+	seenOnce = true;
+	if (firstSeen.size > 5000) firstSeen.delete(firstSeen.keys().next().value);
+}
+/**
+ * When a session started, for matching a hosted task to it: its own start time, else (Antigravity gives none) when the
+ * board first listed it. Never its update time: an older session that is still written would match (CR-26).
+ */
+const startOf = (x) => (x.startedAt ? Date.parse(x.startedAt) : firstSeen.get(x.key) || NaN);
 async function buildBoard() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
@@ -151,26 +164,19 @@ async function buildBoard() {
 	}
 	// Phase 2b: a hosted task becomes one card with the agent session it started: the session id once known
 	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
+	// Two passes (CR-26): every stored session id is claimed first, so a task still looking for its session never takes
+	// one that a later task already holds.
 	const running = await hosted.list().catch(() => ({}));
 	const linked = new Set();
-	const claimed = new Set();
 	const unlinked = new Map(); // board card id -> hosted view, for a task whose session has not shown yet
-	for (const bc of s.cards) {
-		if (!bc.hosted) continue;
+	const tasks = s.cards.filter((bc) => bc.hosted);
+	const claimed = new Set(tasks.filter((bc) => bc.sessionId).map((bc) => `${agentOf(bc)}:${bc.sessionId}`));
+	noteFirstSeen(live.cards);
+	const link = (bc, c) => {
 		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
-		const agentCards = live.cards.filter((x) => x.agent === agentOf(bc) && !claimed.has(x.key));
-		const c =
-			(bc.sessionId && agentCards.find((x) => x.sessionId === bc.sessionId)) ||
-			(!bc.sessionId &&
-				agentCards
-					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
-					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
-		if (!c) {
-			unlinked.set(bc.id, h);
-			continue;
-		}
+		if (!c) return unlinked.set(bc.id, h);
 		if (!bc.sessionId) store.patchCard(bc.id, { sessionId: c.sessionId });
-		claimed.add(c.key);
+		claimed.add(`${c.agent}:${c.sessionId}`);
 		linked.add(bc.id);
 		Object.assign(c, { hosted: h, boardCard: bc.id, name: bc.title, title: bc.title, kind: 'hosted', live: h.alive, worktree: c.worktree || (bc.worktree ? { name: path.basename(bc.worktree.path), path: bc.worktree.path, branch: bc.worktree.branch, originalCwd: bc.cwd } : null) });
 		if (!c.spec) c.spec = bc.spec;
@@ -178,6 +184,15 @@ async function buildBoard() {
 		if (h.alive && c.column === 'done') c.column = 'idle';
 		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
 		if (c.restColumn) c.restColumn = h.alive ? (c.restColumn === 'done' ? 'idle' : c.restColumn) : 'done';
+	};
+	for (const bc of tasks) if (bc.sessionId) link(bc, live.cards.find((x) => x.agent === agentOf(bc) && x.sessionId === bc.sessionId && !x.hosted));
+	for (const bc of tasks) {
+		if (bc.sessionId) continue;
+		const after = Date.parse(bc.hosted.at) - 15000;
+		const c = live.cards
+			.filter((x) => x.agent === agentOf(bc) && x.sessionId && !claimed.has(`${x.agent}:${x.sessionId}`) && x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && startOf(x) >= after)
+			.sort((a, b) => startOf(a) - startOf(b))[0];
+		link(bc, c);
 	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
