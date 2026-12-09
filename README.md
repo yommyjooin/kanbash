@@ -609,6 +609,7 @@ Safety rules:
 3. A command runs by itself only when you allowed its exact text. A new or changed text asks first: Allow once, Always allow or Skip.
 4. The start command asks in the pane. A check asks on the card, in the drawer and in In Review. A cleanup command that is not allowed is skipped, and Remove says so.
 5. A command runs with your login shell and environment. At the time limit the board stops the command and its child processes.
+   When the board stops, it stops its running commands too. After a crash, the next start stops a command that still runs and marks the run failed (`restart`). A start command that waited for your answer in a pane closes as skipped (`restart`).
 6. Output goes to `<data folder>/runs/<run id>.log` (owner-only, at most 1 MB, the end is kept). The board keeps the last 200 runs.
 7. One command runs at a time per task and moment.
 

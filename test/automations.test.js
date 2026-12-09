@@ -104,6 +104,75 @@ test('runner: the log is 0600 and keeps its last 1 MB; bad commands are refused'
 	assert.equal(store.load().runs.length <= 200, true);
 });
 
+// CR-10: a command outlives neither the board's exit nor its crash; only groups the board started are stopped.
+const ROOT = path.join(__dirname, '..');
+/** A node one-liner that writes its pid to file and waits; the board's command runs it under a shell. */
+const sleeper = (file) => `${node(`require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setTimeout(() => {}, 30000)`)}; echo never`;
+const isAlive = (pid) => {
+	try {
+		return process.kill(pid, 0), true;
+	} catch {
+		return false;
+	}
+};
+/** A separate board process (CLAUDE_BOARD_DIR = DATA) that runs one command; withInit: it also ran init(), as server.js does. */
+function otherBoard(cmd, cardKey, withInit) {
+	const code = `const a = require(${JSON.stringify(path.join(ROOT, 'lib', 'automations'))});
+${withInit ? "a.init(); process.on('SIGTERM', () => process.exit(0));" : ''}
+a.setEnabled(true); a.allow(${JSON.stringify(cmd)});
+a.exec(a.begin({ cardKey: ${JSON.stringify(cardKey)}, trigger: 'review', cmd: ${JSON.stringify(cmd)}, cwd: ${JSON.stringify(DATA)} }).run);`;
+	return require('child_process').spawn(process.execPath, ['-e', code], { stdio: 'ignore' });
+}
+const runsOf = (key) => store.load().runs.filter((r) => r.cardKey === key);
+async function grandchild(file) {
+	for (let i = 0; i < 50 && !fs.existsSync(file); i++) await wait(100);
+	return Number(fs.readFileSync(file, 'utf8'));
+}
+
+test('runner: a crashed board leaves its command running; the next init() stops it and closes the run (CR-10)', { skip }, async () => {
+	const pidFile = path.join(DATA, 'crash.pid');
+	const cmd = sleeper(pidFile);
+	const other = otherBoard(cmd, 'card:crash', false);
+	const pid = await grandchild(pidFile);
+	const run = runsOf('card:crash')[0];
+	assert.ok(Number.isInteger(run.pid), 'the run keeps the pid of its command');
+	other.kill('SIGKILL');
+	await new Promise((r) => other.on('exit', r));
+	await wait(200);
+	assert.ok(isAlive(pid), 'a detached command outlives a crash');
+	automations.init();
+	await wait(500);
+	assert.ok(!isAlive(pid), 'init() stopped the group');
+	assert.deepEqual([runsOf('card:crash')[0].state, runsOf('card:crash')[0].note], ['fail', 'restart']);
+});
+
+test('runner: a board that exits stops the commands it runs (CR-10)', { skip }, async () => {
+	const pidFile = path.join(DATA, 'exit.pid');
+	const other = otherBoard(sleeper(pidFile), 'card:exit', true);
+	const pid = await grandchild(pidFile);
+	other.kill('SIGTERM');
+	await new Promise((r) => other.on('exit', r));
+	await wait(300);
+	assert.ok(!isAlive(pid), 'the group went with the board');
+});
+
+test('runner: init() leaves a pid it did not start alone; a pane-waiting run closes as skipped (CR-10)', { skip }, async (t) => {
+	const stranger = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: 'ignore' });
+	t.after(() => stranger.kill());
+	await wait(200);
+	const base = { cardKey: 'card:x', boardCard: 'x', trigger: 'start', cmd: 'true', cwd: DATA, endedAt: null, exit: null };
+	store.saveRun({ ...base, id: 'aaaaaaaaaa01', state: 'running', pid: stranger.pid, startedAt: iso(3600000), at: iso(3600000) });
+	store.saveRun({ ...base, id: 'aaaaaaaaaa02', state: 'waiting', ctx: { pane: true }, at: iso() });
+	store.saveRun({ ...base, id: 'aaaaaaaaaa03', cardKey: 'card:y', boardCard: 'y', trigger: 'review', state: 'waiting', ctx: null, at: iso() });
+	automations.init();
+	await wait(300);
+	assert.ok(isAlive(stranger.pid), 'a reused pid is never killed');
+	const by = (id) => automations.getRun(id);
+	assert.deepEqual([by('aaaaaaaaaa01').state, by('aaaaaaaaaa01').note], ['fail', 'restart']);
+	assert.deepEqual([by('aaaaaaaaaa02').state, by('aaaaaaaaaa02').note], ['skipped', 'restart']);
+	assert.equal(by('aaaaaaaaaa03').state, 'waiting', 'a check that waits on the card still waits');
+});
+
 // ---------- the board ----------
 /** A pane that answers the board's choices with answer(kind) and closes when until matches. Returns { out, choices }. */
 function pane(b, q, until, answer = () => null) {
