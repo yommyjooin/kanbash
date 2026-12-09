@@ -509,3 +509,17 @@ test('i18n KO: one word for editing, plain terms for transcript and snapshots (U
 	assert.equal(I18N.ko['snap.clear'], '스냅샷 비우기');
 	assert.match(I18N.ko['newTask.worktree'], /worktree/, 'worktree terms stay (Gini, 2026-12-10)');
 });
+
+test('muted text (--fg-3) reaches 4.5:1 on every surface, light and dark (UX16)', () => {
+	const css = read('style.css');
+	const lum = (h) => {
+		const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+		return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+	};
+	const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+	const dark = css.indexOf('@media (prefers-color-scheme: dark)');
+	for (const block of [css.slice(0, dark), css.slice(dark)]) {
+		const v = (name) => block.match(new RegExp(`--${name}: (#[0-9a-f]{6});`))[1];
+		for (const bg of ['bg', 'surface', 'surface-2']) assert.ok(ratio(v('fg-3'), v(bg)) >= 4.5, `--fg-3 on --${bg}: ${ratio(v('fg-3'), v(bg)).toFixed(2)}`);
+	}
+});
