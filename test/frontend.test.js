@@ -295,3 +295,22 @@ test('arm: a two-click button disarms after ARM_MS or on blur and gets its label
 	fire();
 	assert.equal(c.textContent, 'Confirm', 'a running button keeps its state');
 });
+
+test('pollTick: a hidden tab skips the poll, unless notifications are on and HIDDEN_POLL_MS passed (CR-19)', () => {
+	let n = 0;
+	let now = 100000;
+	const ctx = sandbox('app.js', ['pollTick'], { document: { hidden: false }, notifyOn: false, lastPoll: 0, HIDDEN_POLL_MS: 30000, refresh: () => n++, Date: { now: () => now } });
+	ctx.__fns.pollTick();
+	assert.equal(n, 1, 'a visible tab polls');
+	ctx.document.hidden = true;
+	ctx.__fns.pollTick();
+	assert.equal(n, 1, 'a hidden tab does not');
+	ctx.notifyOn = true;
+	now += 4000;
+	ctx.__fns.pollTick();
+	assert.equal(n, 1, 'with notifications: not before HIDDEN_POLL_MS');
+	now += 30000;
+	ctx.__fns.pollTick();
+	assert.equal(n, 2, 'with notifications: once per HIDDEN_POLL_MS');
+	assert.match(read('app.js'), /addEventListener\('visibilitychange', \(\) => document\.hidden \|\| refresh\(\)\)/, 'a tab that shows again refreshes at once');
+});

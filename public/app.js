@@ -5027,7 +5027,17 @@ setLang(LANG);
 applyPanel();
 refresh();
 loadTemplates();
-setInterval(refresh, POLL_MS);
+// Hidden tabs skip the poll (CR-19); hook events still refresh them over the stream below. With notifications on, a
+// hidden tab still polls every HIDDEN_POLL_MS, so a new In Review item still notifies without hooks.
+const HIDDEN_POLL_MS = 30000;
+let lastPoll = 0;
+function pollTick() {
+	if (document.hidden && !(notifyOn && Date.now() - lastPoll >= HIDDEN_POLL_MS)) return;
+	lastPoll = Date.now();
+	refresh();
+}
+setInterval(pollTick, POLL_MS);
+document.addEventListener('visibilitychange', () => document.hidden || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
 if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
 

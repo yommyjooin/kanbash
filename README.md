@@ -687,6 +687,6 @@ The zip holds the committed files only (`git archive HEAD`): no `node_modules`, 
 
 - An interactive session running in another terminal window cannot be mirrored. Its card shows status, transcript data and the copy option.
 - Hangul in the terminal shows small gaps when no Korean monospace font (e.g. D2Coding) is installed.
-- Status refreshes every 4 s by polling.
+- Status refreshes every 4 s by polling while the page is visible. A hidden tab waits for hook events, or polls every 30 s when notifications are on. It refreshes at once when it shows again.
 - Windows: untested. node-pty and the claude CLI paths are handled, but whether Claude Code's background sessions (`--bg`, `attach`, `agents`) behave the same there is unknown.
 - Linux: tested in a container (install, start, terminals). Session-to-session messages rely on Claude Code's own sockets, which were observed on macOS only.
