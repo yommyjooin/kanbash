@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { repo, iso, jsonl, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
+const { repo, iso, tmp, jsonl, claudeTranscript, codexRollout, startBoard, request } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 const SID = '33333333-4444-4555-8666-777777777777';
@@ -147,4 +147,19 @@ test('CR-27: an approved request leaves In Review once the session works after i
 	c = (await b.req('GET', '/api/board')).body.cards.find((x) => x.sessionId === SID);
 	assert.equal(c.column, 'working');
 	assert.ok(!c.needs.some((n) => n.kind === 'approval'));
+});
+
+test('CR-28: a failed `claude agents` call keeps the last Claude cards', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const list = path.join(tmp(), 'agents.json');
+	fs.writeFileSync(list, JSON.stringify([{ sessionId: SID, cwd: dir, state: 'idle', status: 'idle', name: 'kept', startedAt: Date.now() - 60000 }]));
+	const b = await startBoard({ FAKE_CLAUDE_AGENTS_FILE: list });
+	t.after(() => b.stop());
+	let x = (await b.req('GET', '/api/board')).body;
+	assert.ok(x.cards.some((c) => c.sessionId === SID));
+	fs.writeFileSync(list, 'FAIL');
+	x = (await b.req('GET', '/api/board')).body;
+	assert.ok(x.error, 'the failure shows');
+	assert.ok(x.cards.some((c) => c.sessionId === SID && c.name === 'kept'), 'the card stays');
+	assert.deepEqual(x.failed, ['claude']);
 });

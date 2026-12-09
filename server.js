@@ -122,16 +122,20 @@ function board() {
 async function buildBoard() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
+	// Agents whose source failed in this build: their missing cards are not "gone" (CR-28, lib/turns.js expiry).
+	live.failed = live.error ? ['claude'] : [];
 	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
 	try {
 		live.cards.push(...codex.listCards());
 	} catch (e) {
+		live.failed.push('codex');
 		console.error('codex provider:', e.message);
 	}
 	for (const p of Object.values(OBSERVED)) {
 		try {
 			live.cards.push(...(await p.listCards()));
 		} catch (e) {
+			live.failed.push(p.id);
 			console.error(`${p.id} provider:`, e.message);
 		}
 	}
@@ -2218,7 +2222,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process
 takeLock().then(
 	() => {
 		// Turns are watched even with no board page open; the card list then refreshes here every 10 s.
-		turns.start(() => lastBoard.cards);
+		turns.start(() => lastBoard.cards, () => lastBoard.failed || []);
 		setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 		server.listen(PORT, HOST);
 	},
