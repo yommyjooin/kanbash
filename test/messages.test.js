@@ -27,12 +27,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  * process with Claude Code's sessions/<pid>.json for the given session, and CLAUDE_CODE_SESSION_ID for the shim.
  */
 const codexClient = (t, data, locks) => agentClient(t, data, 'codex', locks);
-function claudeClient(t, b, data, session, fileSession = session) {
+function claudeClient(t, b, data, session, fileSession = session, extra = {}) {
 	const c = agentClient(t, data, 'claude', [], { CLAUDE_CODE_SESSION_ID: session });
 	fs.mkdirSync(path.join(b.claudeDir, 'sessions'), { recursive: true });
-	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${c.pid}.json`), JSON.stringify({ pid: c.pid, sessionId: fileSession }));
+	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${c.pid}.json`), JSON.stringify({ pid: c.pid, sessionId: fileSession, ...extra }));
 	return c;
 }
+/** A process's start time as Claude Code writes procStart: `ps -o lstart=` in UTC. */
+const procStart = (pid) => require('child_process').execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, encoding: 'utf8' }).trim();
 function agentClient(t, data, agent, locks, env = {}) {
 	let bin = process.execPath;
 	if (agent === 'codex') {
@@ -130,15 +132,23 @@ test('/mcp security: agent token only, no browser, identity from the calling pro
 	// Review R7: the claim is checked against the calling process and its parents, found from the connection.
 	const refused = async (claim) => {
 		const r = await call(claim, 'list_sessions');
-		return r.status === 403 ? r.error.data : r.isError ? r.code : 'accepted';
+		if (r.status === 403) return r.error.data;
+		if (r.isError) return r.code;
+		return 'as ' + r.sessions.find((x) => x.you).session;
 	};
 	// Claude (C16, 2026-12-09): the nearest process above the caller with Claude Code's sessions/<pid>.json names it.
-	assert.equal(await refused({ agent: 'claude' }), 'no-session');
-	assert.equal(await refused({ agent: 'claude', session: B }), 'bad-claim', "Claude Code's own session file names another session");
+	// The claim is a hint only (CR-33): a missing or stale session id (after /clear or /resume) does not decide.
+	assert.equal(await refused({ agent: 'claude' }), 'as ' + A, 'no session id in the claim: the process names A');
+	assert.equal(await refused({ agent: 'claude', session: B }), 'as ' + A, 'a claim for B under the process of A is A');
 	assert.equal(await refused(claudeClient(t, b, data, A)), 'bad-claim', 'the card knows another pid for A');
-	assert.equal(await refused(claudeClient(t, b, data, B, null)), 'bad-claim', 'a file without a session id counts as none; the walk goes on to A');
+	assert.equal(await refused(claudeClient(t, b, data, B, null)), 'as ' + A, 'a file without a session id counts as none; the walk goes on to A');
 	assert.equal(await refused(claudeClient(t, b, data, '99999999-9999-4999-8999-999999999999')), 'not-on-board');
-	assert.equal(await refused(as.b), 'accepted', 'the nearest file wins: B under the process of A is B');
+	assert.equal(await refused(as.b), 'as ' + B, 'the nearest file wins: B under the process of A is B');
+	// CR-36: a file whose procStart is not its pid's start time was left by a dead process; the walk goes on.
+	assert.equal(await refused(claudeClient(t, b, data, B, B, { procStart: 'Mon Jan  1 00:00:00 2001' })), 'as ' + A, 'a reused pid');
+	const own = claudeClient(t, b, data, B);
+	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${own.pid}.json`), JSON.stringify({ pid: own.pid, sessionId: B, procStart: procStart(own.pid) }));
+	assert.equal(await refused(own), 'as ' + B, 'a matching procStart');
 	fs.renameSync(ownFile, ownFile + '.off');
 	assert.equal(await refused({ agent: 'claude', session: A }), 'not-claude', 'no Claude Code process above the caller');
 	fs.renameSync(ownFile + '.off', ownFile);
@@ -239,7 +249,7 @@ function shim(args, env, lines, want) {
 }
 
 test('stdio shim: answers MCP itself, forwards tool calls with the derived identity', { skip }, async (t) => {
-	const { b, data, as } = await setup(t);
+	const { b, data, as, ownFile } = await setup(t);
 	const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
 	const lines = [init, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_sessions', arguments: {} } }];
 
@@ -260,10 +270,15 @@ test('stdio shim: answers MCP itself, forwards tool calls with the derived ident
 	const res = await as.c.call('list_sessions');
 	assert.ok(res.result.structuredContent.sessions.find((s) => s.session === `codex:${C}` && s.you), JSON.stringify(res));
 
-	// The model reads a refused identity as a tool error, not a broken server.
+	// CR-33: after /clear the shim's session id is stale; the process above it still names the session (A here).
 	out = await shim(['claude', '--dir', data], { CLAUDE_CODE_SESSION_ID: '99999999-9999-4999-8999-999999999999' }, [lines[3]], 1);
+	assert.ok(out[0].result.structuredContent.sessions.find((s) => s.session === A && s.you), JSON.stringify(out[0]));
+	// The model reads a refused identity as a tool error, not a broken server.
+	fs.renameSync(ownFile, ownFile + '.off');
+	out = await shim(['claude', '--dir', data], { CLAUDE_CODE_SESSION_ID: A }, [lines[3]], 1);
+	fs.renameSync(ownFile + '.off', ownFile);
 	assert.equal(out[0].result.isError, true);
-	assert.equal(out[0].result.structuredContent.code, 'bad-claim');
+	assert.equal(out[0].result.structuredContent.code, 'not-claude');
 
 	// No board: initialize and tools/list still answer, so the agent keeps the server; a call says the board is down.
 	const empty = path.join(b.home, 'no-board');

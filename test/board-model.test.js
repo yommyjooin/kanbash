@@ -81,3 +81,26 @@ test('CR-29: a Codex turn_aborted ends the turn', { skip }, async (t) => {
 	const det = (await b.req('GET', `/api/cards/${encodeURIComponent(key)}/detail`)).body;
 	assert.equal(det.timeline[0].state, 'turn aborted');
 });
+
+test('CR-36: a sessions file whose procStart is not its pid start time makes the pid not live', { skip }, async (t) => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	const child = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+	t.after(() => child.kill());
+	const OK = '66666666-6666-4666-8666-666666666666';
+	const lstart = (pid) => require('child_process').execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, encoding: 'utf8' }).trim();
+	const b = await startBoard({
+		FAKE_CLAUDE_AGENTS: JSON.stringify([
+			{ sessionId: SID, cwd: dir, state: 'idle', status: 'idle', name: 'reused', startedAt: Date.now() - 60000, pid: process.pid },
+			{ sessionId: OK, cwd: dir, state: 'idle', status: 'idle', name: 'own', startedAt: Date.now() - 60000, pid: child.pid },
+		]),
+	});
+	t.after(() => b.stop());
+	const sessions = path.join(b.claudeDir, 'sessions');
+	fs.mkdirSync(sessions, { recursive: true });
+	fs.writeFileSync(path.join(sessions, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SID, procStart: 'Mon Jan  1 00:00:00 2001' }));
+	fs.writeFileSync(path.join(sessions, `${child.pid}.json`), JSON.stringify({ pid: child.pid, sessionId: OK, procStart: lstart(child.pid) }));
+	const x = (await b.req('GET', '/api/board')).body;
+	const by = (s) => x.cards.find((c) => c.sessionId === s);
+	assert.deepEqual([by(SID).live, by(SID).column], [false, 'done'], 'the pid now runs another process');
+	assert.deepEqual([by(OK).live, by(OK).column], [true, 'idle']);
+});

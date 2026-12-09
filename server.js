@@ -793,8 +793,9 @@ const missed = new Map(); // session id -> time of a rebuild that did not find i
 /**
  * The calling session's card: { card } or { error, code }. The board finds the process at the other end of the
  * connection and its parent chain (lib/peer.js, review R7), then checks the shim's claim against it:
- * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json is the Claude
- *   process; that file names the session, and must agree with CLAUDE_CODE_SESSION_ID. A card's known pid must match.
+ * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json (with its
+ *   procStart, when given, matching the live process) is the Claude process; that file names the session. The
+ *   claim's CLAUDE_CODE_SESSION_ID is a hint only (CR-33). A card's known pid must match.
  *   Claude Code gives MCP servers no CLAUDE_PID (C16, 2026-12-09): the variable only reaches a server when Claude
  *   itself runs inside another Claude, and then it names the outer one.
  * - Codex: the nearest process named codex in the chain must hold exactly one thread-writer lock. The walk stops at
@@ -806,8 +807,6 @@ async function identify(req) {
 		c = JSON.parse(String(req.headers['x-kanbash-claim'] || ''));
 	} catch {}
 	if (!c || typeof c !== 'object' || !['claude', 'codex'].includes(c.agent)) return { error: 'The call has no session claim. Connect through scripts/mcp-stdio.js.', code: 'no-claim' };
-	if (c.agent === 'claude' && !/^[\w-]{8,100}$/.test(String(c.session || '')))
-		return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
 	const client = await peerProc.clientPid(req.socket.remotePort);
 	if (client.error)
 		return client.error === 'unsupported'
@@ -823,9 +822,12 @@ async function identify(req) {
 	let session;
 	let ownerPid = null;
 	if (c.agent === 'claude') {
-		const own = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).find((x) => x.file);
+		const files = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).filter((x) => x.file);
+		// A file whose procStart is not its pid's start time was left by a dead process; that pid now runs another (CR-36).
+		const starts = await peerProc.startTimes(files.filter((x) => x.file.procStart).map((x) => x.pid));
+		const own = files.find((x) => !x.file.procStart || peerProc.sameStart(x.file.procStart, starts.get(x.pid)) !== false);
 		if (!own) return { error: 'No Claude Code process above the caller.', code: 'not-claude' };
-		if (own.file.sessionId !== c.session) return { error: 'The session id does not belong to the Claude Code process above the caller.', code: 'bad-claim' };
+		// The process decides, the claim is a hint (CR-33): after /clear or /resume the shim still sends the old id.
 		session = own.file.sessionId;
 		ownerPid = own.pid;
 	} else {
