@@ -17,6 +17,7 @@ const A = '11111111-aaaa-4aaa-8aaa-111111111111';
 const B = '22222222-bbbb-4bbb-8bbb-222222222222';
 const C = '01a254d4-84f0-7c53-9cfc-f16f2fe0dc0c';
 const D = '01a254d4-84f0-7c53-9cfc-f16f2fe0dd0d';
+const E = '33333333-cccc-4ccc-8ccc-333333333333';
 const SHIM = path.join(ROOT, 'scripts', 'mcp-stdio.js');
 const HOLDER = path.join(__dirname, 'fixtures', 'agent-holder.js');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,12 +28,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  * process with Claude Code's sessions/<pid>.json for the given session, and CLAUDE_CODE_SESSION_ID for the shim.
  */
 const codexClient = (t, data, locks) => agentClient(t, data, 'codex', locks);
-function claudeClient(t, b, data, session, fileSession = session) {
+function claudeClient(t, b, data, session, fileSession = session, extra = {}) {
 	const c = agentClient(t, data, 'claude', [], { CLAUDE_CODE_SESSION_ID: session });
 	fs.mkdirSync(path.join(b.claudeDir, 'sessions'), { recursive: true });
-	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${c.pid}.json`), JSON.stringify({ pid: c.pid, sessionId: fileSession }));
+	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${c.pid}.json`), JSON.stringify({ pid: c.pid, sessionId: fileSession, ...extra }));
 	return c;
 }
+/** A process's start time as Claude Code writes procStart: `ps -o lstart=` in UTC. */
+const procStart = (pid) => require('child_process').execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, encoding: 'utf8' }).trim();
 function agentClient(t, data, agent, locks, env = {}) {
 	let bin = process.execPath;
 	if (agent === 'codex') {
@@ -57,8 +60,9 @@ function agentClient(t, data, agent, locks, env = {}) {
 	return { pid: p.pid, send, call: (name, args = {}) => send({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) };
 }
 
-async function setup(t, env = {}) {
+async function setup(t, env = {}, opts = {}) {
 	const dir = repo({ 'a.txt': 'a\n' });
+	const cDir = opts.codexInOtherRepo ? repo({ 'c.txt': 'c\n' }) : dir;
 	const log = path.join(tmp(), 'bg.jsonl');
 	const b = await startBoard({
 		FAKE_CLAUDE_BG_LOG: log,
@@ -66,12 +70,13 @@ async function setup(t, env = {}) {
 		...env,
 		FAKE_CLAUDE_AGENTS: JSON.stringify([
 			{ sessionId: A, cwd: dir, state: 'idle', status: 'idle', name: 'alpha', startedAt: Date.now() - 60000, pid: process.pid },
-			{ sessionId: B, cwd: dir, state: 'idle', status: 'idle', name: 'beta', startedAt: Date.now() - 60000 },
+			{ sessionId: B, cwd: dir, state: 'working', status: 'busy', name: 'beta', startedAt: Date.now() - 60000 },
+			{ sessionId: E, cwd: dir, state: 'done', name: 'gamma', startedAt: Date.now() - 60000 },
 		]),
 	});
 	t.after(() => b.stop());
 	const data = path.join(b.home, '.kanbash');
-	codexRollout(b.codexHome, C, [{ timestamp: iso(5000), type: 'session_meta', payload: { id: C, timestamp: iso(5000), cwd: dir, cli_version: '8.8.8', originator: 'codex_cli_rs', source: 'cli' } }]);
+	codexRollout(b.codexHome, C, [{ timestamp: iso(5000), type: 'session_meta', payload: { id: C, timestamp: iso(5000), cwd: cDir, cli_version: '8.8.8', originator: 'codex_cli_rs', source: 'cli' } }]);
 	const locks = path.join(b.codexHome, 'thread-writer-locks');
 	fs.mkdirSync(locks);
 	const lock = (id) => (fs.writeFileSync(path.join(locks, `${id}.lock`), ''), path.join(locks, `${id}.lock`));
@@ -129,15 +134,23 @@ test('/mcp security: agent token only, no browser, identity from the calling pro
 	// Review R7: the claim is checked against the calling process and its parents, found from the connection.
 	const refused = async (claim) => {
 		const r = await call(claim, 'list_sessions');
-		return r.status === 403 ? r.error.data : r.isError ? r.code : 'accepted';
+		if (r.status === 403) return r.error.data;
+		if (r.isError) return r.code;
+		return 'as ' + r.sessions.find((x) => x.you).session;
 	};
 	// Claude (C16, 2026-12-09): the nearest process above the caller with Claude Code's sessions/<pid>.json names it.
-	assert.equal(await refused({ agent: 'claude' }), 'no-session');
-	assert.equal(await refused({ agent: 'claude', session: B }), 'bad-claim', "Claude Code's own session file names another session");
+	// The claim is a hint only (CR-33): a missing or stale session id (after /clear or /resume) does not decide.
+	assert.equal(await refused({ agent: 'claude' }), 'as ' + A, 'no session id in the claim: the process names A');
+	assert.equal(await refused({ agent: 'claude', session: B }), 'as ' + A, 'a claim for B under the process of A is A');
 	assert.equal(await refused(claudeClient(t, b, data, A)), 'bad-claim', 'the card knows another pid for A');
-	assert.equal(await refused(claudeClient(t, b, data, B, null)), 'bad-claim', 'a file without a session id counts as none; the walk goes on to A');
+	assert.equal(await refused(claudeClient(t, b, data, B, null)), 'as ' + A, 'a file without a session id counts as none; the walk goes on to A');
 	assert.equal(await refused(claudeClient(t, b, data, '99999999-9999-4999-8999-999999999999')), 'not-on-board');
-	assert.equal(await refused(as.b), 'accepted', 'the nearest file wins: B under the process of A is B');
+	assert.equal(await refused(as.b), 'as ' + B, 'the nearest file wins: B under the process of A is B');
+	// CR-36: a file whose procStart is not its pid's start time was left by a dead process; the walk goes on.
+	assert.equal(await refused(claudeClient(t, b, data, B, B, { procStart: 'Mon Jan  1 00:00:00 2001' })), 'as ' + A, 'a reused pid');
+	const own = claudeClient(t, b, data, B);
+	fs.writeFileSync(path.join(b.claudeDir, 'sessions', `${own.pid}.json`), JSON.stringify({ pid: own.pid, sessionId: B, procStart: procStart(own.pid) }));
+	assert.equal(await refused(own), 'as ' + B, 'a matching procStart');
 	fs.renameSync(ownFile, ownFile + '.off');
 	assert.equal(await refused({ agent: 'claude', session: A }), 'not-claude', 'no Claude Code process above the caller');
 	fs.renameSync(ownFile + '.off', ownFile);
@@ -188,7 +201,11 @@ test('messages: first contact waits for the user, envelope, block, rate limit, a
 	const over = await call(as.a, 'send_message', { to: B, text: 'too many' });
 	assert.equal(over.code, 'rate');
 	assert.equal((await call(as.a, 'send_message', { to: 'nobody', text: 'x' })).code, 'not-found');
-	assert.equal((await call(as.a, 'send_message', { to: A, text: 'me' })).code, 'bad-input');
+	// CR-12: targets that can never read are refused, so nothing waits for ever.
+	assert.equal((await call(as.a, 'send_message', { to: A, text: 'me' })).code, 'same-session');
+	const ended = await call(as.a, 'send_message', { to: E, text: 'are you there?' });
+	assert.equal(ended.code, 'cannot-read');
+	assert.match(ended.error, /ended/);
 
 	// ask_user: an In Review item; the answer goes to the asker only.
 	const q = await call(as.c, 'ask_user', { question: 'Which port?' });
@@ -238,7 +255,7 @@ function shim(args, env, lines, want) {
 }
 
 test('stdio shim: answers MCP itself, forwards tool calls with the derived identity', { skip }, async (t) => {
-	const { b, data, as } = await setup(t);
+	const { b, data, as, ownFile } = await setup(t);
 	const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } };
 	const lines = [init, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_sessions', arguments: {} } }];
 
@@ -259,10 +276,15 @@ test('stdio shim: answers MCP itself, forwards tool calls with the derived ident
 	const res = await as.c.call('list_sessions');
 	assert.ok(res.result.structuredContent.sessions.find((s) => s.session === `codex:${C}` && s.you), JSON.stringify(res));
 
-	// The model reads a refused identity as a tool error, not a broken server.
+	// CR-33: after /clear the shim's session id is stale; the process above it still names the session (A here).
 	out = await shim(['claude', '--dir', data], { CLAUDE_CODE_SESSION_ID: '99999999-9999-4999-8999-999999999999' }, [lines[3]], 1);
+	assert.ok(out[0].result.structuredContent.sessions.find((s) => s.session === A && s.you), JSON.stringify(out[0]));
+	// The model reads a refused identity as a tool error, not a broken server.
+	fs.renameSync(ownFile, ownFile + '.off');
+	out = await shim(['claude', '--dir', data], { CLAUDE_CODE_SESSION_ID: A }, [lines[3]], 1);
+	fs.renameSync(ownFile + '.off', ownFile);
 	assert.equal(out[0].result.isError, true);
-	assert.equal(out[0].result.structuredContent.code, 'bad-claim');
+	assert.equal(out[0].result.structuredContent.code, 'not-claude');
 
 	// No board: initialize and tools/list still answer, so the agent keeps the server; a call says the board is down.
 	const empty = path.join(b.home, 'no-board');
@@ -272,6 +294,14 @@ test('stdio shim: answers MCP itself, forwards tool calls with the derived ident
 	out = await shim(['codex', '--dir', empty], {}, lines, 3);
 	assert.equal(out[0].result.serverInfo.name, 'kanbash');
 	assert.equal(out[2].result.structuredContent.code, 'board-down');
+
+	// CR-38: a board that takes the call but does not answer in time is slow, not down.
+	const stalled = require('net').createServer(() => {});
+	await new Promise((r) => stalled.listen(0, '127.0.0.1', r));
+	t.after(() => stalled.close());
+	fs.writeFileSync(path.join(empty, 'port'), `${stalled.address().port}\n`);
+	out = await shim(['codex', '--dir', empty], { KANBASH_MCP_TIMEOUT_MS: '300' }, [lines[3]], 1);
+	assert.equal(out[0].result.structuredContent.code, 'board-slow');
 });
 
 test('Connect messages: the agent CLI writes its own config on the click; no token in the command (D1, S4)', { skip }, async (t) => {
@@ -392,13 +422,51 @@ test('messages store: trimming keeps open items; rekey moves a card\'s messages 
 	assert.equal(messages.noteOf('sess1').note, 'x');
 	assert.equal(messages.noteOf('job1'), null);
 
-	// R12: a file that cannot be read is kept aside, never overwritten.
+	// CR-12: take() with nothing to read does not write the file.
+	fs.rmSync(path.join(dir, 'messages.json'));
+	assert.deepEqual(messages.take('nobody'), []);
+	assert.ok(!fs.existsSync(path.join(dir, 'messages.json')), 'an empty read saves nothing');
+
+		// R12: a file that cannot be read is kept aside, never overwritten.
 	fs.writeFileSync(path.join(dir, 'messages.json'), '{not json');
 	messages.init(dir);
 	messages.setNote('p', 'working', 'n');
 	const aside = fs.readdirSync(dir).filter((f) => f.startsWith('messages.json.corrupt-'));
 	assert.equal(aside.length, 1);
 	assert.equal(fs.readFileSync(path.join(dir, aside[0]), 'utf8'), '{not json');
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('messages expire: held and unread after 7 days, open questions of gone sessions; dead pairs go (CR-12)', () => {
+	const dir = tmp();
+	const old = iso((messages.EXPIRE_DAYS + 1) * 86400000);
+	const fresh = iso(5000);
+	const m = (id, state, extra = {}) => ({ id, kind: 'message', from: 'p', fromName: 'p', to: 'q', toName: 'q', text: id, at: old, state, ...extra });
+	fs.writeFileSync(
+		path.join(dir, 'messages.json'),
+		JSON.stringify({
+			messages: [
+				m('held', 'held'),
+				m('unread', 'delivered'),
+				m('new', 'delivered', { at: fresh }),
+				m('askGone', 'open', { kind: 'ask', from: 'gone', to: 'user' }),
+				m('askHere', 'open', { kind: 'ask', from: 'p', to: 'user' }),
+			],
+			pairs: { 'p|q': 'allowed', 'p|z': 'allowed', 'x|y': 'blocked' },
+		}),
+	);
+	messages.init(dir);
+	assert.equal(messages.unread('q'), 2);
+	assert.equal(messages.expire(new Set(['p', 'q']), true), 2, 'a failed source: only age counts');
+	assert.equal(messages.expire(new Set(['p', 'q'])), 3);
+	const saved = JSON.parse(fs.readFileSync(path.join(dir, 'messages.json'), 'utf8'));
+	assert.deepEqual(Object.fromEntries(saved.messages.map((x) => [x.id, x.state])), { held: 'expired', unread: 'expired', new: 'delivered', askGone: 'expired', askHere: 'open' });
+	assert.deepEqual(Object.keys(saved.pairs), ['p|q'], 'pairs of sessions gone from the board and from every message go');
+	assert.equal(messages.unread('q'), 1, 'the index follows the change');
+	assert.equal(messages.itemsFor('p').length, 1);
+	const at = fs.statSync(path.join(dir, 'messages.json')).mtimeMs;
+	assert.equal(messages.expire(new Set(['p', 'q'])), 0);
+	assert.equal(fs.statSync(path.join(dir, 'messages.json')).mtimeMs, at, 'nothing changed: nothing saved');
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -410,4 +478,16 @@ test('a service PATH without /usr/sbin: the board still finds lsof for identity 
 	assert.ok(me.sessions.find((s) => s.session === A && s.you));
 	const cx = await call(as.c, 'list_sessions');
 	assert.ok(cx.sessions.find((s) => s.session === `codex:${C}` && s.you), JSON.stringify(cx));
+});
+
+test('U10: "Same repository only" hides other repositories from list_sessions and blocks messages to them', { skip }, async (t) => {
+	const { b, call, as } = await setup(t, {}, { codexInOtherRepo: true });
+	const names = async () => (await call(as.a, 'list_sessions')).sessions.map((x) => x.name);
+	assert.equal((await b.req('GET', '/api/settings')).body.sessionsScope, 'all', 'all is the default');
+	assert.ok((await names()).includes('Codex session'));
+	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'some' } })).status, 400);
+	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'repo' } })).body.sessionsScope, 'repo');
+	assert.deepEqual(await names(), ['alpha', 'beta'], 'the Codex session works in another repository');
+	assert.equal((await call(as.a, 'send_message', { to: `codex:${C}`, text: 'hi' })).code, 'other-repo');
+	assert.equal((await call(as.a, 'send_message', { to: B, text: 'hi' })).status, 'held', 'the same repository still works');
 });

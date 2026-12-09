@@ -35,6 +35,7 @@ function session(id, dir, o) {
 		o.reply.forEach((text, i) => rows.push(`insert into session_part values (${[id + '_a', id, i, 'text', JSON.stringify({ type: 'text', text })].map(q).join(', ')});`));
 		if (!o.busy) rows.push(`insert into session_message values (${[id + '_i', id, 'idle', 3, o.updated, JSON.stringify({ time: { created: o.updated }, outcome: o.outcome || 'succeeded' })].map(q).join(', ')});`);
 	}
+	if (o.answer) rows.push(`insert into session_message values (${[id + '_u2', id, 'user', 4, o.updated, JSON.stringify({ time: { created: o.updated }, text: o.answer })].map(q).join(', ')});`);
 	return rows.join('\n');
 }
 
@@ -75,27 +76,36 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 		session('ses_arch00000007', dir, { updated: now - 1000, prompt: 'archived', archived: now - 500 }),
 		session('ses_old000000008', dir, { updated: now - 40 * 86400000, prompt: 'too old' }),
 		session('ses_week00000009', dir, { updated: now - 2 * 86400000, prompt: 'two days ago', reply: ['done'] }),
+		session('ses_answ00000010', dir, { updated: now - 60000, prompt: 'deploy?', reply: ['needs input: which environment?'], answer: 'staging' }),
 	].join('\n');
 	execFileSync(sqlite, [path.join(data, 'opencode.db')], { input: sql });
 
-	// The shared server runs (this test process stands in for it): a busy session is In Progress however old its write.
-	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: process.pid }));
+	// The shared server runs and started before the run (pid 1 stands in for it): a busy session is In Progress
+	// however old its write.
+	const bootedAt = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', '1'], { env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, encoding: 'utf8' }).trim() + ' UTC');
+	const oldServer = bootedAt < now - 31 * 60000;
+	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: oldServer ? 1 : process.pid }));
 	let cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
 	const by = Object.fromEntries(cards.map((c) => [c.sessionId, c]));
-	assert.deepEqual(Object.keys(by).sort(), ['ses_busy00000002', 'ses_dead00000003', 'ses_done00000001', 'ses_fail00000005', 'ses_need00000004', 'ses_week00000009'], 'no sub-sessions, archived or old ones');
+	assert.deepEqual(Object.keys(by).sort(), ['ses_busy00000002', 'ses_dead00000003', 'ses_done00000001', 'ses_fail00000005', 'ses_need00000004', 'ses_answ00000010', 'ses_week00000009'].sort(), 'no sub-sessions, archived or old ones');
 	const done = by.ses_done00000001;
 	assert.deepEqual([done.key, done.kind, done.title, done.model, done.version, done.column], ['opencode:ses_done00000001', 'observed', 'Fix the port check', 'opencode/big-pickle', '2.4.6', 'idle']);
 	assert.equal(fs.realpathSync(done.cwd), fs.realpathSync(dir));
 	assert.equal(done.intent, 'fix the port check');
 	assert.equal(done.result, 'the port file is written');
-	assert.equal(by.ses_busy00000002.column, 'working');
+	if (oldServer) assert.equal(by.ses_busy00000002.column, 'working');
 	assert.equal(by.ses_need00000004.column, 'needs');
 	assert.equal(by.ses_need00000004.needs[0].text, 'which environment?');
+	assert.equal(by.ses_answ00000010.column, 'idle', 'CR-30: a newer user message answered the question');
 	assert.equal(by.ses_fail00000005.failed, 'failed');
 	assert.equal(by.ses_fail00000005.column, 'done');
 
 	// The server is gone: a "busy" row with no write for a while is a dead run, not work in progress.
 	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: 999999 }));
+	cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
+	assert.equal(cards.find((c) => c.sessionId === 'ses_dead00000003').column, 'idle');
+	// CR-32: a server runs, but it started after the run (this test process stands in for it): the run's server died.
+	fs.writeFileSync(path.join(state, 'service.json'), JSON.stringify({ url: 'http://127.0.0.1:1', pid: process.pid }));
 	cards = (await b.req('GET', '/api/board')).body.cards.filter((c) => c.agent === 'opencode');
 	assert.equal(cards.find((c) => c.sessionId === 'ses_dead00000003').column, 'idle');
 
@@ -120,6 +130,6 @@ test('opencode: sessions from opencode.db, columns from busy/idle and the server
 	assert.equal(inv.cli.version, '7.7.7');
 	assert.deepEqual(inv.auth, { signedIn: false, mode: null });
 	assert.equal(inv.seen[0].version, '2.4.6');
-	// Usage: in = input + cache, out = output + reasoning, per assistant message; three today, one two days ago.
-	assert.deepEqual([inv.usage.day, inv.usage.week, inv.usage.ready], [{ in: 330, out: 21 }, { in: 440, out: 28 }, true]);
+	// Usage: in = input + cache, out = output + reasoning, per assistant message; four today, one two days ago.
+	assert.deepEqual([inv.usage.day, inv.usage.week, inv.usage.ready], [{ in: 440, out: 28 }, { in: 550, out: 35 }, true]);
 });

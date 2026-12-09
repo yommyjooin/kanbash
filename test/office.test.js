@@ -1,5 +1,5 @@
 'use strict';
-// Phase G / G2: the office view ships with the page, and its pure parts (floor plan, pathfinding, bubbles) work.
+// Phase G / G2 / G3: the office view ships with the page, and its pure parts (floor plan, pathfinding, bubbles) work.
 // The drawing itself is checked in a browser (plan, Phase G2).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -92,14 +92,15 @@ test('office world: the user desk, In Review at the visitor queue, Done in the l
 	const spots = new Set(w.visitorSpots.map((s) => `${s.x},${s.y}`));
 	for (const c of cards) {
 		const tgt = w.targets.get(c.key);
-		if (c.column === 'needs') {
+		if (c.column === 'needs' && W.presents(c)) assert.equal(tgt.zone, 'present', `${c.key}: a result presents in the meeting room (G3)`);
+		else if (c.column === 'needs') {
 			assert.ok(spots.has(`${tgt.x},${tgt.y}`), `${c.key} waits at the user desk`);
 			assert.notDeepEqual(w.homes.get(c.key), tgt, 'and keeps its own desk to go back to');
 		} else if (c.column === 'done') assert.equal(tgt.zone, 'lounge');
 		else if (c.column === 'backlog') assert.ok(!w.targets.has(c.key), 'backlog cards are notes, not people');
 		else assert.equal(tgt.zone, 'desk');
 	}
-	assert.equal(w.waiting, 2);
+	assert.equal(w.waiting, 1, 'only the question waits at the desk');
 	// Questions come before result checks in the queue (the board's reviewRank).
 	const q = W.buildWorld([card('needs', 'a', { reviewRank: 1 }), card('needs', 'a', { reviewRank: 0 })]);
 	const order = [...q.targets.entries()].sort((x, y) => q.visitorSpots.indexOf(x[1]) - q.visitorSpots.indexOf(y[1])).map(([k]) => k);
@@ -180,4 +181,102 @@ test('office bubbles: name tags are fixed; bubbles move above them (G2)', () => 
 	const tag = { x: 40, y: 170, w: 120, h: 16 };
 	const [b] = W.placeBubbles([{ id: 'a', ax: 100, ay: 190, w: 80, h: 20, d: 1 }], { fixed: [tag] });
 	assert.ok(!W.overlaps(b, tag), 'the bubble clears the tag');
+});
+
+// ---------- G3: meeting room, cast, pets ----------
+const result = (repo, extra = {}) => card('needs', repo, { needs: [{ kind: 'result', text: 'shipped' }], reviewRank: 1, ...extra });
+const question = (repo) => card('needs', repo, { needs: [{ kind: 'question', text: 'which port?' }], reviewRank: 0 });
+
+test('office world: the meeting room never overlaps pods, the lounge or the reception, and keeps them in place (G3)', () => {
+	for (const n of [1, 4, 9]) {
+		const repos = Array.from({ length: n }, (_, i) => `repo${i}`);
+		const base = repos.flatMap((r) => [card('working', r), card('idle', r)]);
+		const rs = repos.flatMap((r) => [result(r), result(r)]);
+		// The same sessions, before they report: the floor plan must not change when the room fills.
+		const empty = W.buildWorld([...base, ...rs.map((c) => ({ ...c, column: 'idle', needs: [] }))]);
+		const full = W.buildWorld([...base, ...rs]);
+		const room = full.zones.find((z) => z.kind === 'meeting');
+		assert.ok(room, `${n} repositories: a meeting room`);
+		for (const z of full.zones.filter((q) => q !== room)) assert.ok(!W.overlaps(room, z), `${n} repositories: the room does not overlap the ${z.kind}`);
+		// A full room moves nothing: the same floor plan as with no result.
+		assert.deepEqual(
+			full.pods.map((p) => [p.x, p.y]),
+			empty.pods.map((p) => [p.x, p.y]),
+		);
+		assert.deepEqual([full.lounge.x, full.lounge.y, full.cols, full.rows], [empty.lounge.x, empty.lounge.y, empty.cols, empty.rows]);
+		assert.ok(W.isSolid(full, full.meeting.screen.x, full.meeting.screen.y), 'the screen is on a wall');
+		for (const s of [full.meeting.spot, ...full.meeting.seats]) assert.ok(!W.isSolid(full, s.x, s.y), 'the presenter spot and the seats are open');
+		assert.equal(full.meeting.seats.length, W.MEET_SEATS);
+	}
+});
+
+test('office world: results present oldest first, six sit, the rest are "+N"; questions still visit (G3)', () => {
+	const rs = Array.from({ length: 9 }, () => result('alpha'));
+	const q = question('alpha');
+	const w = W.buildWorld([card('working', 'alpha'), ...[...rs].reverse(), q]);
+	const m = w.meeting;
+	assert.equal(m.count, 9);
+	assert.equal(m.presenter, rs[0].key, 'the oldest result is at the screen');
+	assert.deepEqual(m.queue, rs.slice(0, 1 + W.MEET_SEATS).map((c) => c.key), 'the next six sit in order');
+	assert.equal(m.more, 2, 'more than the seats: "+2"');
+	assert.deepEqual(w.targets.get(rs[0].key), m.spot);
+	rs.slice(1, 7).forEach((c, i) => assert.deepEqual(w.targets.get(c.key), m.seats[i]));
+	const inRoom = new Set([m.spot, ...m.seats].map((s) => `${s.x},${s.y}`));
+	for (const c of rs.slice(7)) {
+		const tgt = w.targets.get(c.key);
+		assert.ok(!tgt || !inRoom.has(`${tgt.x},${tgt.y}`), 'the rest stay at home (or, with no desk, are counted on the pod)');
+	}
+	assert.equal(w.waiting, 1);
+	assert.ok(w.visitorSpots.some((s) => s.x === w.targets.get(q.key).x && s.y === w.targets.get(q.key).y), 'a question still visits the user desk');
+	// A card with a question and a result is a question; an Ask review card presents like any result.
+	assert.equal(W.presents(card('needs', 'a', { needs: [{ kind: 'result', text: 'r' }, { kind: 'question', text: 'q' }] })), false);
+	assert.equal(W.presents(card('needs', 'a', { needs: [{ kind: 'approval', text: 'Bash' }] })), false);
+	const ask = result('alpha', { askedFrom: 'claude:x' });
+	assert.equal(W.buildWorld([ask]).meeting.presenter, ask.key);
+	// Reviewed: the presenter leaves for its desk and the next one steps up.
+	const three = [result('beta'), result('beta'), result('beta')];
+	const before = W.buildWorld(three);
+	assert.equal(before.meeting.presenter, three[0].key);
+	const after = W.buildWorld([{ ...three[0], column: 'idle', needs: [] }, three[1], three[2]]);
+	assert.equal(after.meeting.presenter, three[1].key);
+	assert.deepEqual(after.targets.get(three[2].key), after.meeting.seats[0]);
+	assert.equal(after.targets.get(three[0].key).zone, 'desk');
+	// No result: an empty room.
+	assert.equal(W.buildWorld(sample().filter((c) => !W.presents(c))).meeting.presenter, null);
+});
+
+test('office world: a walkable way from the user desk to the room, its seats and its screen (G3)', () => {
+	const w = W.buildWorld([...sample(), result('beta'), result('gamma')]);
+	for (const to of [w.meeting.spot, ...w.meeting.seats, W.nearestOpen(w, 4, 11)]) {
+		const path = W.findPath(w, w.start, to);
+		assert.ok(path && path.length, `a way to ${to.x},${to.y}`);
+		for (const s of path.slice(0, -1)) assert.ok(!W.isSolid(w, s.x, s.y));
+	}
+	for (const k of w.meeting.queue) assert.ok(W.findPath(w, w.homes.get(k), w.targets.get(k)), 'a presenter walks from its desk to the room');
+	assert.ok(w.objects.some((o) => o.kind === 'screen'), 'the screen answers E');
+	assert.ok(!W.isSolid(w, w.petSpot.x, w.petSpot.y), 'my pet sits on an open tile beside my chair');
+});
+
+test('office cast and agent pets: fixed per key and roughly balanced over 200 keys (G3)', () => {
+	const keys = Array.from({ length: 200 }, (_, i) => `codex:${i.toString(16)}-${i * 7919}`);
+	for (const k of keys) {
+		assert.equal(W.castOf(k), W.castOf(k));
+		assert.equal(W.petOf(k), W.petOf(k));
+	}
+	const dinos = keys.filter((k) => W.castOf(k) === 'dino').length;
+	assert.ok(dinos > 70 && dinos < 130, `about half are dinosaurs (${dinos}/200)`);
+	const pets = keys.map(W.petOf).filter(Boolean);
+	assert.ok(pets.length > 45 && pets.length < 90, `about one in three has a pet (${pets.length}/200)`);
+	for (const kind of W.PETS) assert.ok(pets.filter((p) => p === kind).length >= 8, `some ${kind}s`);
+	assert.ok(pets.every((p) => W.PETS.includes(p)), 'no dinosaur pet');
+	// Pets sit beside their owner's desk on an open tile; owners without a desk (lounge) have none.
+	const cards = Array.from({ length: 30 }, (_, i) => card(i % 5 === 4 ? 'done' : 'working', `r${i % 3}`));
+	const w = W.buildWorld(cards);
+	for (const p of w.pets) {
+		assert.equal(w.homes.get(p.owner).zone, 'desk');
+		assert.ok(!W.isSolid(w, p.x, p.y), 'a pet sits on an open tile');
+		assert.equal(Math.abs(p.x - w.homes.get(p.owner).x), 1, 'beside its owner');
+		assert.equal(p.kind, W.petOf(p.owner));
+	}
+	assert.equal(w.pets.length, [...w.homes].filter(([k, h]) => h.zone === 'desk' && W.petOf(k)).length);
 });

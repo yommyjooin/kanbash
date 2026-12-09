@@ -23,6 +23,11 @@ test('toml: top-level keys, arrays, numbers; section names; comments ignored', (
 	assert.deepEqual(t.top.project_doc_fallback_filenames, ['CLAUDE.md', 'RULES.md']);
 	assert.equal(t.top.command, undefined, 'keys inside a section are not top level');
 	assert.deepEqual(t.sections, ['mcp_servers.node_repl', 'mcp_servers."a.b"']);
+	// CR-37: keys under an [[array of tables]] header are not top level either.
+	const a = toml('[[profiles]]\nmodel = "inner"\n[[profiles]]\nname = "two"\n');
+	assert.deepEqual(a.top, {});
+	assert.deepEqual(a.sections, ['profiles', 'profiles']);
+	assert.equal(toml('model = "outer"\n[[x]]\nmodel = "inner"\n').top.model, 'outer');
 });
 
 test('expandClaude: follows @imports, not inside code fences, not in loops', () => {

@@ -1,6 +1,7 @@
-// Office view (plan multi-agent Phase G2): the board's cards as a walkable shared office. The user steers a
-// character; each session sits at a desk in its repository's pod, comes to the user's desk while In Review and rests in
-// the lounge when done. Original flat art drawn in code: no image files, no network, no sound. "Reduce motion": nobody
+// Office view (plan multi-agent Phase G2, G3): the board's cards as a walkable shared office. The user steers a
+// character; each session (a person or a dinosaur) sits at a desk in its repository's pod, comes to the user's desk
+// with a question, presents a result in the meeting room and rests in the lounge when done. Pets: the user's own, and
+// agents' pets the user can take along. Original flat art drawn in code: no image files, no network, no sound. "Reduce motion": nobody
 // walks, bubbles stay still, the camera jumps. Loaded after app.js (board data, t, panes) and office-world.js.
 'use strict';
 
@@ -19,6 +20,8 @@ const Office = (() => {
 	const COFFEE_MAX = 2;
 	const DIRS = { ArrowUp: 'n', ArrowDown: 's', ArrowLeft: 'w', ArrowRight: 'e', w: 'n', s: 's', a: 'w', d: 'e' };
 	const STEP = { n: [0, -1], s: [0, 1], w: [-1, 0], e: [1, 0] };
+	const PET_NEAR = 1.2; // tiles: E takes a pet this close
+	const PERCH_MS = 3000; // the parrot lands after the user stands still this long
 	const mm = (q) => (window.matchMedia ? window.matchMedia(q) : { matches: false, addEventListener() {} });
 	const reduce = mm('(prefers-reduced-motion: reduce)');
 	const darkMq = mm('(prefers-color-scheme: dark)');
@@ -54,6 +57,12 @@ const Office = (() => {
 	let lastMap = 0;
 	let hits = []; // characters on screen, for clicks
 	let pendingPeek = null;
+	// Pets (G3): my own (picker, per browser) and at most one borrowed agent pet (per browser).
+	let myPetKind = store.get('cb_office_pet', 'none');
+	let borrow = store.get('cb_office_borrow', null); // { owner, kind, at: { x, y } | null (following) }
+	const followers = new Map(); // 'mine' | 'borrowed' -> moving pet
+	let stillSince = 0;
+	let eSig = '';
 
 	// ---------- colours: the board's tokens ----------
 	function readColors() {
@@ -80,7 +89,7 @@ const Office = (() => {
 			hair: [0, 1, 2, 3].map((i) => o('hair-' + i)),
 			carpet: [0, 1, 2, 3].map((i) => o('carpet-' + i)),
 		};
-		for (const n of ['floor', 'floor-line', 'wall', 'wall-top', 'window', 'lounge', 'coffee', 'reception', 'wood', 'wood-edge', 'desk', 'desk-edge', 'chair', 'sofa', 'sofa-edge', 'plant', 'plant-dark', 'pot', 'lamp', 'lamp-glow', 'screen', 'paper', 'note', 'whiteboard', 'shadow', 'pants', 'eye'])
+		for (const n of ['floor', 'floor-line', 'wall', 'wall-top', 'window', 'lounge', 'coffee', 'reception', 'meeting', 'parrot', 'parrot-wing', 'beak', 'dino-belly', 'wood', 'wood-edge', 'desk', 'desk-edge', 'chair', 'sofa', 'sofa-edge', 'plant', 'plant-dark', 'pot', 'lamp', 'lamp-glow', 'screen', 'paper', 'note', 'whiteboard', 'shadow', 'pants', 'eye'])
 			colors[n.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = o(n);
 		font = getComputedStyle(document.body).fontFamily || font;
 	}
@@ -92,10 +101,10 @@ const Office = (() => {
 	// lastText is the tail of the reply: its first line can be cut mid-sentence, its last real line is the latest news.
 	const lastLine = (s) => String(s || '').split('\n').map((l) => l.trim()).filter((l) => l && !/^(needs input|result):/i.test(l) && !/^[`#>|-]+$/.test(l)).pop() || '';
 	const activity = (c) => WD.clip(lastLine(c.lastText) || (c.spec && c.spec.doing) || c.lastPrompt || '', 40);
-	function needsBubble(c) {
+	function needsBubble(c, short) {
 		const n = (c.needs && c.needs[0]) || {};
 		const mark = n.kind === 'approval' ? '!' : n.kind === 'result' ? '✓' : '?';
-		return `${mark} ${WD.clip(n.text || c.result || '', 38)}`;
+		return `${mark} ${WD.clip(n.text || c.result || '', short ? 16 : 38)}`;
 	}
 
 	// ---------- the world and its characters ----------
@@ -128,7 +137,7 @@ const Office = (() => {
 			seen.add(key);
 			let a = actors.get(key);
 			if (!a) {
-				a = { key, ...centre(target), face: target.face || 's', path: [], dist: 0, phase: Math.random() * 6, look: WD.hash(key) };
+				a = { key, ...centre(target), face: target.face || 's', path: [], dist: 0, phase: Math.random() * 6, look: WD.hash(key), cast: WD.castOf(key) };
 				a.act = activity(c);
 				a.actUntil = c.column === 'working' && a.act ? now + BUBBLE_MS : 0;
 				actors.set(key, a);
@@ -233,6 +242,171 @@ const Office = (() => {
 			walk(a, spot);
 			out++;
 		}
+	}
+
+	// ---------- pets (G3) ----------
+	const playerSeated = () => !player.moving && !keys.size && !!world && dist(player, centre(world.start)) < 0.3;
+	const ownerGone = (key) => {
+		const c = cardByKey(key);
+		return !c || c.column === 'done';
+	};
+	function newFollower(kind, from) {
+		const at = from ? centre(WD.nearestOpen(world, from.x, from.y) || world.start) : { x: player.x, y: player.y };
+		return { kind, ...at, z: kind === 'parrot' ? 24 : 0, face: 'e', path: [], dist: 0, moving: false, lastTile: '' };
+	}
+	function saveBorrow() {
+		store.set('cb_office_borrow', borrow);
+	}
+	/** Keeps the followers in step with the picker and the borrowed pet; a borrowed pet goes home when its owner leaves. */
+	function syncPets() {
+		const mine = followers.get('mine');
+		if (myPetKind === 'none' || !WD.PETS.includes(myPetKind)) followers.delete('mine');
+		else if (!mine || mine.kind !== myPetKind) followers.set('mine', newFollower(myPetKind, playerSeated() ? world.petSpot : null));
+		if (borrow && ownerGone(borrow.owner)) {
+			borrow = null;
+			saveBorrow();
+		}
+		const home = borrow && world.pets.find((p) => p.owner === borrow.owner);
+		// An owner hidden by a filter keeps the borrow; its pet only hides with it.
+		if (!home || borrow.at) followers.delete('borrowed');
+		else if (!followers.has('borrowed')) followers.set('borrowed', newFollower(home.kind, home));
+		if (borrow && borrow.at && WD.isSolid(world, borrow.at.x, borrow.at.y)) borrow.at = WD.nearestOpen(world, borrow.at.x, borrow.at.y);
+	}
+	/** Where a pet rests while the user sits: beside the chair, the second one a tile further. */
+	function sitSpot(i) {
+		const s = { x: world.petSpot.x + i, y: world.petSpot.y };
+		return WD.isSolid(world, s.x, s.y) ? WD.besideTile(world, s.x, s.y, s) : s;
+	}
+	/** Cats and dogs walk a tile or two behind the user (A*), and sit beside the chair when the user sits. */
+	function stepWalker(f, i, dt) {
+		const behind = i + 1;
+		if (playerSeated()) {
+			const spot = sitSpot(i);
+			if (!same(f.goal, spot)) {
+				f.lastTile = '';
+				walk(f, spot);
+			}
+		} else {
+			const pt = tileOf(player);
+			const sig = `${pt.x},${pt.y}`;
+			if (dist(f, player) > behind + 0.6 && f.lastTile !== sig) {
+				f.lastTile = sig;
+				f.goal = null;
+				const path = reduce.matches ? null : WD.findPath(world, tileOf(f), pt);
+				if (!path) Object.assign(f, centre(WD.besideTile(world, player.x, player.y, f) || pt), { path: [] });
+				else f.path = path.slice(0, Math.max(0, path.length - behind)).map(centre);
+			}
+		}
+		stepActor(f, dt, dist(f, player) > 4 ? RUN_SPEED : PLAYER_SPEED);
+		if (!f.moving && !f.goal) f.face = player.x >= f.x ? 'e' : 'w';
+	}
+	/** The parrot circles near the user's head, drifts behind when the user walks, and lands after a few still seconds. */
+	function stepParrot(f, i, dt, now) {
+		const perch = reduce.matches || now - stillSince > PERCH_MS;
+		let tx;
+		let ty;
+		let tz;
+		if (perch && playerSeated()) {
+			// On the user's desk, at the end away from the In Review tray.
+			tx = world.userDesk.x + 0.45 + i * 0.5;
+			ty = world.userDesk.y + 0.45;
+			tz = 6;
+		} else if (perch) {
+			tx = player.x + (i ? -0.24 : 0.24); // one bird per shoulder
+			ty = player.y + 0.02;
+			tz = 21;
+		} else {
+			const a = (now / 1000) * 1.4 + i * Math.PI;
+			tx = player.x + Math.cos(a) * 0.8;
+			ty = player.y + Math.sin(a) * 0.35;
+			tz = 40 + Math.sin((now / 1000) * 2.3 + i) * 3;
+		}
+		if (reduce.matches) Object.assign(f, { x: tx, y: ty, z: tz });
+		else {
+			const k = 1 - Math.exp(-dt * (perch ? 6 : 4));
+			if (Math.abs(tx - f.x) > 0.01) f.face = tx > f.x ? 'e' : 'w';
+			f.x += (tx - f.x) * k;
+			f.y += (ty - f.y) * k;
+			f.z += (tz - f.z) * k;
+		}
+		f.flying = !reduce.matches && (!perch || Math.abs(f.z - tz) > 1.5 || dist(f, { x: tx, y: ty }) > 0.06);
+		if (!f.flying && (player.face === 'e' || player.face === 'w')) f.face = player.face;
+	}
+	function stepPets(dt, now) {
+		let i = 0;
+		for (const f of followers.values()) {
+			if (f.kind === 'parrot') stepParrot(f, i, dt, now);
+			else stepWalker(f, i, dt);
+			i++;
+		}
+	}
+
+	/** What E does here: open the presented result, give back or put down the borrowed pet, or take a pet. */
+	function eAction() {
+		if (peek && peek.type === 'obj' && peek.obj.kind === 'screen') return world.meeting.presenter ? { kind: 'result', key: world.meeting.presenter } : null;
+		if (borrow && !borrow.at && followers.has('borrowed')) {
+			const home = world.pets.find((p) => p.owner === borrow.owner);
+			if (home && dist(player, centre(home)) <= 1.6) return { kind: 'return', at: home };
+			return { kind: 'drop', at: followers.get('borrowed') };
+		}
+		let best = null;
+		for (const p of world.pets) {
+			const at = borrow && borrow.owner === p.owner ? borrow.at : p;
+			if (!at) continue;
+			const d = dist(player, centre(at));
+			if (d <= PET_NEAR && (!best || d < best.d)) best = { kind: 'take', pet: p, at, d };
+		}
+		return best;
+	}
+	const E_LABEL = { result: 'office.screenAct', take: 'office.petTake', drop: 'office.petDrop', return: 'office.petReturn' };
+	function doE() {
+		const a = eAction();
+		if (!a) return false;
+		if (a.kind === 'result') {
+			openDetails(a.key, 'overview');
+			return true;
+		}
+		if (a.kind === 'take') {
+			// At most one borrowed pet: one put down elsewhere goes home.
+			borrow = { owner: a.pet.owner, kind: a.pet.kind, at: null };
+			followers.set('borrowed', newFollower(a.pet.kind, a.at));
+			el.live.textContent = t('office.petTaken');
+		} else if (a.kind === 'drop') {
+			const f = followers.get('borrowed');
+			borrow.at = WD.nearestOpen(world, f.x, f.y) || tileOf(player);
+			followers.delete('borrowed');
+			el.live.textContent = t('office.petDropped');
+		} else {
+			borrow = null;
+			followers.delete('borrowed');
+			el.live.textContent = t('office.petReturned');
+		}
+		saveBorrow();
+		eSig = (eAction() || {}).kind || ''; // keep the announcement above; the next hint comes when the place changes
+		kick();
+		return true;
+	}
+	/** The pets on the floor this frame: agent pets at their desks or where the user put them, and the followers. */
+	function petList(now) {
+		const out = [];
+		const still = reduce.matches;
+		for (const p of world.pets) {
+			const placed = borrow && borrow.owner === p.owner;
+			if (placed && !borrow.at) continue;
+			const at = placed ? borrow.at : p;
+			const owner = world.cards.get(p.owner);
+			// At its desk it sleeps while the owner works and hops while the owner waits for the user.
+			const pose = placed ? 'sit' : owner.column === 'working' ? 'sleep' : owner.column === 'needs' ? 'hop' : 'sit';
+			const hop = pose === 'hop' && !still ? Math.abs(Math.sin(now / 1000 * 6 + p.x)) * 5 : 0;
+			const stand = p.kind === 'parrot' && !placed;
+			out.push({ kind: p.kind, x: at.x + 0.5, y: at.y + 0.5, face: placed ? 'e' : p.face, pose, z: (stand ? 15 : 0) + hop, stand, still, fur: colors.hair[WD.hash('fur:' + p.owner) % 4], t: now / 1000 + p.x, owner: p.owner });
+		}
+		for (const [slot, f] of followers) {
+			const fur = slot === 'borrowed' ? colors.hair[WD.hash('fur:' + borrow.owner) % 4] : colors.hair[f.kind === 'cat' ? 2 : 3];
+			const pose = f.kind === 'parrot' ? (f.flying ? 'fly' : 'perch') : f.moving && !still ? 'walk' : 'sit';
+			out.push({ kind: f.kind, x: f.x, y: f.y, face: f.face, pose, z: f.kind === 'parrot' ? f.z : 0, still, fur, frame: Math.floor(f.dist * 4) % 2, t: now / 1000 + (slot === 'mine' ? 0 : 2) });
+		}
+		return out;
 	}
 
 	// ---------- the player ----------
@@ -377,6 +551,7 @@ const Office = (() => {
 			if (z.kind === 'pod') fillRR(z.x * T + 4, z.y * T + 4, z.w * T - 8, z.h * T - 8, 10, colors.carpet[z.tint]);
 			else if (z.kind === 'lounge') fillRR(z.x * T + 6, z.y * T + 6, z.w * T - 12, z.h * T - 12, 14, colors.lounge);
 			else if (z.kind === 'reception') fillRR(z.x * T + 4, z.y * T + 4, z.w * T - 8, z.h * T - 8, 12, colors.reception);
+			else if (z.kind === 'meeting') fillRR(z.x * T + 2, z.y * T + 4, z.w * T - 4, z.h * T - 6, 10, colors.meeting);
 			else if (z.kind === 'coffee') {
 				ctx.fillStyle = colors.coffee;
 				ctx.fillRect(z.x * T, z.y * T, z.w * T, z.h * T);
@@ -606,7 +781,56 @@ const Office = (() => {
 		ctx.fillRect(x + it.w * T, y, 3, T);
 	}
 
-	const DRAW = { wall: drawWall, plant: drawPlant, lamp: drawLamp, chair: drawChair, sofa: drawSofa, table: drawTable, shelf: drawShelf, counter: drawCounter, fridge: drawFridge, kiosk: drawKiosk, userdesk: drawUserDesk, whiteboard: drawWhiteboard, door: drawDoor };
+	/** The meeting room's screen (G3): the presenter's title, result, Done-when progress and changes, or "No presentation". */
+	function drawScreen(it) {
+		const x = it.x * T;
+		const y = it.y * T;
+		const w = it.w * T;
+		ctx.fillStyle = colors.wallTop;
+		ctx.fillRect(x, y + 4, w, 6);
+		ctx.fillStyle = colors.wall;
+		ctx.fillRect(x, y + 10, w, 2 * T - 12);
+		const px = x + 8;
+		const pw = 5 * T - 12; // the right end stays free: the presenter and the bubble stand there
+		fillRR(px, y + 12, pw, 2 * T - 18, 3, colors.screen, colors.wallTop);
+		const key = world.meeting.presenter;
+		const c = key && world.cards.get(key);
+		if (!c) {
+			text(t('office.noPresentation'), px + pw / 2, y + T + 3, { align: 'center', size: 10, color: colors.fg3, max: pw - 12 });
+			return;
+		}
+		const need = (c.needs || []).find((n) => n.kind === 'result');
+		text(titleOf(c), px + 7, y + 21, { size: 10, weight: 700, color: colors.paper, max: pw - 14 });
+		text('✓ ' + ((need && need.text) || c.result || ''), px + 7, y + 34, { size: 9, color: colors.paper, max: pw - 14 });
+		let sx = px + 7;
+		const seg = (str, color) => {
+			if (!str || sx > px + pw - 12) return;
+			text(str, sx, y + 47, { size: 9, weight: 600, color, max: px + pw - 7 - sx });
+			setFont(9, 600);
+			sx += ctx.measureText(str).width + 3;
+		};
+		// One light ink: the status greens and reds are too dark on the screen.
+		if (c.checks && c.checks.total) seg(t('office.checks', c.checks) + (c.changes && c.changes.files ? ' ·' : ''), colors.paper);
+		if (c.changes && c.changes.files) seg(`+${c.changes.add} −${c.changes.del} · ${tn('changes.files', c.changes.files)}`, colors.paper);
+	}
+	function drawGlass(it) {
+		const x = (it.x + 0.5) * T;
+		const y = it.y * T;
+		ctx.globalAlpha = 0.7;
+		fillRR(x - 3, y, 6, it.h * T, 2, colors.window, colors.wallTop);
+		ctx.globalAlpha = 1;
+	}
+	function drawMeetTable(it) {
+		const x = it.x * T;
+		const y = it.y * T;
+		fillRR(x + 5, y + 4, it.w * T - 10, it.h * T - 8, 8, colors.wood, colors.woodEdge);
+		// Papers and a laptop on the table.
+		fillRR(x + 12, y + 14, 12, 15, 1, colors.paper, colors.deskEdge);
+		fillRR(x + it.w * T - 28, y + it.h * T - 34, 16, 11, 2, colors.screen);
+		circle(x + it.w * T / 2, y + it.h * T / 2 + 6, 4, colors.paper);
+	}
+
+	const DRAW = { screen: drawScreen, glass: drawGlass, meettable: drawMeetTable, wall: drawWall, plant: drawPlant, lamp: drawLamp, chair: drawChair, sofa: drawSofa, table: drawTable, shelf: drawShelf, counter: drawCounter, fridge: drawFridge, kiosk: drawKiosk, userdesk: drawUserDesk, whiteboard: drawWhiteboard, door: drawDoor };
 
 	function drawLabels() {
 		const z = world.zones;
@@ -615,6 +839,9 @@ const Office = (() => {
 		const l = world.lounge;
 		const more = l.more ? ' · ' + t('office.more', { n: l.more }) : '';
 		text(t('office.lounge') + more, (l.x + 0.5) * T, (l.y + l.h - 0.5) * T, { size: 10, weight: 600, color: colors.fg3, max: 7.2 * T });
+		const m = world.meeting;
+		const mlabel = t('office.meeting') + (m.count ? ' · ' + tn('office.results', m.count) : '') + (m.more ? ` (+${m.more})` : '');
+		text(mlabel, (m.x + 0.4) * T, (m.y + m.h - 0.45) * T, { size: 10, weight: 600, color: m.count ? colors.done : colors.fg3, max: (m.w - 0.6) * T });
 		const r = world.reception;
 		const n = world.waiting;
 		text(t('office.yourDesk'), (r.x + 0.4) * T, (r.y + 0.5) * T, { size: 11, weight: 600, color: colors.fg });
@@ -713,6 +940,308 @@ const Office = (() => {
 		}
 	}
 
+	function ellipse(x, y, rx, ry, fill, rot = 0) {
+		ctx.beginPath();
+		ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+		ctx.fillStyle = fill;
+		ctx.fill();
+	}
+	/** Fills the current path in the body colour, then once more in shadow: one shade darker, from tokens only. */
+	function shade(fill) {
+		ctx.fillStyle = fill;
+		ctx.fill();
+		ctx.fillStyle = colors.shadow;
+		ctx.fill();
+	}
+	/** A small rounded plate on a dinosaur's back or head, pointing at `ang` (radians, 0 = right, -PI/2 = up). */
+	function plate(x, y, ang, size, fill) {
+		const c = Math.cos(ang);
+		const s = Math.sin(ang);
+		ctx.beginPath();
+		ctx.moveTo(x - s * size * 0.8, y + c * size * 0.8);
+		ctx.quadraticCurveTo(x + c * size * 1.5, y + s * size * 1.5, x + s * size * 0.8, y - c * size * 0.8);
+		ctx.closePath();
+		shade(fill);
+	}
+
+	/**
+	 * One original round dinosaur, the size of a person: feet at (x, y). Same options as drawPerson, plus `wag`.
+	 * Big round head, short snout, small arms, back plates and a thick tail; the body takes the agent colour.
+	 */
+	function drawDino(x, y, o) {
+		const body = o.shirt;
+		const belly = colors.dinoBelly;
+		ctx.fillStyle = colors.shadow;
+		ctx.beginPath();
+		ctx.ellipse(x, y, 10, 3.5, 0, 0, Math.PI * 2);
+		ctx.fill();
+		const by = y - (o.seated ? 4 : 0) + (o.bob || 0);
+		const slump = o.failed ? 3 : 0;
+		const hy = by - 27 + slump * 1.6;
+		const wag = o.wag ? Math.sin(o.t * 7) * 2.5 : 0;
+		const tap = o.typing ? (Math.sin(o.t * 16) > 0 ? 1.5 : -1.5) : 0;
+		const step = o.walking ? (o.frame ? 2.5 : -2.5) : 0;
+		const leg = (lx, up) => {
+			rr(lx - 2.7, by - 7 - up, 5.4, 7, 2.5);
+			shade(body);
+		};
+		ctx.save();
+		ctx.translate(x, 0);
+		if (o.face === 'w') ctx.scale(-1, 1); // the side view is drawn facing east
+		if (o.face === 'e' || o.face === 'w') {
+			// Tail behind, to the west.
+			ctx.beginPath();
+			ctx.moveTo(-4, by - 17 + slump);
+			ctx.quadraticCurveTo(-13, by - 13, -17, by - 5 + wag);
+			ctx.quadraticCurveTo(-10, by - 5, -3, by - 6);
+			ctx.closePath();
+			ctx.fillStyle = body;
+			ctx.fill();
+			if (!o.seated) {
+				leg(-3 + step, 0);
+				leg(3 - step, 0);
+			}
+			ellipse(0, by - 13 + slump, 8, 8.8, body);
+			ellipse(2.6, by - 11 + slump, 4.4, 6, belly);
+			for (const [px, py, ang] of [[-6.6, by - 19, -2.3], [-8.2, by - 12.5, -2.8]]) plate(px, py + slump, ang, 2.6, body);
+			// Arms: tapping the keyboard at the desk, or resting.
+			circle(6.5, by - 14 + slump + tap, 2.3, body);
+			ctx.strokeStyle = colors.shadow;
+			ctx.lineWidth = 1;
+			ctx.stroke();
+			plate(-5.5, hy - 5, -2.2, 2.6, body);
+			plate(-1.5, hy - 8.2, -1.8, 2.4, body);
+			circle(1, hy, 8.5, body);
+			ellipse(7.2, hy + 2.6, 5.2, 3.9, body);
+			circle(10.8, hy + 1.6, 0.8, colors.eye);
+			ctx.strokeStyle = colors.eye;
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(6.5, hy + 4.4);
+			ctx.quadraticCurveTo(8.6, hy + 5.6, 10.6, hy + 4.2);
+			ctx.stroke();
+			if (o.failed) {
+				ctx.lineWidth = 1.2;
+				ctx.beginPath();
+				ctx.moveTo(2.4, hy - 1);
+				ctx.lineTo(5.4, hy - 1);
+				ctx.stroke();
+			} else {
+				circle(4, hy - 1.5, 1.6, colors.eye);
+				circle(4.5, hy - 2.1, 0.5, colors.surface);
+			}
+		} else if (o.face === 'n') {
+			// From behind: plates down the back, the tail towards the viewer.
+			if (!o.seated) {
+				leg(-4, o.walking && o.frame ? 2 : 0);
+				leg(4, o.walking && !o.frame ? 2 : 0);
+			}
+			ellipse(0, by - 13 + slump, 9, 9, body);
+			circle(-8, by - 14 + slump, 2.3, body);
+			circle(8, by - 14 + slump, 2.3, body);
+			circle(0, hy, 9, body);
+			for (let i = 0; i < 5; i++) plate(0, hy - 7 + i * 5.2, -Math.PI / 2, 2.4 - i * 0.15, body);
+			ctx.beginPath();
+			ctx.moveTo(-5, by - 9);
+			ctx.quadraticCurveTo(-3 + wag, by - 1, wag * 1.4, by + 3);
+			ctx.quadraticCurveTo(3 + wag, by - 1, 5, by - 9);
+			ctx.closePath();
+			shade(body);
+		} else {
+			// From the front: the tail peeks out at the side and wags.
+			ctx.beginPath();
+			ctx.moveTo(4, by - 15 + slump);
+			ctx.quadraticCurveTo(12, by - 14, 15, by - 7 + wag);
+			ctx.quadraticCurveTo(10, by - 5, 4, by - 6);
+			ctx.closePath();
+			shade(body);
+			if (!o.seated) {
+				leg(-4, o.walking && o.frame ? 2 : 0);
+				leg(4, o.walking && !o.frame ? 2 : 0);
+			}
+			ellipse(0, by - 13 + slump, 9, 9, body);
+			ellipse(0, by - 11 + slump, 5.6, 6.3, belly);
+			for (const sx of o.typing ? [-3.5, 3.5] : [-8.2, 8.2]) {
+				circle(sx, by - (o.typing ? 15 : 13) + slump + (o.typing ? (sx < 0 ? tap : -tap) : 0), 2.3, body);
+				ctx.strokeStyle = colors.shadow;
+				ctx.lineWidth = 1;
+				ctx.stroke();
+			}
+			for (const [px, ang] of [[-4.8, -2.1], [0, -Math.PI / 2], [4.8, -1.05]]) plate(px, hy - 7.6 + (px ? 0.8 : 0), ang, 2.5, body);
+			circle(0, hy, 9, body);
+			ellipse(0, hy + 3.6, 5.6, 3.6, belly);
+			circle(-1.7, hy + 2.7, 0.75, colors.eye);
+			circle(1.7, hy + 2.7, 0.75, colors.eye);
+			ctx.strokeStyle = colors.eye;
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(-2.4, hy + 5);
+			ctx.quadraticCurveTo(0, hy + 6.6, 2.4, hy + 5);
+			ctx.stroke();
+			for (const ex of [-3.8, 3.8]) {
+				if (o.failed) {
+					ctx.lineWidth = 1.2;
+					ctx.beginPath();
+					ctx.moveTo(ex - 1.5, hy - 1.5);
+					ctx.lineTo(ex + 1.5, hy - 1.5);
+					ctx.stroke();
+				} else {
+					circle(ex, hy - 1.6, 1.6, colors.eye);
+					circle(ex + 0.5, hy - 2.2, 0.5, colors.surface);
+				}
+			}
+		}
+		ctx.restore();
+		if (o.failed) {
+			circle(x + 9, hy - 12, 6, colors.failed);
+			text('!', x + 9, hy - 11.5, { align: 'center', size: 10, weight: 700, color: colors.surface });
+		}
+	}
+
+	// ---------- pets (drawing) ----------
+	/** A cat or a dog, side view facing east, feet at (0, 0). */
+	function drawFurry(o) {
+		const dog = o.kind === 'dog';
+		const fur = o.fur;
+		const light = colors.paper;
+		const eye = colors.eye;
+		const wag = o.still ? 0 : Math.sin(o.t * (dog ? 12 : 3)) * (dog ? 2 : 1.5);
+		const head = (hx, hy, sleep) => {
+			circle(hx, hy, dog ? 4.6 : 4.2, fur);
+			if (dog) {
+				ellipse(hx + 3.6, hy + 1, 2.9, 2.2, light);
+				circle(hx + 6.2, hy + 0.4, 1.1, eye);
+				ctx.beginPath();
+				ctx.ellipse(hx - 1.6, hy + 0.6, 1.8, 3.6, 0.25, 0, Math.PI * 2);
+				shade(fur);
+			} else {
+				for (const [a, b, c] of [[-3.4, -0.6, 0.8], [0.6, 3, 4]]) {
+					ctx.beginPath();
+					ctx.moveTo(hx + a, hy - 2.4);
+					ctx.lineTo(hx + b + 0.4, hy - 7);
+					ctx.lineTo(hx + c, hy - 3);
+					ctx.closePath();
+					ctx.fillStyle = fur;
+					ctx.fill();
+				}
+				ellipse(hx + 3, hy + 1.2, 1.8, 1.3, light);
+				circle(hx + 4.4, hy + 0.5, 0.7, eye);
+			}
+			if (sleep) {
+				ctx.strokeStyle = eye;
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				ctx.moveTo(hx + 1, hy - 0.8);
+				ctx.lineTo(hx + 3, hy - 0.8);
+				ctx.stroke();
+			} else circle(hx + 1.9, hy - 1, 1, eye);
+		};
+		ctx.strokeStyle = fur;
+		ctx.lineCap = 'round';
+		ctx.lineWidth = dog ? 2.4 : 2;
+		if (o.pose === 'sleep') {
+			// Curled up, the tail round the front.
+			ellipse(0, -4, 7, 4.5, fur);
+			ctx.beginPath();
+			ctx.moveTo(-6, -2);
+			ctx.quadraticCurveTo(-4, 1, 3, 0);
+			ctx.stroke();
+			head(5, -5, true);
+		} else if (o.pose === 'walk') {
+			const f = o.frame ? 1.5 : -1.5;
+			ctx.fillStyle = fur;
+			for (const [lx, d] of [[-4.5, f], [-2.5, -f], [2.5, f], [4.5, -f]]) ctx.fillRect(lx + d - 1, -4.5, 2, 4.5);
+			ctx.beginPath();
+			ctx.moveTo(-6, -7);
+			ctx.quadraticCurveTo(-9, -9, -10 + wag * 0.5, dog ? -11 : -13);
+			ctx.stroke();
+			ellipse(0, -7, 7, 4, fur);
+			head(6, -11, false);
+		} else {
+			ctx.beginPath();
+			ctx.moveTo(-4, -2);
+			if (dog) ctx.quadraticCurveTo(-8, -3, -9 + wag, -8);
+			else ctx.quadraticCurveTo(-10, -1, -9 + wag, -8);
+			ctx.stroke();
+			ellipse(-1, -6, 5, 6, fur);
+			ellipse(0.8, -5, 2.4, 3.8, light);
+			ctx.fillStyle = fur;
+			ctx.fillRect(0.6, -3, 2, 3);
+			ctx.fillRect(2.8, -3, 2, 3);
+			head(2, -13.5, false);
+		}
+		ctx.lineCap = 'butt';
+	}
+	/** A small parrot, side view facing east, feet at (0, 0): wings spread and flapping in flight, folded when perched. */
+	function drawParrot(o) {
+		const body = colors.parrot;
+		const wing = colors.parrotWing;
+		ctx.beginPath();
+		ctx.moveTo(-1, -4);
+		ctx.lineTo(-6.5, 2.5);
+		ctx.lineTo(-3.5, 3);
+		ctx.lineTo(1.5, -3);
+		ctx.closePath();
+		ctx.fillStyle = wing;
+		ctx.fill();
+		ellipse(0, -6, 3.6, 5, body, -0.3);
+		if (o.pose === 'fly') {
+			const up = o.still ? 0.4 : Math.sin(o.t * 18);
+			for (const side of [-1, 1]) {
+				ctx.beginPath();
+				ctx.moveTo(1, -7);
+				ctx.quadraticCurveTo(-3, -8 - 9 * up * side, -8, -6 - 7 * up * side);
+				ctx.lineTo(-2, -4);
+				ctx.closePath();
+				ctx.fillStyle = wing;
+				ctx.fill();
+			}
+		} else ellipse(-1, -5.6, 2.2, 3.8, wing, -0.3);
+		circle(1.5, -11.5, 3.3, body);
+		ctx.beginPath();
+		ctx.moveTo(4.2, -12.8);
+		ctx.quadraticCurveTo(7.2, -12.2, 5.4, -9.4);
+		ctx.lineTo(3.8, -10.6);
+		ctx.closePath();
+		ctx.fillStyle = colors.beak;
+		ctx.fill();
+		if (o.pose === 'sleep') {
+			ctx.strokeStyle = colors.eye;
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(1.8, -12.2);
+			ctx.lineTo(3.4, -12.2);
+			ctx.stroke();
+		} else circle(2.6, -12.3, 0.95, colors.eye);
+	}
+	/** A pet at feet (x, y) and o.z pixels above the floor; a parrot at home sits on a stand. */
+	function drawPet(x, y, o) {
+		const bird = o.kind === 'parrot';
+		const small = bird && o.z > 4;
+		ctx.fillStyle = colors.shadow;
+		ctx.beginPath();
+		ctx.ellipse(x, y, small ? 3.5 : bird ? 4 : 7, small ? 1.3 : bird ? 1.5 : 2.5, 0, 0, Math.PI * 2);
+		ctx.fill();
+		if (o.stand) {
+			ellipse(x, y - 1, 5, 2, colors.woodEdge);
+			ctx.fillStyle = colors.woodEdge;
+			ctx.fillRect(x - 1, y - 15, 2, 14);
+			fillRR(x - 6, y - 16, 12, 2.5, 1, colors.wood);
+		}
+		ctx.save();
+		ctx.translate(x, y - o.z);
+		if (o.face === 'w') ctx.scale(-1, 1);
+		if (bird) drawParrot(o);
+		else drawFurry(o);
+		ctx.restore();
+		if (o.pose === 'sleep') {
+			const k = o.still ? 0 : (o.t * 0.8) % 1;
+			ctx.globalAlpha = 1 - k * 0.8;
+			text('z', x + (o.face === 'w' ? -7 : 7), y - o.z - (bird ? 16 : 12) - k * 6, { size: 9, weight: 700, color: colors.fg3 });
+			ctx.globalAlpha = 1;
+		}
+	}
+
 	function personOpts(a, now) {
 		const c = a.card;
 		const still = reduce.matches;
@@ -720,7 +1249,8 @@ const Office = (() => {
 		const seated = !a.moving && !!g && (g.zone === 'desk' || g.zone === 'lounge' || g.chair) && dist(a, centre(g)) < 0.05;
 		const typing = seated && c.column === 'working' && !still;
 		const bob = still || a.moving || typing ? 0 : Math.sin(now / 1000 * 1.6 + a.phase) * 0.7;
-		return { face: a.face, shirt: agentColor(c), look: a.look, frame: Math.floor(a.dist * 3) % 2, walking: a.moving && !still, seated, typing, failed: !!c.failed, bob, t: now / 1000 + a.phase };
+		const wag = !still && (seated || (c.column === 'needs' && !a.moving));
+		return { face: a.face, shirt: agentColor(c), look: a.look, frame: Math.floor(a.dist * 3) % 2, walking: a.moving && !still, seated, typing, failed: !!c.failed, bob, wag, t: now / 1000 + a.phase };
 	}
 
 	/** Name tag under a character: agent initials, the session title and a status dot. Crowded tags shrink to initials. */
@@ -755,12 +1285,12 @@ const Office = (() => {
 		text(label, sx, sy + 11.5, { align: 'center', size: 10, weight: 700, color: colors.bg });
 		return { x: sx - w / 2, y: sy + 3, w, h: 16 };
 	}
-	function keyCap(sx, sy, label) {
+	function keyCap(sx, sy, label, key = 'X') {
 		setFont(10, 600);
 		const tw = label ? ctx.measureText(label).width + 8 : 0;
 		const w = 18 + tw;
 		fillRR(sx - w / 2, sy - 9, w, 18, 4, colors.surface, colors.fg3);
-		text('X', sx - w / 2 + 9, sy + 0.5, { align: 'center', size: 10, weight: 700, color: colors.fg });
+		text(key, sx - w / 2 + 9, sy + 0.5, { align: 'center', size: 10, weight: 700, color: colors.fg });
 		if (label) text(label, sx - w / 2 + 18, sy + 0.5, { size: 10, weight: 600, color: colors.fg2 });
 	}
 
@@ -772,7 +1302,8 @@ const Office = (() => {
 			let b = null;
 			if (a.say && now < a.say.until) b = { text: a.say.text, kind: 'msg' };
 			else if (c.failed) b = { text: '! ' + WD.clip(c.failed, 38), kind: 'failed' };
-			else if (c.column === 'needs' && !a.moving) b = { text: needsBubble(c), kind: 'needs' };
+			// In the meeting room only the presenter speaks; the others wait their turn in silence.
+			else if (c.column === 'needs' && !a.moving && (a.key === world.meeting.presenter || !world.meeting.queue.includes(a.key))) b = { text: needsBubble(c, a.key === world.meeting.presenter), kind: 'needs' }; // the screen shows the full line
 			else if (c.column === 'working' && !a.moving) b = now < a.actUntil && a.act ? { text: a.act, kind: 'info' } : { text: '', kind: 'typing' };
 			if (b) out.push({ ...b, a });
 		}
@@ -857,22 +1388,27 @@ const Office = (() => {
 			else if (DRAW[it.kind]) DRAW[it.kind](it);
 		}
 		drawLabels();
-		// People, back to front.
+		// People, dinosaurs and pets, back to front.
 		const people = [...actors.values()].map((a) => ({ a, y: a.y }));
 		people.push({ a: player, y: player.y });
-		people.sort((p, q) => p.y - q.y);
+		const pets = petList(now);
+		const ents = [...people, ...pets.map((p) => ({ pet: p, y: p.y }))].sort((p, q) => p.y - q.y);
 		hits = [];
-		for (const { a } of people) {
+		for (const { a, pet } of ents) {
+			if (pet) {
+				if (pet.x >= x0 - 1 && pet.x <= x1 + 1 && pet.y >= y0 - 1 && pet.y <= y1 + 1) drawPet(pet.x * T, pet.y * T + 10, pet);
+				continue;
+			}
 			if (a.x < x0 - 1 || a.x > x1 + 1 || a.y < y0 - 1 || a.y > y1 + 1) continue;
 			const fx = a.x * T;
 			const fy = a.y * T + 12;
 			if (a === player) {
-				drawPerson(fx, fy, { face: player.face, shirt: colors.fg, look: 1 + (2 << 3) + (0 << 6), frame: Math.floor(player.dist * 3) % 2, walking: player.moving && !reduce.matches, t: now / 1000 });
+				drawPerson(fx, fy, { face: player.face, shirt: colors.fg, look: 1 + (2 << 3) + (0 << 6), frame: Math.floor(player.dist * 3) % 2, walking: player.moving && !reduce.matches, seated: playerSeated(), t: now / 1000 });
 				continue;
 			}
 			const o = personOpts(a, now);
 			ctx.globalAlpha = a.card.column === 'done' ? 0.5 : a.card.archived ? 0.65 : 1;
-			drawPerson(fx, fy, o);
+			(a.cast === 'dino' ? drawDino : drawPerson)(fx, fy, o);
 			ctx.globalAlpha = 1;
 			hits.push({ key: a.key, x: fx - 12, y: fy - 42, w: 24, h: 46, depth: a.y });
 		}
@@ -897,8 +1433,19 @@ const Office = (() => {
 			keyCap(s.x + 18 * z, s.y - 30 * z, '');
 		} else if (peek && peek.type === 'obj') {
 			const o = peek.obj;
-			const s = toScreen(o.x, o.kind === 'board' ? o.y - 0.9 : o.y - 1);
-			keyCap(s.x, s.y, objAction(o));
+			const s = toScreen(o.x, o.kind === 'board' ? o.y - 0.9 : o.kind === 'screen' ? o.y - 1.45 : o.y - 1);
+			if (o.kind !== 'screen' || world.meeting.presenter) keyCap(s.x, s.y, objAction(o), o.kind === 'screen' ? 'E' : 'X');
+		}
+		// The pet hint: E takes, puts down or gives back a pet.
+		const ea = eAction();
+		if (ea && ea.kind !== 'result' && !(ea.kind === 'drop' && player.moving)) {
+			const s = toScreen(ea.at.x + (ea.kind === 'drop' ? 0 : 0.5), ea.at.y + (ea.kind === 'drop' ? 0 : 0.5));
+			keyCap(s.x, s.y - 30 * z, t(E_LABEL[ea.kind]), 'E');
+		}
+		const sig = ea ? ea.kind : '';
+		if (sig !== eSig) {
+			eSig = sig;
+			if (ea && ea.kind !== 'result') el.live.textContent = 'E: ' + t(E_LABEL[ea.kind]);
 		}
 	}
 
@@ -908,8 +1455,10 @@ const Office = (() => {
 		const dt = Math.min(0.1, (now - (last || now)) / 1000);
 		last = now;
 		stepPlayer(dt);
+		if (player.moving || keys.size) stillSince = now;
 		for (const a of actors.values()) stepActor(a, dt, a.fast ? RUN_SPEED : NPC_SPEED);
 		stepTrips(now);
+		stepPets(dt, now);
 		stepCamera(dt);
 		updatePeek();
 		draw(now);
@@ -919,7 +1468,7 @@ const Office = (() => {
 			drawMap();
 		}
 		// With reduced motion the loop runs only while the user moves; a slow timer covers bubble timeouts.
-		const busy = keys.size || player.path.length || [...actors.values()].some((a) => a.path.length);
+		const busy = keys.size || player.path.length || [...actors.values(), ...followers.values()].some((a) => a.path && a.path.length);
 		if (!reduce.matches || busy) raf = requestAnimationFrame(step);
 	}
 	const kick = () => {
@@ -931,7 +1480,7 @@ const Office = (() => {
 
 	// ---------- peek: what the player is near ----------
 	function objAction(o) {
-		return t(o.kind === 'desk' ? 'office.deskAct' : o.kind === 'kiosk' ? 'office.kioskAct' : 'office.boardAct');
+		return t(o.kind === 'desk' ? 'office.deskAct' : o.kind === 'kiosk' ? 'office.kioskAct' : o.kind === 'screen' ? 'office.screenAct' : 'office.boardAct');
 	}
 	function nearest() {
 		let best = null;
@@ -992,7 +1541,8 @@ const Office = (() => {
 			say = `${titleOf(c)} · ${agentLabel(c.agent || 'claude')} · ${stateText(c)}`;
 		} else {
 			const o = peek.obj;
-			const title = o.kind === 'desk' ? t('office.yourDesk') : o.kind === 'kiosk' ? t('office.kioskTitle') : o.pod.name;
+			const presenter = o.kind === 'screen' && world.meeting.presenter && world.cards.get(world.meeting.presenter);
+			const title = o.kind === 'desk' ? t('office.yourDesk') : o.kind === 'kiosk' ? t('office.kioskTitle') : o.kind === 'screen' ? t('office.meeting') : o.pod.name;
 			const sub =
 				o.kind === 'desk'
 					? world.waiting
@@ -1000,9 +1550,14 @@ const Office = (() => {
 						: t('office.nobodyWaiting')
 					: o.kind === 'board'
 						? t('office.wbCounts', { w: o.pod.counts.working, n: o.pod.counts.waiting })
-						: '';
-			html = `<div><div class="office-peek-title">${esc(title)}</div>${sub ? `<div class="muted small">${esc(sub)}</div>` : ''}</div>
-				<div class="office-peek-acts"><button type="button" class="btn small" data-act="obj"><kbd>X</kbd>${esc(objAction(o))}</button></div>`;
+						: o.kind === 'screen'
+							? presenter
+								? `${titleOf(presenter)} · ${tn('office.results', world.meeting.count)}`
+								: t('office.noPresentation')
+							: '';
+			const key = o.kind === 'screen' ? 'E' : 'X';
+			const button = o.kind !== 'screen' || presenter ? `<div class="office-peek-acts"><button type="button" class="btn small" data-act="obj"><kbd>${key}</kbd>${esc(objAction(o))}</button></div>` : '';
+			html = `<div><div class="office-peek-title">${esc(title)}</div>${sub ? `<div class="muted small">${esc(sub)}</div>` : ''}</div>${button}`;
 			say = `${title}${sub ? ' · ' + sub : ''}`;
 		}
 		if (html !== peekSig) {
@@ -1019,6 +1574,9 @@ const Office = (() => {
 			const o = peek.obj;
 			if (o.kind === 'desk') {
 				if (document.getElementById('inbox').hidden) document.getElementById('btnInbox').click();
+			} else if (o.kind === 'screen') {
+				if (!world.meeting.presenter) return false;
+				openDetails(world.meeting.presenter, 'overview');
 			} else if (o.kind === 'kiosk') document.getElementById('btnNew').click();
 			else showRepoOnBoard(o.pod.key);
 			return true;
@@ -1035,10 +1593,8 @@ const Office = (() => {
 	/** The whiteboard's action: the board view with the repository filter set to this pod. */
 	function showRepoOnBoard(repo) {
 		setMainView('board');
-		const sel = document.getElementById('repoFilter');
-		if (![...sel.options].some((o) => o.value === repo)) return;
-		sel.value = repo;
-		sel.dispatchEvent(new Event('change'));
+		if (!boardRepos().some((r) => r.label === repo)) return;
+		setRepoFilter([repo]);
 	}
 
 	// ---------- HUD ----------
@@ -1088,7 +1644,7 @@ const Office = (() => {
 		m.fillStyle = colors.floor;
 		m.fillRect(0, 0, world.cols * s, world.rows * s);
 		for (const z of world.zones) {
-			m.fillStyle = z.kind === 'pod' ? colors.carpet[z.tint] : z.kind === 'lounge' ? colors.lounge : z.kind === 'reception' ? colors.reception : colors.coffee;
+			m.fillStyle = z.kind === 'pod' ? colors.carpet[z.tint] : z.kind === 'lounge' ? colors.lounge : z.kind === 'reception' ? colors.reception : z.kind === 'meeting' ? colors.meeting : colors.coffee;
 			m.fillRect(z.x * s, z.y * s, z.w * s, z.h * s);
 		}
 		m.fillStyle = colors.wallTop;
@@ -1162,6 +1718,7 @@ const Office = (() => {
 		world = WD.buildWorld(cards, { repoKey: repoNameOf, otherName: t('office.other') });
 		syncActors(now);
 		syncMessages(now);
+		syncPets();
 		// Until the user moves, the player stays at the desk: the first world may be built before the board loads.
 		if (first || (!player.touched && !same(tileOf(player), world.start))) placePlayer();
 		else if (WD.isSolid(world, Math.floor(player.x), Math.floor(player.y))) {
@@ -1242,6 +1799,10 @@ const Office = (() => {
 			renderPeek(false);
 			return;
 		}
+		if (k === 'e') {
+			if (doE()) e.preventDefault();
+			return;
+		}
 		const map = { x: 'term', i: 'info', r: 'done', m: 'msg' };
 		if (map[k] && act(map[k])) e.preventDefault();
 	}
@@ -1302,6 +1863,14 @@ const Office = (() => {
 			goTo({ x: Math.floor((e.clientX - r.left) / s), y: Math.floor((e.clientY - r.top) / s) }, true);
 			wrap.focus({ preventScroll: true });
 		});
+		el.pet = document.getElementById('officePet');
+		el.pet.value = WD.PETS.includes(myPetKind) ? myPetKind : 'none';
+		el.pet.addEventListener('change', () => {
+			myPetKind = el.pet.value;
+			store.set('cb_office_pet', myPetKind);
+			if (world) syncPets();
+			kick();
+		});
 		el.zoomIn.addEventListener('click', () => setZoom(1));
 		el.zoomOut.addEventListener('click', () => setZoom(-1));
 		el.center.addEventListener('click', () => {
@@ -1340,6 +1909,7 @@ const Office = (() => {
 		if (on) {
 			world = null;
 			actors.clear();
+			followers.clear();
 			peek = null;
 			dismissed = null;
 			keys.clear();

@@ -30,10 +30,11 @@ It runs on `127.0.0.1` and reads what the agents already write to disk. It chang
 - **In Review.** Unanswered questions, approvals, `needs input:` lines and results from every agent, with "Reply in terminal" and "Mark all results reviewed". Optional status hooks move a waiting session there within a second.
 - **Code changes per session.** `+added −deleted · files` on the card; a Changes pane with last-turn, uncommitted and whole-branch diffs next to the terminal, with the spec's verify commands one click away.
 - **Same-file warning.** Sessions in different worktrees of one repository that change the same files or lines get a chip. It turns red when the other branch already has an open pull request (opt-in, read-only GitHub, GitLab and Bitbucket).
-- **Tasks with a contract.** Describe the task and let an agent draft the card, or start from a template: goal, do, don't, done when, how to verify. Edit or read-only mode, and an own worktree and branch per task. "Ask for a review" hands a card's changes to Claude or Codex, read-only, for a second opinion.
+- **Tasks with a contract.** Describe the task and let an agent draft the card, or start from a template you can edit: goal, do, don't, done when, how to verify. Edit or read-only mode, and an own worktree and branch per task. "Ask for a review" hands a card's changes to Claude or Codex, read-only, for a second opinion.
+- **Automations (off by default).** Your own commands when a task starts, when it reports a result (a check that can send failures back to the agent) and before its worktree is removed. A command runs only after you allow its exact text.
 - **Hosted tasks.** Codex, opencode and Antigravity tasks run in tmux on the board's own socket, so they survive a board restart.
-- **Agents talk through the board.** MCP tools let sessions list each other, send messages, report status, ask you a question or propose a task. The first message between two sessions waits for your Allow.
-- **Office view.** The same cards as a small walkable office: sessions sit at their repository's desk and walk to yours when they need you.
+- **Agents talk through the board.** MCP tools let sessions list each other, send messages, report status, ask you a question or propose a task. The first message between two sessions waits for your Allow, and agents can be limited to sessions of their own repository.
+- **Office view.** The same cards as a small walkable office: sessions sit at their repository's desk, walk to yours with a question, and present results in the meeting room. Pets included.
 - **Desktop app and installable web app.** A tray icon with the In Review count, notifications and a hotkey. Korean and English UI.
 
 ## Screenshots
@@ -67,10 +68,10 @@ More: [Messages panel](docs/media/messages.png) · [Korean UI](docs/media/board-
 git clone https://github.com/yommyjooin/kanbash.git
 cd kanbash
 npm install     # builds or unpacks node-pty for your OS
-npm start       # prints the board URL (with a sign-in token) and opens it
+npm start       # opens the board, signed in with a one-time code
 ```
 
-Open the printed URL once. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the sign-in URL again. If another program holds port 4777, the board takes the next free port and remembers it.
+`npm start` opens the board with a one-time sign-in code that works once, for 60 seconds; you can also open the printed URL. A cookie keeps you signed in, so `http://127.0.0.1:4777/` then works as a bookmark. `npm run url` prints the sign-in URL again. If another program holds port 4777, the board takes the next free port and remembers it.
 
 > [!WARNING]
 > **The board is a shell.** Anyone with the board token can run any command as you, in any of your repositories. Keep it on this machine: never expose the port (ngrok, port forwarding, a reverse proxy, `0.0.0.0`) and never paste the sign-in link anywhere. See [Security](#security).
@@ -135,7 +136,7 @@ Docker is not used on purpose: the board must run the agents with your logins, r
 
 ## Configuration
 
-Most settings are in ⚙ in the top bar: language, repository folders, agents, layout presets, editor command, hosting services, the app. Environment variables:
+Most settings are in ⚙ in the top bar: language, agents, repositories and worktrees, templates, automations, layout presets, editor command, hosting services, the app. Environment variables:
 
 | Variable | Default | Use |
 | --- | --- | --- |
@@ -154,18 +155,18 @@ The background service copies these when it is installed: after a change, run `n
 
 ## Documentation
 
-- [Reference](docs/reference.md): columns, In Review, agents, hosted tasks, messages, terminals, changes, worktrees, labels, the office, the desktop app, data sources, limits.
-- [Architecture decisions](docs/adr/): hosting services, the desktop app, agent identity for the MCP tools.
+- [Reference](docs/reference.md): columns, In Review, agents, hosted tasks, messages, terminals, changes, worktrees, labels, templates, automations, the office, the desktop app, data sources, limits.
+- [Architecture decisions](docs/adr/): hosting services, the desktop app, agent identity for the MCP tools, automations, the one-time sign-in code.
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Security
 
 The board opens terminals and runs agents as you. Treat its token like an SSH key.
 
-- Listens on `127.0.0.1` only, checks the `Host` header (DNS-rebinding guard), and refuses cross-origin writes and WebSockets. Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`).
+- Listens on `127.0.0.1` only, checks the `Host` header (DNS-rebinding guard), and refuses cross-origin writes and WebSockets. Every request needs the token cookie (`HttpOnly`, `SameSite=Strict`). The browser the board opens gets a one-time code, never the token.
 - Agents never get the board token: hooks and MCP tools use a separate agent token that opens only `/api/events` and `/mcp`. The board checks which process is calling, so a model cannot pick who it speaks as.
 - The board changes no agent settings on its own: status hooks and message tools need two clicks on Apply, with a backup first.
-- Hosting services are off until you turn a host on, and read only.
+- Hosting services are off until you turn a host on, and read only. Automations are off until you turn them on, and never read a command from a repository.
 
 **Rotate the token** when it may have leaked: delete `~/.kanbash/token`, restart, and open the new link from `npm run url`.
 
@@ -177,7 +178,7 @@ The full rule list, known risks and how to report a vulnerability: [SECURITY.md]
 - Kanbash reads agent internals (`~/.claude`, `~/.codex`, opencode's and Antigravity's databases). Please [open an issue](https://github.com/yommyjooin/kanbash/issues) when something disappears after an agent update; `npm run smoke` checks the agents you have installed.
 - Antigravity support was built without a signed-in run and is marked unverified.
 - Windows is untested. The message tools need `lsof` and `ps` and answer `peer-unsupported` there.
-- Status refreshes every 4 s by polling; status hooks make waiting sessions show sooner.
+- Status refreshes every 4 s by polling while the page is visible (a hidden tab waits); status hooks make waiting sessions show sooner.
 
 ## Contributing
 

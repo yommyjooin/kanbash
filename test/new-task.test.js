@@ -135,3 +135,54 @@ test('GET /api/repos/branches lists local branches; a missing folder is 400', { 
 	assert.equal((await b.req('GET', '/api/repos/branches?cwd=/nonexistent/x')).status, 400);
 	assert.deepEqual((await b.req('GET', `/api/repos/branches?cwd=${encodeURIComponent(tmp())}`)).body.branches, []);
 });
+
+test('claude start: a Korean-only title gets a worktree; an untrusted folder is trusted in the pane, then the task starts', { skip }, async (t) => {
+	const dir = fs.realpathSync(repo({ 'a.txt': 'a\n' }));
+	const log = path.join(tmp(), 'bg.jsonl');
+	const made = [];
+	t.after(() => {
+		for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+	});
+	const open = (b, q, stop) =>
+		new Promise((resolve, reject) => {
+			const msgs = [];
+			const ws = new WebSocket(`ws://127.0.0.1:${b.port}/pty?${new URLSearchParams({ cols: 100, rows: 30, ...q })}`, {
+				headers: { Cookie: `cb_token=${b.token}`, Origin: `http://127.0.0.1:${b.port}` },
+			});
+			const timer = setTimeout(() => ws.close(), 6000);
+			ws.on('message', (raw) => {
+				const m = JSON.parse(raw);
+				msgs.push(m);
+				if (stop.includes(m.type)) ws.close();
+			});
+			ws.on('close', () => {
+				clearTimeout(timer);
+				const out = msgs.filter((m) => m.type === 'out').map((m) => m.data).join('');
+				made.push(...[...out.matchAll(/worktree (\S+)/g)].map((m) => m[1].replace('~', b.home)));
+				resolve({ out, msgs });
+			});
+			ws.on('error', reject);
+		});
+	const board = async (env) => {
+		const b = await startBoard({ KANBASH_TMUX: '', FAKE_CLAUDE_BG_LOG: log, ...env });
+		t.after(() => b.stop());
+		const card = (await b.req('POST', '/api/cards', { body: { title: '테스트', cwd: dir, worktree: true } })).body;
+		return { b, key: `card:${card.id}` };
+	};
+
+	const one = await board({});
+	const ok = await open(one.b, { mode: 'start', key: one.key }, ['job']);
+	assert.match(ok.out, /worktree \S+--task-[0-9a-f]+ on agent\/task-/, 'the card id names the worktree');
+	assert.ok(ok.msgs.some((m) => m.type === 'job'));
+
+	const two = await board({ FAKE_CLAUDE_UNTRUSTED: '1' });
+	const refused = await open(two.b, { mode: 'start', key: two.key }, ['trust']);
+	const trust = refused.msgs.find((m) => m.type === 'trust');
+	assert.ok(trust && trust.dir.includes('--task-'), 'the pane learns why, with the folder Claude ran in');
+	const asked = await open(two.b, { mode: 'trust', key: two.key }, ['trusted']);
+	assert.match(asked.out, /Do you trust the files in this folder/, "Claude's own question shows in the pane");
+	assert.ok(asked.msgs.some((m) => m.type === 'trusted'), 'the board sees the accepted trust');
+	const started = await open(two.b, { mode: 'start', key: two.key }, ['job']);
+	assert.ok(started.msgs.some((m) => m.type === 'job'), 'the start works now');
+	assert.match(started.out, new RegExp(`worktree ${trust.dir.replace(two.b.home, '~').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} on`), 'the same worktree, no second one');
+});

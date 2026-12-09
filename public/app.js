@@ -109,6 +109,12 @@ async function refresh() {
 			detailKey = c.key;
 			detailJob = c.jobId || detailJob;
 			renderDrawerHead(c);
+			syncAutoSec(c);
+			// The open Changes tab follows the session (CR-47); one git read at a time, at most every CHANGES_TTL.
+			if (activeTab === 'changes' && !$('#drawer').hidden && !changesPolling && Date.now() - changesView.at >= CHANGES_TTL) {
+				changesPolling = true;
+				renderChanges(c).finally(() => (changesPolling = false));
+			}
 		}
 	}
 	if (firstLoad) {
@@ -125,64 +131,149 @@ function cardByKey(key) {
 	return board.cards.find((c) => c.key === key || (c.jobId && c.jobId === key)) || board.cards.find((c) => c.hosted && 'card:' + c.hosted.boardCard === key) || null;
 }
 
-// Filter row (PM-F2): agents, repository, label. All kept across reloads; the search box stays in the top bar.
-// Label: one at a time; '' shows every card.
-let labelFilter = store.get('cb_label', '');
-const hasLabel = (c, l) => (c.labels || []).some((x) => x.toLowerCase() === l.toLowerCase());
+// Filter row (PM-F2, U15): agents, repository, label. All kept across reloads; the search box stays in the top bar.
+// Repository and label take several values: any value of one filter matches (OR), the filters together all apply (AND).
+// A value stored by an older version is one string; it becomes a one-item list.
+const asList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : typeof v === 'string' && v ? [v] : []);
+let labelFilter = asList(store.get('cb_label', []));
+const lc = (x) => String(x).toLowerCase();
+const hasLabel = (c, l) => (c.labels || []).some((x) => lc(x) === lc(l));
 // Agents switched off. Storing the off ones keeps a newly seen agent visible.
 let agentOff = new Set(store.get('cb_agents_off', []));
-let repoFilter = store.get('cb_repo', '');
+let repoFilter = asList(store.get('cb_repo', []));
 const repoNameOf = (c) => c.repoName || short(c.cwd);
 const presentAgents = () => [...new Set([...Object.keys(AGENT_LABELS), ...(board.agents || [])])].filter((a) => (board.agents || []).includes(a));
-const filtersActive = () => !!(labelFilter || repoFilter || presentAgents().some((a) => agentOff.has(a)));
+const filtersActive = () => !!(labelFilter.length || repoFilter.length || presentAgents().some((a) => agentOff.has(a)));
 
 function visibleCards() {
 	const q = $('#filter').value.trim().toLowerCase();
 	const showArchived = $('#showArchived').checked;
 	return board.cards.filter((c) => {
 		if (c.archived && !showArchived) return false;
-		if (labelFilter && !hasLabel(c, labelFilter)) return false;
+		if (labelFilter.length && !labelFilter.some((l) => hasLabel(c, l))) return false;
 		if (agentOff.has(c.agent)) return false;
-		if (repoFilter && repoNameOf(c) !== repoFilter) return false;
+		if (repoFilter.length && !repoFilter.includes(repoNameOf(c))) return false;
 		if (!q) return true;
 		return [c.name, c.cwd, c.branch, c.jobId, c.intent, c.agent && agentLabel(c.agent), ...(c.labels || [])].some((v) => String(v || '').toLowerCase().includes(q));
 	});
 }
 
-/** The filter's options: every label on the board, case ignored, A–Z. Always shown, so the feature can be found. */
-function renderLabelFilter() {
+/** Every label on the board with its card count (archived cards only when shown); case ignored, first spelling wins. Most used first. */
+function boardLabels() {
 	const by = new Map();
-	for (const c of board.cards) for (const l of c.labels || []) if (!by.has(l.toLowerCase())) by.set(l.toLowerCase(), l);
-	if (labelFilter && !by.has(labelFilter.toLowerCase())) by.set(labelFilter.toLowerCase(), labelFilter);
-	const all = [...by.values()].sort((a, b) => a.localeCompare(b));
-	const sel = $('#labelFilter');
-	const html =
-		`<option value="">${esc(t('label.all'))}</option>` +
-		(all.length ? all.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('') : `<option disabled>${esc(t('label.none'))}</option>`);
-	if (sel.dataset.html !== html) {
-		sel.innerHTML = html;
-		sel.dataset.html = html;
+	const showArchived = $('#showArchived').checked;
+	for (const c of board.cards) {
+		if (c.archived && !showArchived) continue;
+		for (const l of c.labels || []) {
+			const e = by.get(lc(l)) || { label: l, count: 0 };
+			e.count++;
+			by.set(lc(l), e);
+		}
 	}
-	sel.value = labelFilter;
+	return [...by.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
-function setLabelFilter(l) {
-	labelFilter = l || '';
-	store.set('cb_label', labelFilter);
+function boardRepos() {
+	const by = new Map();
+	for (const c of board.cards) {
+		if (c.archived && !$('#showArchived').checked) continue;
+		const r = repoNameOf(c);
+		if (r) by.set(r, (by.get(r) || 0) + 1);
+	}
+	return [...by.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label));
+}
+const FILTERS = {
+	repo: { get: () => repoFilter, set: (v) => (repoFilter = v), key: 'cb_repo', title: 'filter.repo', options: boardRepos, same: (a, b) => a === b },
+	label: { get: () => labelFilter, set: (v) => (labelFilter = v), key: 'cb_label', title: 'label.filter', options: boardLabels, same: (a, b) => lc(a) === lc(b) },
+};
+function setFilter(name, list) {
+	const f = FILTERS[name];
+	f.set(list);
+	store.set(f.key, list);
 	renderBoard();
 }
-$('#labelFilter').addEventListener('change', (e) => setLabelFilter(e.target.value));
+const setRepoFilter = (list) => setFilter('repo', list);
+/** A card's label chip: toggles that label in the Labels filter. */
+const toggleLabelFilter = (l) => setFilter('label', labelFilter.some((x) => lc(x) === lc(l)) ? labelFilter.filter((x) => lc(x) !== lc(l)) : [...labelFilter, l]);
 
-function renderRepoFilter() {
-	const names = new Set(board.cards.map(repoNameOf).filter(Boolean));
-	if (repoFilter) names.add(repoFilter);
-	const html = `<option value="">${esc(t('filter.allRepos'))}</option>` + [...names].sort((a, b) => a.localeCompare(b)).map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
-	const sel = $('#repoFilter');
-	if (sel.dataset.html !== html) {
-		sel.innerHTML = html;
-		sel.dataset.html = html;
-	}
-	sel.value = repoFilter;
+/** The button's text: "Repository: All", "Repository: a, b" (two at most), "Repository: 3 selected". */
+function renderFilterButton(name) {
+	const f = FILTERS[name];
+	const v = f.get();
+	const btn = $(name === 'repo' ? '#repoFilter' : '#labelFilter');
+	const text = `${t(f.title)}: ${!v.length ? t('filter.allValues') : v.length <= 2 ? v.join(', ') : t('filter.selected', { n: v.length })}`;
+	if (btn.textContent !== text) btn.textContent = text;
+	btn.title = v.join(', ') || t(name === 'repo' ? 'filter.repoTip' : 'label.filterTip');
+	btn.classList.toggle('on', v.length > 0);
 }
+const renderLabelFilter = () => renderFilterButton('label');
+const renderRepoFilter = () => renderFilterButton('repo');
+
+// Checklist popover (U15): search box, one checkbox row per value with its count, Clear at the bottom.
+let filterPopFor = null;
+function filterPopRows(name, q) {
+	const f = FILTERS[name];
+	const opts = f.options();
+	for (const v of f.get()) if (!opts.some((o) => f.same(o.label, v))) opts.push({ label: v, count: 0 }); // a stored value the board no longer has can still be cleared
+	const shown = opts.filter((o) => lc(o.label).includes(lc(q)));
+	if (!shown.length) return `<div class="muted small fp-empty">${esc(t(!opts.length && name === 'label' ? 'label.none' : 'filter.noMatch'))}</div>`;
+	return shown
+		.map((o) => `<label class="fp-row"><input type="checkbox" data-v="${esc(o.label)}"${f.get().some((x) => f.same(x, o.label)) ? ' checked' : ''} /><span class="fp-name">${esc(o.label)}</span><span class="muted small">${o.count}</span></label>`)
+		.join('');
+}
+function closeFilterPop(refocus) {
+	const btn = filterPopFor && $(`[data-filter="${filterPopFor}"]`);
+	$('#filterPop').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+	filterPopFor = null;
+}
+function openFilterPop(btn) {
+	const name = btn.dataset.filter;
+	if (filterPopFor === name && !$('#filterPop').hidden) return closeFilterPop(true);
+	closeFilterPop(false);
+	closeDrawerMenu(false);
+	const pop = $('#filterPop');
+	pop.setAttribute('aria-label', t(FILTERS[name].title));
+	pop.innerHTML = `<input type="search" class="input fp-search" autocomplete="off" placeholder="${esc(t('filter.search'))}" aria-label="${esc(t('filter.search'))}" /><div class="fp-list">${filterPopRows(name, '')}</div><button type="button" class="btn small fp-clear">${esc(t('filter.clearSel'))}</button>`;
+	filterPopFor = name;
+	btn.setAttribute('aria-expanded', 'true');
+	pop.hidden = false;
+	const r = btn.getBoundingClientRect();
+	pop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+	pop.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - pop.offsetHeight - 8)) + 'px';
+	pop.querySelector('.fp-search').focus();
+}
+for (const b of document.querySelectorAll('.filter-btn')) b.addEventListener('click', () => openFilterPop(b));
+$('#filterPop').addEventListener('input', (e) => {
+	if (e.target.classList.contains('fp-search')) $('#filterPop .fp-list').innerHTML = filterPopRows(filterPopFor, e.target.value);
+});
+$('#filterPop').addEventListener('change', (e) => {
+	const box = e.target.closest('input[data-v]');
+	if (!box || !filterPopFor) return;
+	const f = FILTERS[filterPopFor];
+	const rest = f.get().filter((x) => !f.same(x, box.dataset.v));
+	setFilter(filterPopFor, box.checked ? [...rest, box.dataset.v] : rest);
+});
+$('#filterPop').addEventListener('click', (e) => {
+	if (!e.target.closest('.fp-clear')) return;
+	setFilter(filterPopFor, []);
+	for (const b of $('#filterPop').querySelectorAll('input[data-v]')) b.checked = false;
+});
+// Arrows move between the search box, the rows and Clear; Space toggles a row (native checkbox).
+$('#filterPop').addEventListener('keydown', (e) => {
+	if (e.key === 'Tab') return closeFilterPop(true);
+	if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+	e.preventDefault();
+	const items = [...$('#filterPop').querySelectorAll('.fp-search, input[data-v], .fp-clear')];
+	const at = items.indexOf(document.activeElement);
+	items[Math.max(0, Math.min(items.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#filterPop').hidden && !e.target.closest('#filterPop') && !e.target.closest('.filter-btn')) closeFilterPop(false);
+});
+
 /** One toggle per agent on the board. Ring solid: these are choices, not a watch-only mark. */
 function renderAgentToggles() {
 	const html = presentAgents()
@@ -215,24 +306,175 @@ $('#agentToggles').addEventListener('click', (e) => {
 	renderBoard();
 	$(`#agentToggles [data-agent="${b.dataset.agent}"]`).focus(); // the row redraws; keep the keyboard on the toggle
 });
-$('#repoFilter').addEventListener('change', (e) => {
-	repoFilter = e.target.value;
-	store.set('cb_repo', repoFilter);
-	renderBoard();
-});
 $('#clearFilters').addEventListener('click', () => {
 	agentOff = new Set();
-	repoFilter = '';
-	labelFilter = '';
+	repoFilter = [];
+	labelFilter = [];
 	store.set('cb_agents_off', []);
-	store.set('cb_repo', '');
-	store.set('cb_label', '');
+	store.set('cb_repo', []);
+	store.set('cb_label', []);
 	renderBoard();
 });
+// ---------- label chip input (U14): one widget for the New task form and the drawer header ----------
+const LABEL_MAX = 8; // same limits as lib/labels.js; the server checks them again
+const LABEL_LEN = 32;
+let liSeq = 0;
+/**
+ * Chips with ×, a text box, and a suggestion list (the board's labels, most used first).
+ * Enter or comma adds, Backspace on an empty box removes the last chip. onChange gets the new list after every change.
+ * Returns { get, set, flush, focused }.
+ */
+function labelInput(el, { value = [], onChange = () => {}, label = '' } = {}) {
+	const id = 'li' + ++liSeq;
+	let vals = [...value];
+	let open = false;
+	let active = -1;
+	let opts = [];
+	el.classList.add('label-input');
+	el.innerHTML = `<div class="li-box"><input class="li-text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-list" aria-label="${esc(label || t('label.title'))}" autocomplete="off" placeholder="${esc(t('label.add'))}" /></div><ul class="li-list" id="${id}-list" role="listbox" hidden></ul><div class="li-hint muted small" role="status"></div>`;
+	const box = el.querySelector('.li-box');
+	const input = el.querySelector('.li-text');
+	const list = el.querySelector('.li-list');
+	const hint = el.querySelector('.li-hint');
+	const say = (key, vars) => (hint.textContent = key ? t(key, vars) : '');
+	const clean = (x) => x.replace(/,/g, ' ').trim().replace(/\s+/g, ' ');
+
+	function drawChips() {
+		for (const c of box.querySelectorAll('.li-chip')) c.remove();
+		vals.forEach((l, i) => {
+			const chip = document.createElement('span');
+			chip.className = 'chip label li-chip';
+			chip.innerHTML = `${esc(l)}<button type="button" class="li-x" data-i="${i}" tabindex="-1" aria-label="${esc(t('label.remove', { label: l }))}">×</button>`;
+			box.insertBefore(chip, input);
+		});
+		input.placeholder = vals.length ? '' : t('label.add');
+	}
+	function options() {
+		if (vals.length >= LABEL_MAX) return []; // nothing can be added at the limit
+		const q = lc(input.value.trim());
+		const out = boardLabels().filter((o) => !vals.some((v) => lc(v) === lc(o.label)) && lc(o.label).includes(q));
+		const typed = clean(input.value);
+		const row = out.map((o) => ({ label: o.label, text: o.label, count: o.count }));
+		if (typed && !boardLabels().some((o) => lc(o.label) === lc(typed)) && !vals.some((v) => lc(v) === lc(typed)) && typed.length <= LABEL_LEN) row.push({ label: typed, text: t('label.create', { label: typed }), create: true });
+		return row;
+	}
+	function drawList() {
+		opts = open ? options() : [];
+		if (active >= opts.length) active = opts.length - 1;
+		list.hidden = !opts.length;
+		input.setAttribute('aria-expanded', String(!!opts.length));
+		list.innerHTML = opts.map((o, i) => `<li class="li-opt${i === active ? ' active' : ''}" role="option" id="${id}-o${i}" aria-selected="${i === active}" data-i="${i}"><span class="li-opt-name">${esc(o.text)}</span>${o.count ? `<span class="muted small">${o.count}</span>` : ''}</li>`).join('');
+		if (active >= 0 && opts.length) input.setAttribute('aria-activedescendant', `${id}-o${active}`);
+		else input.removeAttribute('aria-activedescendant');
+	}
+	function show(on) {
+		open = on;
+		if (!on) active = -1;
+		drawList();
+	}
+	/** Adds one label. True when the box may be cleared (added, or already there). */
+	function add(text) {
+		const l = clean(text);
+		if (!l) return false;
+		if (vals.some((v) => lc(v) === lc(l))) return true;
+		if (l.length > LABEL_LEN) return say('label.tooLong', { n: LABEL_LEN }), false;
+		if (vals.length >= LABEL_MAX) return say('label.tooMany', { n: LABEL_MAX }), false;
+		vals.push(l);
+		say('');
+		drawChips();
+		onChange([...vals]);
+		return true;
+	}
+	function remove(i) {
+		vals.splice(i, 1);
+		say('');
+		drawChips();
+		drawList();
+		onChange([...vals]);
+	}
+	function commit(text) {
+		if (add(text)) input.value = '';
+		drawList();
+	}
+
+	input.addEventListener('input', () => {
+		if (input.value.includes(',')) {
+			const parts = input.value.split(',');
+			input.value = parts.pop();
+			for (const p of parts) if (!add(p)) input.value = p + (input.value ? ',' + input.value : '');
+		}
+		say(clean(input.value).length > LABEL_LEN ? 'label.tooLong' : '', { n: LABEL_LEN });
+		active = -1;
+		show(true);
+	});
+	input.addEventListener('focus', () => show(true));
+	input.addEventListener('keydown', (e) => {
+		if (e.isComposing) return;
+		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			if (!open) show(true);
+			if (!opts.length) return;
+			active = (active + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+			drawList();
+			list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+		} else if (e.key === 'Enter') {
+			e.preventDefault(); // Enter never submits the form from here
+			commit(active >= 0 && opts[active] ? opts[active].label : input.value);
+		} else if (e.key === ',') {
+			e.preventDefault();
+			commit(input.value);
+		} else if (e.key === 'Backspace' && !input.value && vals.length) {
+			remove(vals.length - 1);
+		} else if (e.key === 'Escape' && open && opts.length) {
+			show(false); // the first Esc closes the list only; the window stays
+		}
+	});
+	// Typed text that never got its Enter is kept when focus leaves, so a form submit does not lose it.
+	el.addEventListener('focusout', (e) => {
+		if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+		if (input.value.trim() && add(input.value)) input.value = '';
+		show(false);
+	});
+	list.addEventListener('mousedown', (e) => e.preventDefault()); // keep the focus in the text box
+	list.addEventListener('click', (e) => {
+		const o = e.target.closest('[data-i]');
+		if (o && opts[o.dataset.i]) commit(opts[o.dataset.i].label);
+	});
+	box.addEventListener('click', (e) => {
+		const x = e.target.closest('.li-x');
+		if (x) remove(Number(x.dataset.i));
+		input.focus();
+	});
+	drawChips();
+	window.addEventListener('langchange', () => {
+		input.setAttribute('aria-label', t('label.title'));
+		drawChips();
+	});
+	return {
+		get: () => [...vals],
+		/** Replaces the chips without calling onChange (the caller already knows). */
+		set(list) {
+			vals = [...list];
+			say('');
+			drawChips();
+			drawList();
+		},
+		/** Adds the typed text as a chip; returns the list. */
+		flush() {
+			if (input.value.trim() && add(input.value)) input.value = '';
+			return [...vals];
+		},
+		focused: () => el.contains(document.activeElement),
+	};
+}
+
 function labelsHtml(c) {
 	if (!c.labels || !c.labels.length) return '';
 	return `<div class="card-labels">${c.labels
-		.map((l) => `<span class="chip label ${labelFilter && l.toLowerCase() === labelFilter.toLowerCase() ? 'on' : ''}" data-label="${esc(l)}" title="${esc(t('label.chipTip'))}">${esc(l)}</span>`)
+		.map((l) => {
+			const on = labelFilter.some((x) => lc(x) === lc(l));
+			return `<button type="button" class="chip label ${on ? 'on' : ''}" data-label="${esc(l)}" aria-pressed="${on}" title="${esc(t('label.chipTip'))}">${esc(l)}</button>`;
+		})
 		.join('')}</div>`;
 }
 
@@ -321,7 +563,9 @@ async function archiveDoneOlder() {
 		toast(tn('bulk.archived', r.archived), {
 			label: t('bulk.undo'),
 			run: async () => {
-				await Promise.all(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' }).catch(() => {})));
+				const res = await Promise.allSettled(r.keys.map((k) => api(`/api/cards/${encodeURIComponent(k)}/unarchive`, { method: 'POST' })));
+				const failed = res.filter((x) => x.status === 'rejected').length;
+				if (failed) toast(tn('bulk.undoFailed', failed));
 				refresh();
 			},
 		});
@@ -350,8 +594,11 @@ function renderBoard() {
 	const el = $('#board');
 	const scroll = [...el.querySelectorAll('.column-body')].map((b) => b.scrollTop);
 	const openKeys = new Set(openPaneKeys().concat(popped ? remoteKeys : []));
-	// The board redraws on every refresh: a card the keyboard sits on keeps its focus.
-	const focusedKey = document.activeElement && document.activeElement.classList.contains('card') && el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+	// The board redraws on every refresh: a card the keyboard sits on, or a button in it, keeps its focus.
+	const act = document.activeElement;
+	const inCard = act && el.contains(act) ? act.closest('.card') : null;
+	const focusedKey = inCard ? inCard.dataset.key : null;
+	const focusedAt = inCard && act !== inCard ? [...inCard.querySelectorAll('button, a[href]')].indexOf(act) : -1;
 	el.innerHTML = COLUMNS.map((col) => {
 		const list = cards
 			.filter((c) => c.column === col.id)
@@ -372,7 +619,7 @@ function renderBoard() {
 	el.querySelectorAll('.column-body').forEach((b, i) => (b.scrollTop = scroll[i] || 0));
 	if (focusedKey) {
 		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
-		if (again) again.focus({ preventScroll: true });
+		if (again) ((focusedAt >= 0 && again.querySelectorAll('button, a[href]')[focusedAt]) || again).focus({ preventScroll: true });
 	}
 	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
 		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
@@ -406,9 +653,9 @@ function subsHtml(c) {
 	if (!s || !s.total) return '';
 	const rows = s.active
 		.map(
-			(a) => `<div class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
+			(a) => `<button type="button" class="sub-row" data-sub="${esc(c.key)}" data-tool="${esc(a.toolUseId)}" title="${esc(a.type)} · ${esc(a.description)}${a.worktree ? ` · ${esc(t('card.worktree'))}` : ''} — ${esc(t('card.clickDetail'))}">
 			<span class="dot ${a.status}"></span><span class="type">${esc(a.type)}</span><span class="desc">${a.worktree ? '⑂ ' : ''}${esc(a.description)}</span>
-			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></div>`,
+			<span class="time">${a.status === 'running' ? esc(since(a.startedAt)) : esc(subLabel(a.status))}</span></button>`,
 		)
 		.join('');
 	const parts = [];
@@ -416,7 +663,7 @@ function subsHtml(c) {
 	if (s.failed) parts.push(`<span class="fail">${esc(t('card.subFail', { n: s.failed }))}</span>`);
 	if (s.stopped) parts.push(`<span>${esc(t('card.subStop', { n: s.stopped }))}</span>`);
 	parts.push(`<span>${esc(t('card.subDone', { n: s.done }))}</span>`);
-	return `<div class="subs">${rows}<div class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></div></div>`;
+	return `<div class="subs">${rows}<button type="button" class="sub-sum sub-row" data-sub="${esc(c.key)}" title="${esc(t('card.subAllTip'))}" style="grid-template-columns:auto 1fr"><span>${esc(t('agents.count', { n: s.total }))}</span><span style="display:flex;gap:8px;justify-content:flex-end">${parts.join('')}</span></button></div>`;
 }
 
 /** ✓ after "Mark reviewed", until the session does anything new. */
@@ -474,7 +721,7 @@ function avatarHtml(c, size = 20, { you = false } = {}) {
 	return `<span class="avatars" style="--size:${size}px">${me}${agent}</span>`;
 }
 
-/** Repository tabs of a session: home, edited and visited repositories with file counts. */
+/** Repository tabs of a session (plan changes-view P2b): home, edited and visited repositories with file counts. */
 function repoTabsHtml(repos, current, attr) {
 	if (!repos || !repos.length || (repos.length === 1 && repos[0].home)) return '';
 	return `<div class="repo-tabs" role="group" aria-label="${esc(t('changes.reposLabel'))}">${repos
@@ -486,7 +733,7 @@ function repoTabsHtml(repos, current, attr) {
 		.join('')}</div>`;
 }
 
-/** "+add −del · N files" on a card: branch totals from the server. Click opens the Changes tab. */
+/** "+add −del · N files" on a card: branch totals from the server (plan changes-view P1). Click opens the Changes tab. */
 function diffstatHtml(c) {
 	const ch = c.changes;
 	if (!view.numbers || !ch || !ch.files) return '';
@@ -494,10 +741,10 @@ function diffstatHtml(c) {
 	const tip = multi
 		? t('card.changesReposTip') + '\n' + ch.repos.map((r) => `${r.name}: +${r.add} −${r.del} · ${tn('changes.files', r.files)}`).join('\n')
 		: t('card.changesTip', { base: ch.base || (ch.repos && ch.repos[0] && ch.repos[0].base) || 'main' });
-	return `<span class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</span>`;
+	return `<button type="button" class="diffstat mono" data-changes="${esc(c.key)}" title="${esc(tip)}"><span class="add">+${ch.add}</span> <span class="del">−${ch.del}</span> · ${esc(tn('changes.files', ch.files))}${multi ? ` · ${esc(tn('changes.repos', ch.repos.length))}` : ''}</button>`;
 }
 
-// ---------- base branch ----------
+// ---------- base branch (plan changes-view P7) ----------
 // Branch mode compares with a base. The label says how it was chosen and opens a picker; the pick is saved per repository.
 function baseLabelHtml(d) {
 	if (d.mode !== 'branch') return `<span class="muted">${esc(t('changes.vsHead'))}</span>`;
@@ -550,7 +797,7 @@ document.addEventListener('mousedown', (e) => {
 	if (!pop.hidden && !e.target.closest('#basePop') && !e.target.closest('[data-base]')) pop.hidden = true;
 });
 
-// ---------- same-file warning ----------
+// ---------- same-file warning (plan changes-view P5, design C) ----------
 // The server compares worktrees of one repository; "hide" lasts until the overlap changes (other session or files).
 const overlapSig = (o) => o.others.map((x) => `${x.key}:${x.level}:${x.pr ? x.pr.number : ''}:${x.files.map((f) => f.path).join(',')}`).join('|');
 function overlapShown(c) {
@@ -645,6 +892,97 @@ function kindLabel(c) {
 	if (observedUi(c)) return t('origin.cli');
 	return I18N.ko['kind.' + c.kind] ? t('kind.' + c.kind) : c.kind;
 }
+// ---------- automations (ADR 0004): chip, drawer section, log, the user's OK ----------
+const autoTrig = (r) => t('auto.trig.' + r.trigger);
+/** The chip next to the state chip: ⚙ running, ✓ passed, ✗ failed, ⏸ waiting for the user's OK, or "off". */
+function autoChip(c) {
+	const r = c.auto;
+	if (!r) return '';
+	const tip = r.cmd ? `${autoTrig(r)}: ${r.cmd}` : autoTrig(r);
+	if (r.state === 'running') return `<span class="chip working" title="${esc(tip)}">⚙ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'waiting') return `<span class="chip needs" title="${esc(tip)}">⏸ ${esc(t('auto.waiting'))}</span>`;
+	if (r.state === 'ok' && r.cmd) return `<span class="chip done" title="${esc(tip)}">✓ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'fail' || r.state === 'timeout') return `<span class="chip failed" title="${esc(tip)}">✗ ${esc(autoTrig(r))}</span>`;
+	if (r.state === 'skipped' && r.note === 'off') return `<span class="chip" title="${esc(t('auto.offTip'))}">${esc(t('auto.off'))}</span>`;
+	return '';
+}
+const AUTO_CHIP = { running: 'working', waiting: 'needs', ok: 'done', fail: 'failed', timeout: 'failed', skipped: '' };
+function autoStateChip(r) {
+	const label = r.state === 'skipped' && r.note === 'off' ? t('auto.off') : t('auto.state.' + r.state);
+	return `<span class="chip ${AUTO_CHIP[r.state] || ''}">${esc(label)}</span>`;
+}
+function autoSpan(r) {
+	if (!r.startedAt) return '—';
+	const ms = Date.parse(r.endedAt || new Date().toISOString()) - Date.parse(r.startedAt);
+	return ms < 60000 ? t('auto.sec', { n: Math.max(0, Math.round(ms / 1000)) }) : t('auto.min', { n: Math.round(ms / 60000) });
+}
+/** The buttons of a run: the user's OK when it waits, its log once it ran, Run again for a check or a start command. */
+function autoActs(key, r, small = true) {
+	const b = (attrs, label, primary) => `<button type="button" class="btn${small ? ' small' : ''}${primary ? ' primary' : ''}" data-key="${esc(key)}" data-run="${esc(r.id)}" ${attrs}>${esc(label)}</button>`;
+	if (r.state === 'waiting') return b('data-autodec="once"', t('auto.once'), true) + b('data-autodec="always"', t('auto.always')) + b('data-autodec="skip"', t('auto.skip'));
+	const out = [];
+	if (r.startedAt) out.push(b('data-runlog="1"', t('auto.viewLog')));
+	if (r.cmd && r.state !== 'running' && (r.trigger === 'review' || r.trigger === 'start')) out.push(b(`data-rerun="${r.trigger}"`, t('auto.rerun')));
+	return out.join('');
+}
+function autoSecHtml(c) {
+	const runs = c.autoRuns || [];
+	if (!runs.length) return '<div id="ovAuto"></div>';
+	const cmd = (r) => (r.cmd ? `<span class="mono">${esc(r.cmd)}</span>` : r.ask ? esc(t('auto.asked', { agent: agentLabel(r.ask.agent) })) : '—');
+	return `<div class="sec" id="ovAuto"><h3>${esc(t('auto.secTitle'))}</h3><table class="list auto-runs"><tr><th>${esc(t('auto.thTrigger'))}</th><th>${esc(t('auto.thCommand'))}</th><th>${esc(t('drawer.status'))}</th><th>${esc(t('auto.thTime'))}</th><th></th></tr>${runs
+		.map(
+			(r) =>
+				`<tr><td>${esc(autoTrig(r))}</td><td>${cmd(r)}${r.sent && r.sent !== 'no-session' ? `<div class="muted small">${esc(t('auto.sent'))}</div>` : r.sent === 'no-session' ? `<div class="muted small">${esc(t('auto.notSent'))}</div>` : ''}</td><td>${autoStateChip(r)}${r.exit !== null && r.exit !== undefined && r.state === 'fail' ? ` <span class="muted small">exit ${esc(String(r.exit))}</span>` : ''}</td><td title="${esc(r.at ? new Date(r.at).toLocaleString(LANG) : '')}">${esc(autoSpan(r))}</td><td><div class="auto-acts">${autoActs(c.key, r)}</div></td></tr>`,
+		)
+		.join('')}</table></div>`;
+}
+/** Board polls keep the drawer's Automations section current; the rest of the Overview stays as it was drawn. */
+function syncAutoSec(c) {
+	const el = $('#ovAuto');
+	if (!el || activeTab !== 'overview') return;
+	const html = autoSecHtml(c);
+	if (el.dataset.html !== html) {
+		el.outerHTML = html;
+		$('#ovAuto').dataset.html = html;
+	}
+}
+async function showRunLog(id, title) {
+	let text;
+	try {
+		const res = await fetch(`/api/runs/${encodeURIComponent(id)}/log`);
+		if (!res.ok) throw new Error(t('auto.noLog'));
+		text = await res.text();
+	} catch (err) {
+		return toast(err.message);
+	}
+	$('#logTitle').textContent = title || t('auto.log');
+	$('#logText').textContent = text || t('auto.emptyLog');
+	openModal($('#logModal'));
+	$('#logText').scrollTop = $('#logText').scrollHeight;
+	$('#logClose').focus();
+}
+$('#logClose').addEventListener('click', () => closeModal($('#logModal')));
+$('#logModal').addEventListener('click', (e) => e.target.id === 'logModal' && closeModal($('#logModal')));
+// One handler for the drawer, In Review and Settings: the user's OK, the log, Run again.
+document.addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-autodec], [data-runlog], [data-rerun]');
+	if (!b) return;
+	const key = b.dataset.key;
+	if (b.dataset.runlog) {
+		const r = (cardByKey(key) && (cardByKey(key).autoRuns || []).find((x) => x.id === b.dataset.run)) || (autoData && autoData.runs.find((x) => x.id === b.dataset.run));
+		return showRunLog(b.dataset.run, r ? `${autoTrig(r)} · ${r.cmd.split('\n')[0]}` : '');
+	}
+	b.disabled = true;
+	try {
+		if (b.dataset.autodec) await api(`/api/cards/${encodeURIComponent(key)}/automation`, { method: 'POST', body: { run: b.dataset.run, decision: b.dataset.autodec } });
+		else await api(`/api/cards/${encodeURIComponent(key)}/automation/rerun`, { method: 'POST', body: { trigger: b.dataset.rerun } });
+	} catch (err) {
+		toast(err.message);
+	}
+	b.disabled = false;
+	refresh();
+});
+
 function cardHtml(c, inPane) {
 	// A card not started already says "Backlog" in its state chip: no second chip with the same word.
 	const kind = c.kind === 'board' && !c.jobId && !c.hosted ? '' : kindLabel(c);
@@ -658,9 +996,9 @@ function cardHtml(c, inPane) {
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="button" tabindex="0" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
-		<div class="card-meta">${stateChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
+		<div class="card-meta">${stateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
 		${pct !== null ? `<div class="progress" title="${esc(t('card.tasks', c.progress))}"><div style="width:${pct}%"></div></div><div class="card-meta">${esc(t('card.tasks', c.progress))}</div>` : ''}
 		${c.checks ? `<div class="card-meta"><span class="chip checks ${c.checks.done === c.checks.total ? 'done' : ''}" title="${esc(t('card.checksTip', c.checks))}">${c.checks.done === c.checks.total ? '✓ ' : ''}${c.checks.done}/${c.checks.total}</span></div>` : ''}
@@ -699,7 +1037,7 @@ $('#board').addEventListener('click', (e) => {
 	if (rv) return openCardPane(rv.dataset.review);
 	if (e.target.closest('[data-pr]')) return; // the link opens the pull request; the card stays as it is
 	const lb = e.target.closest('[data-label]');
-	if (lb) return setLabelFilter(labelFilter.toLowerCase() === lb.dataset.label.toLowerCase() ? '' : lb.dataset.label); // a second click clears
+	if (lb) return toggleLabelFilter(lb.dataset.label); // a second click takes it out again
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
@@ -744,6 +1082,7 @@ function openDetails(key, tab) {
 	showTab(tab || activeTab);
 }
 function closeDetails() {
+	closeDrawerMenu(false);
 	detailKey = null;
 	$('#drawer').hidden = true;
 	renderBoard();
@@ -757,25 +1096,121 @@ function renderDrawerHead(c) {
 	$('#dSub').textContent = [c.jobId && `job ${c.jobId}`, c.sessionId && `session ${c.sessionId.slice(0, 8)}`, short(c.cwd), c.branch, c.model]
 		.filter(Boolean)
 		.join(' · ');
+	syncDrawerLabels(c);
+	// U16: one primary action by state, at most two secondary ones, the rest in the ⋯ menu.
 	const notStarted = c.kind === 'board' && !c.jobId && !c.hosted;
-	const acts = [`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`];
-	if (c.column === 'needs' && c.needs.length) acts.push(`<button class="btn" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
-	if (canConverse(c))
-		acts.push(`<button class="btn" data-act="converse" title="${esc(t('drawer.converseTip'))}">${esc(t('drawer.converse'))}</button>`);
-	if (c.jobId && c.live && c.kind === 'background') acts.push(`<button class="btn danger" data-act="stop">${esc(t('drawer.stop'))}</button>`);
-	// One Remove for every agent (same meaning; server picks claude rm, codex archive or the backlog card).
-	if (removable(c)) acts.push(`<button class="btn danger" data-act="remove" title="${esc(t('drawer.removeTip'))}">${esc(t('drawer.remove'))}</button>`);
+	const inReview = c.column === 'needs' && c.needs.length;
+	const acts = [];
+	if (inReview) acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
+	else acts.push(`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`);
+	if (inReview) acts.push(`<button class="btn" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
 	if (c.kind !== 'board' && reviewers().length) acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button'))}</button>`);
-	if (c.cwd && c.kind !== 'board') acts.push(`<button class="btn" data-act="editor" title="${esc(t('editor.tip'))}">${esc(t('editor.open'))}</button>`);
-	acts.push(
-		`<button class="btn" data-act="${c.archived ? 'unarchive' : 'archive'}" title="${esc(t('drawer.archiveTip'))}">${esc(t(c.archived ? 'drawer.unarchive' : 'drawer.archive'))}</button>`,
-	);
-	$('#dActions').innerHTML = acts.join('');
+	acts.push(`<button type="button" class="btn icon" id="dMore" aria-haspopup="menu" aria-expanded="${!$('#drawerMenu').hidden}" title="${esc(t('drawer.more'))}" aria-label="${esc(t('drawer.more'))}">⋯</button>`);
+	const html = acts.join('');
+	const box = $('#dActions');
+	if (box.dataset.html !== html) {
+		box.innerHTML = html;
+		box.dataset.html = html;
+	}
 }
 
-$('#dActions').addEventListener('click', async (e) => {
-	const act = e.target.dataset.act;
+// ---------- drawer labels (U14): the chip input under the title saves at once ----------
+let drawerLabels = null;
+let drawerLabelsKey = null;
+let labelPending = null; // { key, seq } while a change waits for its save or is being saved
+let labelSeq = 0;
+const labelTimers = new Map(); // per card key: a change on another card must not cancel this card's save (CR-51)
+function syncDrawerLabels(c) {
+	if (!drawerLabels) drawerLabels = labelInput($('#dLabels'), { onChange: queueLabelSave, label: t('label.title') });
+	// The poll must not reset what the user is typing or what is still being saved.
+	const mine = labelPending && labelPending.key === c.key;
+	if (drawerLabelsKey === c.key && (mine || drawerLabels.focused())) return;
+	drawerLabelsKey = c.key;
+	const now = drawerLabels.get();
+	if (now.length !== (c.labels || []).length || now.some((l, i) => l !== c.labels[i])) drawerLabels.set(c.labels || []);
+}
+function queueLabelSave(list) {
+	const key = drawerLabelsKey;
+	const seq = ++labelSeq;
+	labelPending = { key, seq };
+	clearTimeout(labelTimers.get(key));
+	labelTimers.set(key, setTimeout(async () => {
+		labelTimers.delete(key);
+		const c = cardByKey(key);
+		try {
+			const r = await api(`/api/cards/${encodeURIComponent(key)}/labels`, { method: 'PUT', body: { labels: list } });
+			if (c) c.labels = r.labels;
+			if (labelPending && labelPending.seq === seq) labelPending = null;
+			renderBoard();
+		} catch (err) {
+			toast(err.message);
+			if (labelPending && labelPending.seq === seq) labelPending = null;
+			if (c && drawerLabelsKey === key) drawerLabels.set(c.labels || []); // show what the board really has
+		}
+	}, 300));
+}
+
+// ---------- drawer ⋯ menu (U16): same look and keys as the pane menu ----------
+function drawerMenuHtml(c) {
+	const item = (act, key, tip, danger) => `<button type="button" class="menu-item${danger ? ' danger-text' : ''}" role="menuitem" data-act="${act}"${tip ? ` title="${esc(t(tip))}"` : ''}>${esc(t(key))}</button>`;
+	const work = [c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
+	const organise = [item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')];
+	const danger = [c.jobId && c.live && c.kind === 'background' && item('stop', 'drawer.stop', null, true), removable(c) && item('remove', 'drawer.remove', 'drawer.removeTip', true)].filter(Boolean);
+	return [['drawer.grpWork', work], ['drawer.grpOrganise', organise], ['drawer.grpDanger', danger]]
+		.filter(([, items]) => items.length)
+		.map(([key, items]) => `<div role="group" aria-label="${esc(t(key))}"><div class="menu-group" aria-hidden="true">${esc(t(key))}</div>${items.join('')}</div>`)
+		.join('<div class="menu-sep" role="separator"></div>');
+}
+function closeDrawerMenu(refocus) {
+	const btn = $('#dMore');
+	$('#drawerMenu').hidden = true;
+	if (btn) {
+		btn.setAttribute('aria-expanded', 'false');
+		if (refocus) btn.focus();
+	}
+}
+function toggleDrawerMenu(btn) {
+	const c = cardByKey(detailKey);
+	if (!c) return;
+	if (!$('#drawerMenu').hidden) return closeDrawerMenu(true);
+	closeFilterPop(false);
+	const menu = $('#drawerMenu');
+	menu.innerHTML = drawerMenuHtml(c);
+	btn.setAttribute('aria-expanded', 'true');
+	menu.hidden = false;
+	const r = btn.getBoundingClientRect();
+	menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+	menu.style.top = Math.min(r.bottom + 4, Math.max(8, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+	menu.querySelector('.menu-item').focus();
+}
+$('#drawerMenu').addEventListener('click', (e) => {
+	const a = e.target.closest('[data-act]');
+	if (!a) return;
+	closeDrawerMenu(true);
+	drawerAct(a.dataset.act);
+});
+$('#drawerMenu').addEventListener('keydown', (e) => {
+	const items = [...$('#drawerMenu').querySelectorAll('.menu-item')];
+	const at = items.indexOf(document.activeElement);
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		e.preventDefault();
+		items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+	} else if (e.key === 'Tab') {
+		e.preventDefault();
+		closeDrawerMenu(true);
+	}
+});
+document.addEventListener('mousedown', (e) => {
+	if (!$('#drawerMenu').hidden && !e.target.closest('#drawerMenu') && !e.target.closest('#dMore')) closeDrawerMenu(false);
+});
+
+$('#dActions').addEventListener('click', (e) => {
+	if (e.target.closest('#dMore')) return toggleDrawerMenu(e.target.closest('#dMore'));
+	const b = e.target.closest('[data-act]');
+	if (b) drawerAct(b.dataset.act);
+});
+async function drawerAct(act) {
 	const c = cardByKey(detailKey);
 	if (!act || !c) return;
 	try {
@@ -789,7 +1224,7 @@ $('#dActions').addEventListener('click', async (e) => {
 				title: t('ask.title'),
 				input: { multiline: true, value: t('ask.default'), label: t('ask.prompt') },
 				body: t('ask.prompt'),
-				choices: picks.map((id) => ({ value: id, label: AGENT_LABEL[id] })),
+				choices: picks.map((id) => ({ value: id, label: AGENT_LABELS[id] })),
 				choice: picks.includes(askTarget(c)) ? askTarget(c) : picks[0],
 				choicesLabel: t('ask.reviewer'),
 				confirm: t('ask.send'),
@@ -815,7 +1250,7 @@ $('#dActions').addEventListener('click', async (e) => {
 		toast(err.message);
 	}
 	refresh();
-});
+}
 
 /** `claude rm`, then at most one override the CLI itself offered, each behind its own confirm. True when removed. */
 /** Cards Remove works on: Claude background sessions, Codex sessions (with the CLI), board cards. */
@@ -858,6 +1293,49 @@ async function removeSession(c) {
 	}
 }
 
+// ---------- modal dialogs: focus trap, Esc and focus return (CR-44) ----------
+const modalStack = []; // open modals, the top one last: only the top one takes Tab and Esc
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
+/**
+ * Shows a .modal-backdrop as a modal dialog. Tab stays inside it; Esc calls onEscape (default: closeModal);
+ * onKey sees the other keys first. closeModal returns the focus to the element that had it before.
+ */
+function openModal(el, { onEscape, onKey } = {}) {
+	if (modalStack.some((m) => m.el === el)) return;
+	const entry = { el, opener: document.activeElement };
+	entry.keys = (e) => {
+		if (modalStack[modalStack.length - 1] !== entry || e.isComposing) return;
+		if (e.key === 'Escape') {
+			// An open label list closes first (labelInput handles that Esc).
+			if (document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return;
+			e.preventDefault();
+			e.stopPropagation();
+			return onEscape ? onEscape() : closeModal(el);
+		}
+		if (onKey && onKey(e)) return;
+		if (e.key !== 'Tab') return;
+		const items = [...el.querySelectorAll(FOCUSABLE)].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
+		if (!items.length) return;
+		const at = items.indexOf(document.activeElement);
+		const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
+		e.preventDefault();
+		items[next].focus();
+	};
+	// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
+	document.addEventListener('keydown', entry.keys, true);
+	modalStack.push(entry);
+	el.hidden = false;
+}
+function closeModal(el) {
+	el.hidden = true;
+	const at = modalStack.findIndex((m) => m.el === el);
+	if (at < 0) return;
+	const [entry] = modalStack.splice(at, 1);
+	document.removeEventListener('keydown', entry.keys, true);
+	// The opener may be gone by now (a re-rendered list).
+	if (entry.opener && entry.opener.isConnected && entry.opener.focus) entry.opener.focus();
+}
+
 // ---------- in-app dialog: replaces the browser's prompt, confirm and alert (UX-13) ----------
 let dialogQueue = Promise.resolve();
 /**
@@ -874,7 +1352,6 @@ function askDialog(opts) {
 		new Promise((resolve) => {
 			const m = $('#askModal');
 			const form = $('#askForm');
-			const opener = document.activeElement;
 			const input = opts.input && (opts.input.multiline ? $('#askMulti') : $('#askText'));
 			const required = !opts.input || opts.input.required !== false;
 			$('#askTitle').textContent = opts.title || t('dlg.confirmTitle');
@@ -915,13 +1392,10 @@ function askDialog(opts) {
 			const sync = () => (ok.disabled = !!input && required && !input.value.trim());
 			sync();
 			const done = (v) => {
-				m.hidden = true;
 				form.removeEventListener('submit', onSubmit);
 				cancel.removeEventListener('click', onCancel);
-				document.removeEventListener('keydown', onKey, true);
 				if (input) input.removeEventListener('input', sync);
-				// A confirm that destroys something gets no default focus on its confirm button; the opener may be gone by now.
-				if (opener && opener.isConnected && opener.focus) opener.focus();
+				closeModal(m);
 				resolve(v);
 			};
 			const onSubmit = (e) => {
@@ -933,31 +1407,19 @@ function askDialog(opts) {
 				done(input && choice !== undefined ? { input: text, choice } : input ? text : choice !== undefined ? choice : true);
 			};
 			const onCancel = () => done(null);
-			// Capture on the document: the board's own shortcuts and Esc handlers must not see keys meant for the dialog.
 			const onKey = (e) => {
-				if (e.key === 'Escape') {
-					e.preventDefault();
-					e.stopPropagation();
-					return onCancel();
-				}
 				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target === input) {
 					e.preventDefault();
-					return form.requestSubmit();
+					form.requestSubmit();
+					return true;
 				}
-				if (e.key !== 'Tab') return;
-				const items = [...form.querySelectorAll('input, textarea, button')].filter((x) => !x.hidden && !x.disabled && x.offsetParent);
-				if (!items.length) return;
-				const at = items.indexOf(document.activeElement);
-				const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at < 0 || at === items.length - 1 ? 0 : at + 1;
-				e.preventDefault();
-				items[next].focus();
 			};
 			form.addEventListener('submit', onSubmit);
 			cancel.addEventListener('click', onCancel);
-			document.addEventListener('keydown', onKey, true);
 			if (input) input.addEventListener('input', sync);
-			m.hidden = false;
+			openModal(m, { onEscape: onCancel, onKey });
 			if (input) input.focus();
+			// A confirm that destroys something gets no default focus on its confirm button.
 			else if (opts.choices && opts.choices.length) (box.querySelector('input:checked') || box.querySelector('input')).focus();
 			else (opts.danger && opts.cancel !== null ? cancel : ok).focus();
 		});
@@ -1000,8 +1462,9 @@ function showTab(tab) {
 	if (tab === 'changes') renderChanges(c);
 }
 
-// Changes tab. Board polls re-render the tab; git is asked again only after CHANGES_TTL.
+// Changes tab (plan changes-view P1). Board polls re-read the open tab, but only after CHANGES_TTL.
 const CHANGES_TTL = 10000;
+let changesPolling = false;
 let changesMode = store.get('cb_changes_mode', 'branch');
 let changesView = { key: null, mode: null, repo: null, at: 0, data: null, error: null };
 async function renderChanges(c, force) {
@@ -1119,15 +1582,11 @@ function renderOverview(c) {
 	const resume = [];
 	if (c.jobId) resume.push(`${copyable('claude attach ' + c.jobId)} · ${copyable('claude logs ' + c.jobId)}`);
 	if (c.sessionId) resume.push(copyable(`cd ${short(c.cwd)} && ${c.agent === 'codex' ? 'codex resume' : observedUi(c) ? observedUi(c).resume : 'claude --resume'} ${c.sessionId}`));
-	// The poll re-renders this tab: unsaved label text and the cursor survive it.
-	const prev = $('#ovLabels');
-	const keep = prev && prev.dataset.key === c.key && (prev.labels.value !== prev.dataset.saved || document.activeElement === prev.labels) ? { value: prev.labels.value, focus: document.activeElement === prev.labels, at: prev.labels.selectionStart } : null;
-	const savedLabels = (c.labels || []).join(', ');
 	$('#tab-overview').innerHTML = `
 		${c.needs.length ? `<div class="sec"><h3>${esc(t('drawer.needsSec'))}</h3>${c.needs.map((n) => `<div class="card-needs" style="-webkit-line-clamp:unset;max-height:none">${esc(needsLabel(n.kind))} · ${esc(n.text)}</div>`).join('<br>')}</div>` : ''}
 		${c.result ? `<div class="sec"><h3>${esc(t('drawer.result'))}</h3><div class="card-result" style="-webkit-line-clamp:unset;max-height:none">${esc(c.result)}</div></div>` : ''}
 		${c.failed ? `<div class="sec"><h3>${esc(t('drawer.failed'))}</h3><div class="chip failed">${esc(c.failed)}</div></div>` : ''}
-		<div class="sec"><h3>${esc(t('label.title'))}</h3><form class="label-edit" id="ovLabels" data-key="${esc(c.key)}" data-saved="${esc(savedLabels)}"><input class="input" name="labels" autocomplete="off" value="${esc(savedLabels)}" placeholder="${esc(t('label.ph'))}" /><button class="btn" type="submit">${esc(t('label.save'))}</button></form><div class="muted small">${esc(t('label.note'))}</div></div>
+		${autoSecHtml(c)}
 		<div class="sec"><h3>${esc(t('drawer.doing'))}</h3><div>${esc(s.doing || c.detail || c.lastPrompt || '—')}</div></div>
 		<div class="sec"><h3>${esc(t('drawer.progress'))}</h3>${
 			c.tasks && c.tasks.length
@@ -1163,27 +1622,6 @@ function renderOverview(c) {
 			<div>${esc(t('instr.title'))}</div><div id="ovInstr" class="muted">…</div>
 		</div></div>`;
 	fillOverviewInstructions(c);
-	if (keep) {
-		const inp = $('#ovLabels').labels;
-		inp.value = keep.value;
-		if (keep.focus) {
-			inp.focus();
-			inp.setSelectionRange(keep.at, keep.at);
-		}
-	}
-	$('#ovLabels').addEventListener('submit', async (e) => {
-		e.preventDefault();
-		try {
-			const r = await api(`/api/cards/${encodeURIComponent(c.key)}/labels`, { method: 'PUT', body: { labels: e.target.labels.value } });
-			c.labels = r.labels;
-			e.target.dataset.saved = r.labels.join(', ');
-			e.target.labels.value = e.target.dataset.saved;
-			toast(t('label.saved'));
-			renderBoard();
-		} catch (err) {
-			toast(err.message);
-		}
-	});
 }
 /** The card's own repository: what each agent reads there (Phase 1b). Filled after the overview renders. */
 async function fillOverviewInstructions(c) {
@@ -1303,9 +1741,14 @@ function renderSpec(c, draft, quiet) {
 		};
 	if ($('#specCopy'))
 		$('#specCopy').onclick = async () => {
-			await save().catch(() => {});
-			await navigator.clipboard.writeText(specMessage(formSpec()));
-			$('#specMsg').textContent = t('spec.copied');
+			// The copy still helps when the save fails, but the user must see that the board kept the old spec (CR-49).
+			const saveErr = await save().then(() => null, (e) => e);
+			try {
+				await navigator.clipboard.writeText(specMessage(formSpec()));
+			} catch (e) {
+				return ($('#specMsg').textContent = t('spec.copyFail', { msg: e.message }));
+			}
+			$('#specMsg').textContent = saveErr ? t('spec.copiedNotSaved', { msg: saveErr.message }) : t('spec.copied');
 		};
 	const dr = $('#specDraft');
 	if (dr)
@@ -1417,7 +1860,7 @@ let focusedId = null;
 let maxedId = null;
 let paneSeq = 0;
 const panel = Object.assign({ size: 45, dock: 'bottom', max: false, shown: false }, store.get('cb_panel', {}));
-// Per browser: Changes view and card numbers on/off.
+// Per browser: Changes view and card numbers on/off (plan changes-view P4).
 const view = Object.assign({ changes: true, numbers: true }, store.get('cb_view', {}));
 // Terminal window: the same page with ?view=terminals shows only the terminal panel (see "terminal window" below).
 const POPOUT = new URLSearchParams(location.search).get('view') === 'terminals';
@@ -1606,6 +2049,7 @@ function closePane(id) {
 	const p = panes.get(id);
 	if (!p) return;
 	disconnect(p);
+	if (p.resizer) p.resizer.disconnect();
 	if (p.term) p.term.dispose();
 	panes.delete(id);
 	layout = replaceNode(layout, id, () => null);
@@ -1745,10 +2189,12 @@ function restoreLayout() {
 
 function focusPane(id, focusTerm = true) {
 	if (!panes.has(id)) return;
+	const moved = focusedId !== id;
 	focusedId = id;
 	for (const p of panes.values()) p.el.classList.toggle('focused', p.id === id);
 	const p = panes.get(id);
 	if (focusTerm && p.term) p.term.focus();
+	if (moved) claimSize(p);
 	if (p.kind === 'card' && p.key) followFocus(p.key);
 }
 function focusNeighbor(dir) {
@@ -2094,7 +2540,7 @@ function ensureTerm(p) {
 		cursorBlink: true,
 		allowProposedApi: true,
 		scrollback: 8000,
-		theme: { background: '#0f0f10' },
+		theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim() || '#0f0f10' },
 	});
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
@@ -2104,8 +2550,9 @@ function ensureTerm(p) {
 	term.onResize(({ cols, rows }) => p.ws && p.ws.readyState === 1 && p.ws.send(JSON.stringify({ type: 'resize', cols, rows })));
 	term.attachCustomKeyEventHandler((e) => termKeys(e, p, send));
 	term.textarea.addEventListener('focus', () => focusPane(p.id, false));
-	new ResizeObserver(() => requestAnimationFrame(() => fitPane(p))).observe($('.pane-term', p.el));
-	Object.assign(p, { term, fit });
+	const resizer = new ResizeObserver(() => requestAnimationFrame(() => fitPane(p)));
+	resizer.observe($('.pane-term', p.el));
+	Object.assign(p, { term, fit, resizer });
 }
 
 // Panel shortcuts use ⌘ on macOS and Ctrl elsewhere (⌘⌥ / Ctrl+Alt + arrows to move focus).
@@ -2211,6 +2658,23 @@ function fitPane(p) {
 		p.fit.fit();
 	} catch {}
 }
+/**
+ * A session open in two places (the app window and a browser tab, two panes, your own `tmux attach`) takes the size
+ * of the last active one, which cuts off the bottom of a smaller pane. The pane in view asks for its size again.
+ */
+function claimSize(p) {
+	if (!p || !p.term || !p.ws || p.ws.readyState !== 1 || !p.el.offsetWidth) return;
+	fitPane(p);
+	p.ws.send(JSON.stringify({ type: 'resize', cols: p.term.cols, rows: p.term.rows, claim: true }));
+}
+function claimVisible() {
+	if (document.hidden) return;
+	// The focused pane goes last, so it wins when two panes here show the same session.
+	for (const p of panes.values()) if (p.id !== focusedId) claimSize(p);
+	claimSize(panes.get(focusedId));
+}
+window.addEventListener('focus', claimVisible);
+document.addEventListener('visibilitychange', claimVisible);
 function fitAll() {
 	for (const p of panes.values()) fitPane(p);
 }
@@ -2236,6 +2700,47 @@ function overlay(p, text, buttonLabel, bottom) {
 	p.redrawOverlay = draw;
 }
 
+/** ADR 0004 A6: a question from the start path (allow the start command; go on after it failed), under the output. */
+const PANE_CHOICES = { allow: [['once', 'auto.once'], ['always', 'auto.always'], ['skip', 'auto.skip']], failed: [['start', 'auto.startAnyway'], ['stop', 'auto.stop']] };
+function paneChoice(p, sock, msg) {
+	const opts = PANE_CHOICES[msg.kind];
+	if (!opts) return;
+	const ov = $('.pane-overlay', p.el);
+	ov.classList.add('bottom');
+	ov.hidden = false;
+	ov.onclick = (e) => {
+		const b = e.target.closest('[data-choice]');
+		if (!b) return;
+		if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'choice', id: msg.id, value: b.dataset.choice }));
+		overlay(p, null);
+		p.term.focus();
+	};
+	const draw = () => (ov.innerHTML = `<div>${esc(t(msg.kind === 'allow' ? 'auto.paneAllow' : 'auto.paneFailed'))}</div>${opts.map(([v, k], i) => `<button type="button" class="btn${i ? ' ghost' : ''}" data-choice="${v}">${esc(t(k))}</button>`).join('')}`);
+	draw();
+	p.redrawOverlay = draw;
+	$('[data-choice]', ov).focus();
+}
+
+/** Claude refused an untrusted folder: show Claude's own trust question in this pane; the task starts once it is accepted. */
+function trustOverlay(p) {
+	const dir = p.trustDir;
+	const ov = $('.pane-overlay', p.el);
+	ov.classList.remove('bottom');
+	ov.hidden = false;
+	ov.onclick = (e) => {
+		const b = e.target.closest('[data-trust]');
+		if (!b) return;
+		p.trustDir = null;
+		p.trustStep = b.dataset.trust === 'here';
+		connectPane(p, false, true);
+	};
+	const draw = () =>
+		(ov.innerHTML = `<div>${esc(t('pane.trust', { dir: tildeOf(dir) }))}</div><div class="row"><button type="button" class="btn" data-trust="here">${esc(t('pane.trustHere'))}</button><button type="button" class="btn ghost" data-trust="again">${esc(t('pane.startAgain'))}</button></div>`);
+	draw();
+	p.redrawOverlay = draw;
+}
+const tildeOf = (d) => String(d || '').replace(/^\/(Users|home)\/[^/]+/, '~');
+
 function disconnect(p) {
 	if (p.ws) {
 		p.ws.onclose = null;
@@ -2244,7 +2749,59 @@ function disconnect(p) {
 	}
 }
 
-function connectPane(p, restoring, confirmed) {
+/**
+ * The confirms before a card session opens, in order: a second Codex writer, an observed session open elsewhere, an
+ * agent's proposed task. Returns { force, proposed }, or null after it drew the pane's stop or error overlay.
+ */
+async function preflight(p, c, mode) {
+	const opts = () => terminalOptions(cardByKey(p.key));
+	const stop = () => (overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label), null);
+	let force = false;
+	let proposed = false;
+	if (!c) return { force, proposed };
+	// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
+	if (mode === 'resume' && c.agent === 'codex') {
+		let r;
+		try {
+			r = await api(`/api/cards/${encodeURIComponent(c.key)}/writer`);
+		} catch (err) {
+			// Fail closed (CR-42): a failed check never becomes force=1; Reconnect runs the check again.
+			overlay(p, () => t('pane.writerCheckFailed', { msg: err.message }), () => t('pane.reconnect'));
+			return null;
+		}
+		if (r.writer) {
+			const ok = await askDialog({
+				title: t('pane.observedTitle'),
+				body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
+				confirm: t('pane.observedOpen'),
+				danger: true,
+			});
+			if (!ok) return stop();
+			force = true;
+		}
+	}
+	// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
+	if (mode === 'resume' && observedUi(c)) {
+		const ok = await askDialog({
+			title: t('pane.observedTitle'),
+			body: t('pane.observedWriters'),
+			confirm: t('pane.observedOpen'),
+			remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
+		});
+		if (!ok) return stop();
+	}
+	// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
+	if (mode === 'start' && c.proposedBy) {
+		const sp = c.spec || {};
+		const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
+		const ok = await askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') });
+		if (!ok) return stop();
+		proposed = true;
+	}
+	return { force, proposed };
+}
+
+async function connectPane(p, restoring, confirmed) {
 	if (p.kind === 'empty') return showPicker(p);
 	if (p.kind === 'changes') {
 		overlay(p, null);
@@ -2259,63 +2816,12 @@ function connectPane(p, restoring, confirmed) {
 		const opts = () => terminalOptions(cardByKey(p.key));
 		if (!o.mode) return overlay(p, () => opts().note);
 		if (!o.auto && !confirmed) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-		mode = o.mode;
-		// Phase 2b ownership: before continuing a Codex thread, ask whether another process writes it now.
-		if (mode === 'resume' && c && c.agent === 'codex') {
-			if (p.writerChecked !== c.key) {
-				api(`/api/cards/${encodeURIComponent(c.key)}/writer`)
-					.then(
-						(r) =>
-							r.writer &&
-							askDialog({
-								title: t('pane.observedTitle'),
-								body: r.writer.unknown ? t('pane.writerUnknown') : t('pane.twoWriters', { who: r.writer.pid ? `${r.writer.command || 'codex'} (pid ${r.writer.pid})` : 'Codex' }),
-								confirm: t('pane.observedOpen'),
-								danger: true,
-							}).then((ok) => !ok),
-					)
-					.then((stop) => {
-						if (stop) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-						p.writerChecked = c.key;
-						connectPane(p, restoring, true);
-					}, () => ((p.writerChecked = c.key), connectPane(p, restoring, true)));
-				return;
-			}
-			p.writerChecked = null;
-			force = true;
-		}
-		// PM-F11: opencode and Antigravity have no writer lock to read, so the board asks once whether another terminal has it open.
-		if (mode === 'resume' && c && observedUi(c)) {
-			if (p.observedChecked !== c.key) {
-				askDialog({
-					title: t('pane.observedTitle'),
-					body: t('pane.observedWriters'),
-					confirm: t('pane.observedOpen'),
-					remember: { key: 'cb_ack_observed_resume', label: t('dlg.dontAsk') },
-				}).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.observedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.observedChecked = null;
-		}
-		// Review R2: an agent wrote this task. Show its spec before it becomes the new session's first prompt.
-		if (mode === 'start' && c && c.proposedBy) {
-			if (p.proposedChecked !== c.key) {
-				const sp = c.spec || {};
-				const spec = [sp.goal, ...(sp.dos || []), ...(sp.done || [])].filter(Boolean).join('\n').slice(0, 1500);
-				askDialog({ title: t('pane.labelStart'), body: t('pane.startProposed', { name: c.proposedBy.name, title: c.title || c.name, spec }), confirm: t('pane.labelStart') }).then((ok) => {
-					if (!ok) return overlay(p, () => opts().note || t('pane.notConnected'), () => opts().label);
-					p.proposedChecked = c.key;
-					connectPane(p, restoring, true);
-				});
-				return;
-			}
-			p.proposedChecked = null;
-			proposed = true;
-		}
+		mode = p.trustStep ? 'trust' : o.mode;
+		// A newer connect, or a closed pane, wins over a confirm still open from this one.
+		const seq = (p.connectSeq = (p.connectSeq || 0) + 1);
+		const pre = await preflight(p, c, mode);
+		if (!pre || p.connectSeq !== seq || panes.get(p.id) !== p) return;
+		({ force, proposed } = pre);
 	}
 	disconnect(p);
 	ensureTerm(p);
@@ -2350,7 +2856,10 @@ function connectPane(p, restoring, confirmed) {
 				}, 400);
 			}
 		}
+		else if (msg.type === 'trust') p.trustDir = p.trustDirLast = msg.dir;
+		else if (msg.type === 'trusted') p.trusted = true;
 		else if (msg.type === 'job') p.jobId = msg.id;
+		else if (msg.type === 'choice') paneChoice(p, sock, msg);
 		else if (msg.type === 'exit') (p.exitCode = msg.code), p.term.write(`\r\n\x1b[2m${t('pane.exit', { code: msg.code })}\x1b[0m\r\n`);
 	};
 	sock.onclose = () => {
@@ -2362,16 +2871,25 @@ function connectPane(p, restoring, confirmed) {
 		}
 		if (mode === 'respawn') return toast(t('version.respawned'));
 		if (mode === 'start') setTimeout(refresh, 1500);
+		if (p.trustDir) return trustOverlay(p);
+		// After Claude's trust question: start the task when the trust was recorded; otherwise offer the choice again.
+		if (mode === 'trust') {
+			p.trustStep = false;
+			if (p.trusted) return (p.trusted = false), connectPane(p, false, true);
+			p.trustDir = p.trustDirLast;
+			return trustOverlay(p);
+		}
 		// A failed start says why; "keeps running" would hide the error and is false when the process exited.
 		if (typeof p.exitCode === 'number' && p.exitCode !== 0) return overlay(p, () => t('pane.exitedCode', { code: p.exitCode }), () => t('pane.reconnect'), true);
 		overlay(p, () => t(p.kind === 'card' ? 'pane.lost' : 'pane.ended'), () => t('pane.reconnect'));
 	};
 }
 
-// ---------- Changes pane ----------
+// ---------- Changes pane (plan changes-view P2, design A) ----------
 // A pane kind next to the terminals: done criteria, mode switch, file list, line diff, verify buttons.
 const CHANGE_MODES = ['turn', 'uncommitted', 'branch'];
 const CHANGES_PANE_TTL = 4000; // board polls reload a Changes pane at most this often
+const TURN_PANE_IDLE_MS = 15000; // "last turn" of a session that did not move: reloaded only this often (CR-18)
 
 function openChangesPane(key, repo) {
 	const c = cardByKey(key);
@@ -2465,9 +2983,10 @@ async function loadChangesPane(p, force) {
 	p.cv = p.cv || { mode: CHANGE_MODES.includes(p.mode) ? p.mode : 'turn', repo: p.repo || null, repos: null, data: null, error: null, sel: null, diff: null, at: 0, seen: null, seq: 0 };
 	const cv = p.cv;
 	if (!c) return drawChangesPane(p);
-	// A poll reloads only when the session moved, or for "last turn" (files change while the agent works).
+	// A poll reloads only when the session moved. "Last turn" also reloads every TURN_PANE_IDLE_MS: the user may edit files
+	// while the agent waits. Each reload snapshots the repository on the server (CR-18).
 	if (!force && Date.now() - cv.at < CHANGES_PANE_TTL) return;
-	if (!force && cv.seen === c.updatedAt && cv.mode !== 'turn') return;
+	if (!force && cv.seen === c.updatedAt && (cv.mode !== 'turn' || Date.now() - cv.at < TURN_PANE_IDLE_MS)) return;
 	const seq = ++cv.seq;
 	cv.at = Date.now();
 	cv.seen = c.updatedAt;
@@ -2635,7 +3154,7 @@ function openVerifyShell(p, c, text) {
 	focusPane(sh.id);
 }
 
-// ---------- view settings, layout presets, editor ----------
+// ---------- view settings, layout presets, editor (plan changes-view P4, design D) ----------
 // Per browser: the Changes view and card numbers can be turned off. Presets only rearrange open panes: closing a
 // terminal pane ends its process (server.js), so a preset never closes or starts a terminal.
 const PRESETS = ['one', 'two', 'editor', 'custom'];
@@ -2817,6 +3336,7 @@ function probeTerminals(ms = 500) {
 function dropLocalPanes() {
 	for (const p of panes.values()) {
 		disconnect(p);
+		if (p.resizer) p.resizer.disconnect();
 		if (p.term) p.term.dispose();
 	}
 	panes.clear();
@@ -2911,7 +3431,7 @@ function applyPanel() {
 	main.classList.toggle('panel-max', panel.max);
 	$('#termPanel').hidden = !panel.shown;
 	$('#panelSplitter').hidden = !panel.shown;
-	$('#termPanel').style.flex = `0 0 ${panel.size}%`;
+	$('#termPanel').style.flex = `0 1 ${panel.size}%`;
 	$('#btnDock').textContent = t(panel.dock === 'right' ? 'pane.dockBottom' : 'pane.dockRight');
 	$('#btnPanelMax').textContent = t(panel.max ? 'pane.restore' : 'pane.maxPanel');
 	$('#btnTerm').classList.toggle('primary', panel.shown);
@@ -2951,7 +3471,7 @@ $('#panelSplitter').addEventListener('mousedown', (e) => {
 	const move = (ev) => {
 		const frac = panel.dock === 'right' ? (rect.right - ev.clientX) / rect.width : (rect.bottom - ev.clientY) / rect.height;
 		panel.size = Math.round(Math.min(90, Math.max(12, frac * 100)));
-		$('#termPanel').style.flex = `0 0 ${panel.size}%`;
+		$('#termPanel').style.flex = `0 1 ${panel.size}%`;
 		requestAnimationFrame(fitAll);
 	};
 	const up = () => {
@@ -2970,6 +3490,7 @@ document.addEventListener(
 	'keydown',
 	(e) => {
 		if (!$('#askModal').hidden) return; // askDialog has its own key handling
+		if (e.key === 'Escape' && modalStack.length) return; // the open modal closes first (openModal)
 		const k = isPanelKey(e);
 		if (k === 'toggle') {
 			e.preventDefault();
@@ -2996,8 +3517,12 @@ document.addEventListener(
 		}
 		if (e.key === 'Escape' && !$('#paneMenu').hidden) return closePaneMenu(true);
 		if (e.key === 'Escape' && !$('#colMenu').hidden) return closeColMenu(true);
+		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
+		if (e.key === 'Escape' && !$('#filterPop').hidden) return closeFilterPop(true);
+		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
+		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
-			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
+			for (const id of ['basePop', 'overlapPop', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
 		}
 	},
@@ -3029,6 +3554,10 @@ document.addEventListener('keydown', (e) => {
 // =====================================================================================
 // Inbox, comms, help
 // =====================================================================================
+let inboxHtml = '';
+let inboxComposing = false;
+$('#inboxList').addEventListener('compositionstart', () => (inboxComposing = true));
+$('#inboxList').addEventListener('compositionend', () => (inboxComposing = false));
 function renderInbox() {
 	const items = board.inbox || [];
 	const badge = $('#inboxCount');
@@ -3050,31 +3579,35 @@ function renderInbox() {
 	seenInbox = ids;
 	// Dock / taskbar badge of the installed app (6a): the In Review count. Browsers without it skip silently.
 	if (!POPOUT && navigator.setAppBadge) (items.length ? navigator.setAppBadge(items.length) : navigator.clearAppBadge()).catch(() => {});
-	// The list re-renders on every refresh: keep a half-typed answer and its focus (Phase 4 ask_user).
-	const typed = new Map([...$('#inboxList').querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
-	const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.answerText : null;
 	const acts = (i) =>
-		i.msg && i.kind === 'ask'
+		i.run
+			? `<div class="muted small">${esc(t('auto.inboxTip'))}</div><div class="row">${autoActs(i.key, { id: i.run, state: 'waiting' })}</div>`
+			: i.msg && i.kind === 'ask'
 			? `<textarea class="answer" rows="2" data-answer-text="${esc(i.msg)}" placeholder="${esc(t('inbox.answerPh'))}"></textarea>
 			<div class="row"><button class="btn primary small" data-answer="${esc(i.msg)}">${esc(t('inbox.answer'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.close'))}</button></div>`
 			: i.msg
 				? `<div class="muted small">${esc(t('inbox.contactTip'))}</div>
 			<div class="row"><button class="btn primary small" data-allow="${esc(i.msg)}">${esc(t('inbox.allow'))}</button><button class="btn small" data-block="${esc(i.msg)}">${esc(t('inbox.block'))}</button><button class="btn small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button></div>`
 				: `<div class="row"><button class="btn primary small" data-open="${esc(i.key)}">${esc(t('inbox.reply'))}</button><button class="btn small" data-dismiss="${esc(i.id)}">${esc(t('inbox.done'))}</button></div>`;
-	$('#inboxList').innerHTML =
+	const html =
 		items
 			.map(
 				(i) => `<div class="inbox-item">
 			<div class="row"><span class="chip needs">${esc(needsLabel(i.kind))}</span><b>${esc(i.name)}</b><span class="spacer"></span><span class="muted small">${esc(ago(i.at))}</span></div>
 			<div class="muted small mono">${esc(short(i.cwd))}</div>
-			<div class="text">${esc(i.text)}</div>
+			<div class="text${i.run ? ' mono' : ''}">${esc(i.text)}</div>
 			${acts(i)}
 		</div>`,
 			)
 			.join('') || `<div class="empty">${esc(t('inbox.empty'))}</div>`;
-	for (const x of $('#inboxList').querySelectorAll('textarea[data-answer-text]')) {
-		x.value = typed.get(x.dataset.answerText) || '';
-		if (x.dataset.answerText === focused) x.focus();
+	const list = $('#inboxList');
+	// A rebuild under the user's typing moves the caret and breaks Korean IME composition (CR-41): wait until they leave the box.
+	const typing = inboxComposing || (document.activeElement && list.contains(document.activeElement) && document.activeElement.matches('textarea'));
+	if (html !== inboxHtml && !typing) {
+		// Keep a half-typed answer across the rebuild (Phase 4 ask_user).
+		const typed = new Map([...list.querySelectorAll('textarea[data-answer-text]')].map((x) => [x.dataset.answerText, x.value]));
+		list.innerHTML = inboxHtml = html;
+		for (const x of list.querySelectorAll('textarea[data-answer-text]')) x.value = typed.get(x.dataset.answerText) || '';
 	}
 	$('#btnNotify').textContent = t(notifyOn ? 'inbox.notifyOff' : 'inbox.notifyOn');
 }
@@ -3083,7 +3616,11 @@ $('#inboxList').addEventListener('click', async (e) => {
 		$('#inbox').hidden = true;
 		openCardPane(e.target.dataset.open);
 	} else if (e.target.dataset.dismiss) {
-		await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		try {
+			await api(`/api/inbox/${encodeURIComponent(e.target.dataset.dismiss)}/dismiss`, { method: 'POST' });
+		} catch (err) {
+			toast(err.message);
+		}
 		refresh();
 	} else if (e.target.dataset.allow || e.target.dataset.block || e.target.dataset.answer) {
 		// Phase 4: the user's side of agent messages. An answer goes to the asking session only.
@@ -3108,11 +3645,100 @@ function togglePanelSide(id) {
 $('#btnInbox').addEventListener('click', () => togglePanelSide('inbox'));
 $('#btnHelp').addEventListener('click', () => togglePanelSide('help'));
 
+// ---------- settings: groups and search (decision U17) ----------
+// One entry per group; a section joins a group with data-group in index.html. Adding a group is one entry here.
+const SET_GROUPS = [
+	{ id: 'general', key: 'settings.g.general' },
+	{ id: 'agents', key: 'settings.g.agents' },
+	{ id: 'repos', key: 'settings.g.repos' },
+	{ id: 'templates', key: 'settings.g.templates' },
+	{ id: 'automations', key: 'settings.g.automations' },
+	{ id: 'app', key: 'settings.g.app' },
+];
+let setGroup = (SET_GROUPS.find((g) => g.id === store.get('cb_set_group', '')) || SET_GROUPS[0]).id;
+const setSections = () => [...$('#setMain').querySelectorAll(':scope > section[data-group]')];
+// Search text of a section: its title and help text in both languages, so "worktree" finds it in Korean too.
+const secText = new Map();
+function sectionText(sec) {
+	if (secText.has(sec)) return secText.get(sec);
+	const g = SET_GROUPS.find((x) => x.id === sec.dataset.group);
+	const keys = [g && g.key];
+	for (const el of sec.querySelectorAll('h3, h4, p')) keys.push(el.dataset.i18n || el.dataset.i18nHtml);
+	const text = keys
+		.filter(Boolean)
+		.flatMap((k) => [I18N.ko[k], I18N.en[k]])
+		.filter(Boolean)
+		.join(' ')
+		.replace(/<[^>]*>/g, ' ')
+		.toLowerCase();
+	secText.set(sec, text);
+	return text;
+}
+const setQuery = () => lc($('#setSearch').value.trim());
+const groupHasMatch = (gid, q) => setSections().some((s) => s.dataset.group === gid && sectionText(s).includes(q));
+function renderSettingsFrame() {
+	const q = setQuery();
+	$('#setNav').innerHTML = SET_GROUPS.map((g) => `<button type="button" class="set-nav-btn${q && !groupHasMatch(g.id, q) ? ' dim' : ''}" data-g="${g.id}" tabindex="${g.id === setGroup ? 0 : -1}"${g.id === setGroup && !q ? ' aria-current="true"' : ''}>${esc(t(g.key))}</button>`).join('');
+	let shown = 0;
+	for (const sec of setSections()) {
+		let head = sec.querySelector(':scope > .set-gname');
+		if (!head) {
+			head = document.createElement('div');
+			head.className = 'set-gname';
+			sec.prepend(head);
+		}
+		head.textContent = t(SET_GROUPS.find((g) => g.id === sec.dataset.group).key);
+		head.hidden = !q;
+		sec.hidden = q ? !sectionText(sec).includes(q) : sec.dataset.group !== setGroup;
+		if (!sec.hidden) shown++;
+	}
+	$('#setNone').hidden = !q || shown > 0;
+}
+function openSettingsGroup(id) {
+	setGroup = id;
+	store.set('cb_set_group', id);
+	$('#setSearch').value = '';
+	renderSettingsFrame();
+	$('#setMain').scrollTop = 0;
+}
+$('#setNav').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-g]');
+	if (b) {
+		openSettingsGroup(b.dataset.g);
+		$('#setNav').querySelector(`[data-g="${b.dataset.g}"]`).focus();
+	}
+});
+// Roving focus: arrows move between the buttons, Enter or Space opens the focused one (a plain button click).
+$('#setNav').addEventListener('keydown', (e) => {
+	const keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+	const btns = [...$('#setNav').querySelectorAll('[data-g]')];
+	const at = btns.indexOf(document.activeElement);
+	if (at < 0) return;
+	let to = null;
+	if (keys[e.key]) to = (at + keys[e.key] + btns.length) % btns.length;
+	else if (e.key === 'Home') to = 0;
+	else if (e.key === 'End') to = btns.length - 1;
+	if (to === null) return;
+	e.preventDefault();
+	for (const b of btns) b.tabIndex = -1;
+	btns[to].tabIndex = 0;
+	btns[to].focus();
+});
+$('#setSearch').addEventListener('input', renderSettingsFrame);
+$('#setSearch').addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && $('#setSearch').value) {
+		e.preventDefault();
+		$('#setSearch').value = '';
+		renderSettingsFrame();
+	}
+});
+
 // ---------- settings: language, repository folders ----------
 let settingsData = null;
 function renderSettings() {
 	const d = settingsData;
 	if (!d) return;
+	$('#setScope').value = d.sessionsScope || 'all';
 	const ta = $('#setRoots');
 	if (document.activeElement !== ta) ta.value = d.roots.join('\n');
 	ta.placeholder = d.auto.join('\n');
@@ -3128,7 +3754,7 @@ function renderSettings() {
 	renderViewSettings();
 }
 
-// ---------- Settings → Hosting ----------
+// ---------- Settings → Hosting (plan changes-view P8, ADR 0001) ----------
 // Off per host until the user turns it on; the board never sees a token (the user writes the keychain item).
 let hostsData = null;
 async function loadHosts(check) {
@@ -3238,6 +3864,25 @@ function renderHooks() {
 		})
 		.join('') + `<div class="muted small">${esc(t('hook.agentsNote'))}</div>`;
 }
+/** Two-click buttons (D1, W9): the first click arms one; it disarms after ARM_MS or when it loses the focus (CR-48). */
+const ARM_MS = 4000;
+function arm(b, label, danger) {
+	const before = { text: b.textContent, danger: b.classList.contains('danger') };
+	b.dataset.armed = '1';
+	b.textContent = label;
+	if (danger) b.classList.add('danger');
+	const disarm = () => {
+		clearTimeout(timer);
+		b.removeEventListener('blur', disarm);
+		// A button that runs now, or a list drawn again, has nothing to restore.
+		if (!b.isConnected || b.disabled || !b.dataset.armed) return;
+		delete b.dataset.armed;
+		b.textContent = before.text;
+		b.classList.toggle('danger', before.danger);
+	};
+	const timer = setTimeout(disarm, ARM_MS);
+	b.addEventListener('blur', disarm);
+}
 $('#setHooks').addEventListener('click', async (e) => {
 	const show = e.target.closest('[data-hook-show]');
 	if (show) {
@@ -3252,8 +3897,8 @@ $('#setHooks').addEventListener('click', async (e) => {
 		hookOpen.add(b.dataset.hook);
 		renderHooks();
 		const again = $(`#setHooks [data-hook="${b.dataset.hook}"]`);
-		again.dataset.armed = '1';
-		again.textContent = t('hook.confirm');
+		again.focus(); // the redraw replaced the clicked button
+		arm(again, t('hook.confirm'));
 		return;
 	}
 	b.disabled = true;
@@ -3296,11 +3941,7 @@ $('#setMcp').addEventListener('click', async (e) => {
 	const b = e.target.closest('[data-mcp]');
 	if (!b) return;
 	// D1: the first click arms the button (the command is shown above); the second runs the agent's CLI.
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.textContent = t('hook.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t('hook.confirm'));
 	b.disabled = true;
 	try {
 		await api('/api/mcpconfig', { method: 'POST', body: { agent: b.dataset.mcp, action: b.dataset.action } });
@@ -3347,12 +3988,7 @@ $('#setWorktrees').addEventListener('click', async (e) => {
 	// Two clicks: the first arms the button, the second removes (W9: never by itself, never by one stray click).
 	const b = e.target.closest('[data-wt]');
 	if (!b) return;
-	if (!b.dataset.armed) {
-		b.dataset.armed = '1';
-		b.classList.add('danger');
-		b.textContent = t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm');
-		return;
-	}
+	if (!b.dataset.armed) return arm(b, t(b.dataset.ignoredOk ? 'wt.removeAnyway' : b.dataset.confirm ? 'wt.confirmPushed' : 'wt.confirm'), true);
 	b.disabled = true;
 	try {
 		await api('/api/worktrees/remove', { method: 'POST', body: { repo: b.dataset.repo, path: b.dataset.wt, confirm: !!b.dataset.confirm, ignoredOk: !!b.dataset.ignoredOk } });
@@ -3366,6 +4002,82 @@ $('#setWorktrees').addEventListener('click', async (e) => {
 	}
 });
 $('#setWtFresh').addEventListener('click', loadWorktrees);
+
+// ---------- Settings → Automations, and the repository commands (ADR 0004) ----------
+let autoData = null;
+async function loadAutomations() {
+	try {
+		autoData = await api('/api/automations');
+		renderAutomations();
+		renderScripts();
+	} catch (e) {
+		$('#setRuns').innerHTML = `<div class="form-error">${esc(e.message)}</div>`;
+	}
+}
+function renderAutomations() {
+	const d = autoData;
+	if (!d) return;
+	$('#setAutoOn').checked = d.enabled;
+	$('#setAllowed').innerHTML = d.allowed.length
+		? d.allowed.map((h) => `<div class="wt-row"><span class="${d.texts[h] ? 'mono small' : 'muted small'} auto-cmd">${esc(d.texts[h] || t('auto.gone', { sha: h.slice(0, 12) }))}</span><span class="spacer"></span><button type="button" class="btn small" data-forget="${esc(h)}">${esc(t('auto.forget'))}</button></div>`).join('')
+		: `<div class="muted small">${esc(t('auto.noneAllowed'))}</div>`;
+	$('#setRuns').innerHTML = d.runs.length
+		? `<table class="list auto-runs"><tr><th>${esc(t('auto.thTask'))}</th><th>${esc(t('auto.thTrigger'))}</th><th>${esc(t('drawer.status'))}</th><th>${esc(t('auto.thTime'))}</th><th></th></tr>${d.runs
+				.map((r) => `<tr><td title="${esc(r.cmd)}">${esc(r.name)}</td><td>${esc(autoTrig(r))}</td><td>${autoStateChip(r)}</td><td>${esc(ago(r.at))}</td><td><div class="auto-acts">${r.startedAt ? `<button type="button" class="btn small" data-key="${esc(r.cardKey)}" data-run="${esc(r.id)}" data-runlog="1">${esc(t('auto.viewLog'))}</button>` : ''}</div></td></tr>`)
+				.join('')}</table>`
+		: `<div class="muted small">${esc(t('auto.noRuns'))}</div>`;
+}
+function renderScripts() {
+	const d = autoData;
+	if (!d) return;
+	const roots = [...new Set([...d.known, ...Object.keys(d.repos)])];
+	if (!roots.length) return ($('#setScripts').innerHTML = `<div class="muted small">${esc(t('auto.noRepos'))}</div>`);
+	const got = (root) => d.repos[root] || { start: '', cleanup: '' };
+	$('#setScripts').innerHTML = roots
+		.map(
+			(root, i) => `<div class="agent-row" data-sroot="${esc(root)}"><div class="host-head script-head"><b>${esc(base(root))}</b><span class="muted small mono" title="${esc(root)}">${esc(short(root))}</span></div>
+			<label><span>${esc(t('auto.start'))}</span><textarea class="mono" rows="2" spellcheck="false" maxlength="2000" data-skind="start" placeholder="${esc(t('auto.startPh'))}" id="sstart${i}">${esc(got(root).start)}</textarea></label>
+			<label><span>${esc(t('auto.cleanup'))}</span><textarea class="mono" rows="2" spellcheck="false" maxlength="2000" data-skind="cleanup" placeholder="${esc(t('auto.cleanupPh'))}">${esc(got(root).cleanup)}</textarea></label>
+			<div class="row-between"><span class="form-error small" data-serr></span><button type="button" class="btn primary small" data-ssave="1">${esc(t('settings.save'))}</button></div></div>`,
+		)
+		.join('');
+}
+$('#setScripts').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-ssave]');
+	if (!b) return;
+	const row = b.closest('[data-sroot]');
+	const v = (k) => row.querySelector(`[data-skind="${k}"]`).value;
+	b.disabled = true;
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { repo: row.dataset.sroot, start: v('start'), cleanup: v('cleanup') } });
+		row.querySelector('[data-serr]').textContent = '';
+		toast(t('auto.scriptsSaved'));
+		renderAutomations();
+	} catch (err) {
+		row.querySelector('[data-serr]').textContent = err.message;
+	}
+	b.disabled = false;
+});
+$('#setAutoOn').addEventListener('change', async (e) => {
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { enabled: e.target.checked } });
+		renderAutomations();
+		refresh();
+	} catch (err) {
+		toast(err.message);
+		e.target.checked = !e.target.checked;
+	}
+});
+$('#setAllowed').addEventListener('click', async (e) => {
+	const b = e.target.closest('[data-forget]');
+	if (!b) return;
+	try {
+		autoData = await api('/api/automations', { method: 'PUT', body: { forget: b.dataset.forget } });
+		renderAutomations();
+	} catch (err) {
+		toast(err.message);
+	}
+});
 
 async function loadAgents(fresh) {
 	try {
@@ -3461,8 +4173,11 @@ $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) {
+		renderSettingsFrame();
+		loadTemplates();
 		renderAppSettings();
 		loadWorktrees();
+		loadAutomations();
 		loadHooks();
 		loadMcp();
 		loadSettings();
@@ -3486,6 +4201,15 @@ $('#setSnapClear').addEventListener('click', async () => {
 		toast(t('snap.cleared'));
 	} catch (e) {
 		toast(e.message);
+	}
+});
+$('#setScope').addEventListener('change', async (e) => {
+	try {
+		settingsData = await api('/api/settings', { method: 'PUT', body: { sessionsScope: e.target.value } });
+		renderSettings();
+		toast(t('settings.saved'));
+	} catch (err) {
+		toast(err.message);
 	}
 });
 $('#setEditorSave').addEventListener('click', async () => {
@@ -3519,6 +4243,17 @@ window.addEventListener('langchange', () => {
 	for (const p of panes.values()) if (p.kind === 'changes') drawChangesPane(p);
 	renderHelp();
 	renderSettings();
+	renderSettingsFrame();
+	// Settings sections drawn from data already loaded (CR-50); each renderer needs its data.
+	renderAppSettings();
+	if (hostsData) renderHosts();
+	if (agentsData) renderAgents();
+	if (hookData) renderHooks();
+	if (mcpData) renderMcp();
+	if (wtData) renderWorktrees();
+	if (autoData) renderAutomations(), renderScripts();
+	renderTemplates();
+	renderTplChips();
 	renderAgentsMenu();
 	renderViewSettings();
 	renderErrorBar();
@@ -3677,7 +4412,7 @@ function openConverse(fromKey, toKey, text) {
 	$('#cvTo').value = (list.find((c) => c.key === toKey && c.key !== from.key) || list.find((c) => c.key !== from.key) || list[0]).key;
 	$('#converseForm').message.value = text || '';
 	$('#cvError').textContent = '';
-	$('#converseModal').hidden = false;
+	openModal($('#converseModal'));
 	syncConverse();
 	setTimeout(() => $('#converseForm').message.focus(), 0);
 }
@@ -3742,7 +4477,7 @@ $('#converseForm').addEventListener('submit', async (e) => {
 			await api('/api/converse', { method: 'POST', body });
 			toast(t('converse.sentToast'));
 		}
-		$('#converseModal').hidden = true;
+		closeModal($('#converseModal'));
 	} catch (err) {
 		$('#cvError').textContent = err.message;
 	} finally {
@@ -3842,7 +4577,6 @@ $('#recentRepos').addEventListener('click', (e) => {
 		syncFindRepo();
 	}
 });
-const AGENT_LABEL = AGENT_LABELS;
 /** Opens a backlog card's pane and starts it (new task "add and start", Ask the other agent). */
 function openAndStart(key) {
 	if (popped) return toTerminals({ type: 'open', key, start: true });
@@ -3900,15 +4634,270 @@ async function loadBranches() {
 }
 $('#newForm').cwd.addEventListener('change', syncAdv);
 $('#ownWorktree').addEventListener('change', syncAdv);
-// Templates fill empty fields only; the lines come from i18n in the current language.
-function applyTemplate(id) {
+// ---------- templates (decision U18) ----------
+// The server owns the list (GET /api/templates). In the form a template is one choice: it fills the fields it sets,
+// and the next choice replaces those fields again, except the ones the user edited by hand since.
+let templates = [];
+let tplChosen = null;
+const tplOwned = new Set(); // fields the chosen template filled and the user has not touched
+const tplTouched = new Set(); // fields the user edited by hand: no template overwrites them
+const TPL_FIELDS = ['agent', 'readOnly', 'labels', 'goal', 'done', 'dos', 'donts', 'verify', 'worktree', 'base'];
+const TPL_LISTS = ['dos', 'donts', 'done', 'verify'];
+const TPL_DEFAULT = { agent: 'claude', readOnly: false, labels: [], goal: '', done: [], dos: [], donts: [], verify: [], worktree: true, base: '' };
+const tplDefined = (k, tpl) => (Array.isArray(tpl[k]) ? tpl[k].length > 0 : k === 'goal' ? !!tpl.goal : tpl[k] !== null && tpl[k] !== undefined);
+function tplTouch(field, keep = true) {
+	tplOwned.delete(field);
+	if (keep) tplTouched.add(field);
+	else tplTouched.delete(field);
+}
+function tplSnapshot() {
 	const f = $('#newForm');
-	for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && I18N.en[`tpl.${id}.${k}`] !== undefined) f[k].value = t(`tpl.${id}.${k}`);
-	if (id === 'investigate' && !$('#modeSeg [data-mode="readonly"]').disabled) setMode('readonly');
+	return { agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.get().join('\n'), goal: f.goal.value, done: f.done.value, dos: f.dos.value, donts: f.donts.value, verify: f.verify.value, worktree: $('#ownWorktree').checked, base: f.base.value };
+}
+function tplSetField(k, v) {
+	const f = $('#newForm');
+	if (k === 'agent') {
+		const opt = f.agent.querySelector(`option[value="${v}"]`);
+		if (!opt || opt.disabled) return;
+		f.agent.value = v;
+		syncAgent();
+	} else if (k === 'readOnly') {
+		if (v && $('#modeSeg [data-mode="readonly"]').disabled) return;
+		setMode(v ? 'readonly' : 'edit');
+	} else if (k === 'labels') newLabels.set(v);
+	else if (k === 'worktree') {
+		$('#ownWorktree').checked = v;
+		syncAdv();
+	} else if (k === 'base') {
+		f.base.value = v;
+		if (v) $('#newAdv').open = true; // the field sits in Advanced: show the change
+	} else f[k].value = Array.isArray(v) ? v.join('\n') : v;
+}
+function tplFlash(k) {
+	const f = $('#newForm');
+	const el = { readOnly: $('#modeSeg'), labels: $('#newLabels .li-box'), worktree: $('#ownWorktree').closest('label') }[k] || f[k];
+	if (!el) return;
+	el.classList.remove('tpl-flash');
+	void el.offsetWidth; // restart the animation when the same field changes twice
+	el.classList.add('tpl-flash');
+	setTimeout(() => el.classList.remove('tpl-flash'), 700);
+}
+/** Chooses a template (id) or None (null): clears what the previous one filled, then fills what this one sets. */
+function chooseTemplate(id) {
+	const tpl = templates.find((x) => x.id === id) || null;
+	const before = tplSnapshot();
+	for (const k of TPL_FIELDS) if (tplOwned.has(k)) tplSetField(k, TPL_DEFAULT[k]);
+	tplOwned.clear();
+	tplChosen = tpl ? tpl.id : null;
+	if (tpl) {
+		for (const k of TPL_FIELDS) {
+			if (!tplDefined(k, tpl) || tplTouched.has(k)) continue;
+			tplSetField(k, tpl[k]);
+			tplOwned.add(k);
+			// Read-only unticks "own worktree" by itself; the template owns that change unless it sets the box too.
+			if (k === 'readOnly' && tpl.readOnly && !tplTouched.has('worktree') && !tplDefined('worktree', tpl)) tplOwned.add('worktree');
+		}
+	}
+	const after = tplSnapshot();
+	for (const k of TPL_FIELDS) if (before[k] !== after[k]) tplFlash(k);
+	renderTplChips();
+}
+function tplForgetChoice() {
+	tplChosen = null;
+	tplOwned.clear();
+	tplTouched.clear();
+	renderTplChips();
+}
+function renderTplChips() {
+	const items = [{ id: null, name: t('tpl.none') }, ...templates];
+	$('#tplChips').innerHTML = items.map((x) => `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}">${esc(x.name)}</button>`).join('');
+	const cur = templates.find((x) => x.id === tplChosen);
+	$('#tplPurpose').textContent = cur ? cur.purpose : '';
+	$('#tplPurpose').hidden = !(cur && cur.purpose);
 }
 $('#tplChips').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tpl]');
-	if (b) applyTemplate(b.dataset.tpl);
+	if (b) chooseTemplate(b.dataset.tpl || null);
+});
+// Radio-group keys: an arrow moves the choice and the focus together.
+$('#tplChips').addEventListener('keydown', (e) => {
+	const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+	if (!step) return;
+	const btns = [...$('#tplChips').querySelectorAll('[data-tpl]')];
+	const at = btns.indexOf(document.activeElement);
+	if (at < 0) return;
+	e.preventDefault();
+	const to = btns[(at + step + btns.length) % btns.length];
+	chooseTemplate(to.dataset.tpl || null);
+	$('#tplChips').querySelector('[aria-checked="true"]').focus();
+});
+// A hand edit makes the field the user's. An emptied text box goes back to the template's reach.
+for (const k of ['goal', ...TPL_LISTS]) $('#newForm')[k].addEventListener('input', (e) => tplTouch(k, !!e.target.value.trim()));
+$('#newForm').base.addEventListener('input', (e) => tplTouch('base', !!e.target.value.trim()));
+$('#newForm').agent.addEventListener('change', () => tplTouch('agent'));
+$('#ownWorktree').addEventListener('change', () => tplTouch('worktree'));
+$('#modeSeg').addEventListener('click', (e) => e.target.closest('[data-mode]') && tplTouch('readOnly'));
+async function loadTemplates() {
+	try {
+		templates = (await api('/api/templates?lang=' + LANG)).templates;
+	} catch {
+		return;
+	}
+	if (tplChosen && !templates.some((x) => x.id === tplChosen)) {
+		tplChosen = null;
+		tplOwned.clear();
+	}
+	renderTplChips();
+	renderTemplates();
+}
+$('#btnSaveTpl').addEventListener('click', async () => {
+	const f = $('#newForm');
+	const name = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.saveName') }, confirm: t('settings.save') });
+	if (name === null) return;
+	if (name.length > TPL_MAX.name) return toast(t('tplset.err.nameLong', { n: TPL_MAX.name }));
+	const purpose = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.savePurpose'), required: false }, confirm: t('settings.save') });
+	if (purpose === null) return;
+	const worktree = $('#ownWorktree').checked && !$('#findRepo').checked;
+	const body = { name, purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal: f.goal.value, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null };
+	try {
+		const tpl = await api('/api/templates', { method: 'POST', body });
+		templates.push(tpl);
+		// The form already holds the template's values; they belong to it, so "None" or another choice replaces them.
+		tplTouched.clear();
+		tplOwned.clear();
+		tplChosen = tpl.id;
+		for (const k of TPL_FIELDS) if (tplDefined(k, tpl)) tplOwned.add(k);
+		renderTplChips();
+		renderTemplates();
+		toast(t('tpl.saved', { name: tpl.name }));
+	} catch (err) {
+		toast(err.message);
+	}
+});
+
+// ---------- Settings → Templates ----------
+const TPL_MAX = { name: 40, purpose: 200, goal: 2000, lines: 30, line: 300 };
+let tplEdit = null; // null: the list; else { id: string | null } while the editor is open
+const TPL_AGENTS = ['claude', 'codex', 'opencode', 'antigravity'];
+function renderTemplates() {
+	const box = $('#setTemplates');
+	if (tplEdit) return drawTplEditor(box.querySelector('#tedName') ? readTplEditor() : tplDraft(tplEdit.id));
+	box.innerHTML = `<div class="tpl-top"><button type="button" class="btn primary small" data-tpl-new>${esc(t('tplset.new'))}</button></div><ul class="tpl-list clean">${templates
+		.map(
+			(x) =>
+				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
+		)
+		.join('')}</ul>`;
+}
+/** Editor values as the form holds them: lists as text, tri-state choices as '' / value. */
+function tplDraft(id) {
+	const x = templates.find((y) => y.id === id) || {};
+	const a = x.automation || {};
+	return { name: x.name || '', purpose: x.purpose || '', agent: x.agent || '', mode: x.readOnly == null ? '' : x.readOnly ? 'readonly' : 'edit', worktree: x.worktree == null ? '' : x.worktree ? 'on' : 'off', labels: x.labels || [], goal: x.goal || '', dos: (x.dos || []).join('\n'), donts: (x.donts || []).join('\n'), done: (x.done || []).join('\n'), verify: (x.verify || []).join('\n'), base: x.base || '', check: a.check || '', sendFailures: !!a.sendFailures, review: a.review || '' };
+}
+let tedLabels = null;
+function drawTplEditor(d) {
+	const opt = (v, label, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+	const list = (k, key) => `<label><span>${esc(t(key).replace(/\s*\(.*\)$/, ''))} <span class="muted">(${esc(t('tplset.listHint'))})</span></span> <textarea id="ted-${k}" rows="3" spellcheck="false">${esc(d[k])}</textarea></label>`;
+	$('#setTemplates').innerHTML = `<div class="ted">
+		<div class="ted-title">${esc(tplEdit.id ? t('tplset.editTitle') : t('tplset.newTitle'))}</div>
+		<label><span>${esc(t('tplset.name'))}</span> <input class="input h10" id="tedName" maxlength="${TPL_MAX.name}" value="${esc(d.name)}" /></label>
+		<label><span>${esc(t('tplset.purpose'))}</span> <input class="input h10" id="tedPurpose" maxlength="${TPL_MAX.purpose}" value="${esc(d.purpose)}" /></label>
+		<div class="grid2">
+			<label><span>${esc(t('tplset.agent'))}</span> <select class="input h10" id="tedAgent">${opt('', t('tplset.any'), d.agent)}${TPL_AGENTS.map((a) => opt(a, agentLabel(a), d.agent)).join('')}</select></label>
+			<label><span>${esc(t('tplset.mode'))}</span> <select class="input h10" id="tedMode">${opt('', t('tplset.any'), d.mode)}${opt('edit', t('newTask.modeEdit'), d.mode)}${opt('readonly', t('newTask.modeRead'), d.mode)}</select></label>
+			<label><span>${esc(t('tplset.worktree'))}</span> <select class="input h10" id="tedWorktree">${opt('', t('tplset.any'), d.worktree)}${opt('on', t('tplset.on'), d.worktree)}${opt('off', t('tplset.off'), d.worktree)}</select></label>
+			<label><span>${esc(t('tplset.base'))}</span> <input class="input h10" id="tedBase" maxlength="100" value="${esc(d.base)}" /></label>
+		</div>
+		<div class="field"><span class="field-label">${esc(t('label.title'))}</span><div id="tedLabels"></div></div>
+		<label><span>${esc(t('spec.goal'))}</span> <textarea id="ted-goal" rows="3">${esc(d.goal)}</textarea></label>
+		${list('done', 'spec.done')}
+		<div class="grid2">${list('dos', 'spec.dos')}${list('donts', 'spec.donts')}</div>
+		${list('verify', 'spec.verify')}
+		<div id="tedAutomation" class="ted-auto">
+			<div class="ted-title">${esc(t('auto.tplTitle'))}</div>
+			<p class="muted small">${esc(t('auto.tplHelp'))}</p>
+			<label><span>${esc(t('auto.check'))}</span> <textarea id="tedCheck" class="mono" rows="2" spellcheck="false" maxlength="2000" placeholder="${esc(t('auto.checkPh'))}">${esc(d.check)}</textarea></label>
+			<label class="toggle"><input type="checkbox" id="tedSend"${d.sendFailures ? ' checked' : ''} /> <span>${esc(t('auto.sendFailures'))}</span></label>
+			<label><span>${esc(t('auto.review'))}</span> <select class="input h10" id="tedReview">${opt('', t('auto.reviewNone'), d.review)}${opt('claude', agentLabel('claude'), d.review)}${opt('codex', agentLabel('codex'), d.review)}</select></label>
+		</div>
+		<div class="form-error" id="tedError"></div>
+		<div class="row-end ted-foot"><button type="button" class="btn h10" data-ted-cancel>${esc(t('misc.cancel'))}</button><button type="button" class="btn primary h10" data-ted-save>${esc(t('settings.save'))}</button></div>
+	</div>`;
+	tedLabels = labelInput($('#tedLabels'), { value: d.labels, label: t('label.title') });
+}
+function readTplEditor() {
+	const v = (id) => $('#' + id).value;
+	return { name: v('tedName'), purpose: v('tedPurpose'), agent: v('tedAgent'), mode: v('tedMode'), worktree: v('tedWorktree'), labels: tedLabels.flush(), goal: v('ted-goal'), dos: v('ted-dos'), donts: v('ted-donts'), done: v('ted-done'), verify: v('ted-verify'), base: v('tedBase').trim(), check: v('tedCheck'), sendFailures: $('#tedSend').checked, review: v('tedReview') };
+}
+/** The server's checks, with messages in the interface language. Returns '' when the draft is fine. */
+function checkTplDraft(d) {
+	const n = d.name.trim();
+	if (!n) return t('tplset.err.name');
+	if (n.length > TPL_MAX.name) return t('tplset.err.nameLong', { n: TPL_MAX.name });
+	if (d.purpose.trim().length > TPL_MAX.purpose) return t('tplset.err.purposeLong', { n: TPL_MAX.purpose });
+	if (d.goal.trim().length > TPL_MAX.goal) return t('tplset.err.goalLong', { n: TPL_MAX.goal });
+	for (const [k, key] of [['done', 'spec.done'], ['dos', 'spec.dos'], ['donts', 'spec.donts'], ['verify', 'spec.verify']]) {
+		const lines = d[k].split('\n').map((x) => x.trim()).filter(Boolean);
+		const field = t(key).replace(/\s*\(.*\)$/, '');
+		if (lines.length > TPL_MAX.lines) return t('tplset.err.lines', { field, n: TPL_MAX.lines });
+		if (lines.some((x) => x.length > TPL_MAX.line)) return t('tplset.err.line', { field, n: TPL_MAX.line });
+	}
+	if (d.base && (!/^[A-Za-z0-9._/-]{1,100}$/.test(d.base) || d.base.startsWith('-') || d.base.includes('..'))) return t('tplset.err.base');
+	if (d.check.length > 2000) return t('auto.err.long', { n: 2000 });
+	return '';
+}
+$('#setTemplates').addEventListener('click', async (e) => {
+	const q = (a) => e.target.closest(`[${a}]`);
+	const find = (a) => templates.find((x) => x.id === q(a).getAttribute(a));
+	try {
+		if (q('data-tpl-new')) {
+			tplEdit = { id: null };
+			drawTplEditor(tplDraft(null));
+			$('#tedName').focus();
+		} else if (q('data-tpl-edit')) {
+			tplEdit = { id: q('data-tpl-edit').getAttribute('data-tpl-edit') };
+			drawTplEditor(tplDraft(tplEdit.id));
+			$('#tedName').focus();
+		} else if (q('data-ted-cancel')) {
+			tplEdit = null;
+			renderTemplates();
+		} else if (q('data-ted-save')) {
+			const d = readTplEditor();
+			const bad = checkTplDraft(d);
+			$('#tedError').textContent = bad;
+			if (bad) return;
+			const automation = d.check.trim() || d.review ? { check: d.check, sendFailures: d.sendFailures, review: d.review || null } : null;
+			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null, automation };
+			// A second click before the answer would create the template twice (CR-43).
+			const btn = q('data-ted-save');
+			btn.disabled = true;
+			try {
+				await api(tplEdit.id ? `/api/templates/${encodeURIComponent(tplEdit.id)}` : '/api/templates', { method: tplEdit.id ? 'PUT' : 'POST', body });
+			} catch (err) {
+				return ($('#tedError').textContent = err.message);
+			} finally {
+				btn.disabled = false;
+			}
+			tplEdit = null;
+			toast(t('tplset.saved'));
+			await loadTemplates();
+		} else if (q('data-tpl-reset')) {
+			const x = find('data-tpl-reset');
+			if (!(await askDialog({ title: t('tplset.title'), body: t('tplset.confirmReset', { name: x.name }), confirm: t('tplset.reset'), danger: true }))) return;
+			await api(`/api/templates/${encodeURIComponent(x.id)}/reset?lang=${LANG}`, { method: 'POST' });
+			toast(t('tplset.resetDone'));
+			await loadTemplates();
+		} else if (q('data-tpl-del')) {
+			const x = find('data-tpl-del');
+			if (!(await askDialog({ title: t('tplset.title'), body: t('tplset.confirmDelete', { name: x.name }), confirm: t('tplset.delete'), danger: true }))) return;
+			await api(`/api/templates/${encodeURIComponent(x.id)}`, { method: 'DELETE' });
+			toast(t('tplset.deleted'));
+			await loadTemplates();
+		}
+	} catch (err) {
+		toast(err.message);
+	}
 });
 function syncDrafter() {
 	const has = !!(board && board.drafter);
@@ -3933,6 +4922,7 @@ $('#btnDraft').addEventListener('click', async () => {
 		if (!f.title.value.trim()) f.title.value = d.title || '';
 		if (!f.goal.value.trim()) f.goal.value = d.goal || text;
 		for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && d[k] && d[k].length) f[k].value = d[k].join('\n');
+		for (const k of ['goal', ...TPL_LISTS]) if (f[k].value.trim() && !tplOwned.has(k)) tplTouch(k); // drafted text is the user's
 		if (f.done.value.trim()) $('#doneWarn').hidden = true;
 		msg.textContent = t('newTask.drafted');
 	} catch (err) {
@@ -3970,7 +4960,7 @@ function syncAgent() {
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
-	$('#newModal').hidden = false;
+	openModal($('#newModal'));
 	$('#newError').textContent = '';
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
@@ -3983,12 +4973,15 @@ $('#btnNew').addEventListener('click', () => {
 	syncAgent();
 	syncAdv();
 	loadRepos();
+	loadTemplates();
 	$('#describe').focus();
 });
+const newLabels = labelInput($('#newLabels'), { label: t('label.title'), onChange: (l) => tplTouch('labels', l.length > 0) });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
 	const startNow = e.submitter && e.submitter.value === 'start';
 	const body = Object.fromEntries(new FormData(e.target));
+	body.labels = newLabels.flush();
 	body.findRepo = $('#findRepo').checked;
 	body.worktree = $('#ownWorktree').checked && !body.findRepo;
 	// U3: an empty "Done when" is a warning, never a block: the second submit goes through.
@@ -4003,15 +4996,21 @@ $('#newForm').addEventListener('submit', async (e) => {
 	if (!body.worktree || !body.base) delete body.base;
 	if (!body.worktree) delete body.submodules;
 	if (body.agent !== 'claude') body.permissionMode = '';
+	if (tplChosen) body.templateId = tplChosen; // its review automation follows the card (ADR 0004 A7)
+	// A second click before the answer would add the card twice (CR-43).
+	const submits = [...e.target.querySelectorAll('button[type="submit"]')];
+	for (const b of submits) b.disabled = true;
 	try {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
+		newLabels.set([]);
+		tplForgetChoice();
 		setMode('edit');
 		branchesFor = null;
 		$('#newAdv').open = false;
 		syncFindRepo();
 		syncAgent();
-		$('#newModal').hidden = true;
+		closeModal($('#newModal'));
 		await refresh();
 		const key = 'card:' + card.id;
 		if (startNow) openAndStart(key);
@@ -4019,15 +5018,28 @@ $('#newForm').addEventListener('submit', async (e) => {
 		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
 		$('#newError').textContent = err.message;
+	} finally {
+		for (const b of submits) b.disabled = false;
 	}
 });
 
-document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => ($('#' + b.dataset.close).hidden = true)));
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeModal($('#' + b.dataset.close))));
 
 setLang(LANG);
 applyPanel();
 refresh();
-setInterval(refresh, POLL_MS);
+loadTemplates();
+// Hidden tabs skip the poll (CR-19); hook events still refresh them over the stream below. With notifications on, a
+// hidden tab still polls every HIDDEN_POLL_MS, so a new In Review item still notifies without hooks.
+const HIDDEN_POLL_MS = 30000;
+let lastPoll = 0;
+function pollTick() {
+	if (document.hidden && !(notifyOn && Date.now() - lastPoll >= HIDDEN_POLL_MS)) return;
+	lastPoll = Date.now();
+	refresh();
+}
+setInterval(pollTick, POLL_MS);
+document.addEventListener('visibilitychange', () => document.hidden || refresh());
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
 if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();
 

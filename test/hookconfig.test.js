@@ -46,3 +46,22 @@ test('codex: a new hooks.json; remove leaves an empty JSON object; a file that i
 	assert.throws(() => hc.apply('codex', 'install'), { code: 'parse' });
 	assert.equal(fs.readFileSync(file, 'utf8'), '{ // comment\n}');
 });
+
+test('a symlinked settings.json stays a link; the file it points to gets the change (CR-11)', { skip: process.platform === 'win32' && 'symlinks need extra rights on Windows' }, () => {
+	const file = path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
+	const real = path.join(home, 'dotfiles', 'claude-settings.json');
+	fs.mkdirSync(path.dirname(real), { recursive: true });
+	fs.writeFileSync(real, JSON.stringify({ model: 'opus' }, null, 2) + '\n');
+	fs.rmSync(file, { force: true });
+	fs.symlinkSync(path.join('..', 'dotfiles', 'claude-settings.json'), file);
+	assert.equal(hc.apply('claude', 'install').installed, true);
+	assert.ok(fs.lstatSync(file).isSymbolicLink(), 'install keeps the link');
+	assert.equal(fs.realpathSync(file), fs.realpathSync(real));
+	const cfg = JSON.parse(fs.readFileSync(real, 'utf8'));
+	assert.equal(cfg.model, 'opus');
+	assert.ok(cfg.hooks.Stop, 'the change is in the real file');
+	assert.equal(hc.apply('claude', 'remove').installed, false);
+	assert.ok(fs.lstatSync(file).isSymbolicLink(), 'remove keeps the link');
+	assert.deepEqual(JSON.parse(fs.readFileSync(real, 'utf8')), { model: 'opus' });
+	assert.deepEqual(fs.readdirSync(path.dirname(real)), ['claude-settings.json'], 'no temp file is left');
+});

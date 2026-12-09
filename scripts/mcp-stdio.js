@@ -3,8 +3,9 @@
 // started by the agent over stdio. It answers initialize and tools/list itself and forwards tool calls to the board's
 // /mcp with the agent token (never the board token, S1). Identity never comes from tool arguments (S3). The board
 // finds this process from the connection and checks its parent chain (ADR 0003): for Claude, the nearest Claude Code
-// process above this one (its ~/.claude/sessions/<pid>.json) against the CLAUDE_CODE_SESSION_ID that Claude Code gives
-// its MCP servers; for Codex, the nearest Codex process above this one and the thread-writer lock it holds.
+// process above this one (its ~/.claude/sessions/<pid>.json names the session; the CLAUDE_CODE_SESSION_ID sent here is
+// a hint, stale after /clear or /resume); for Codex, the nearest Codex process above this one and the thread-writer
+// lock it holds.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -26,7 +27,7 @@ const read = (n) => {
 };
 const claim =
 	agent === 'claude'
-		? { agent, session: process.env.CLAUDE_CODE_SESSION_ID || '' } // no CLAUDE_PID: Claude Code does not give it (C16)
+		? { agent, session: process.env.CLAUDE_CODE_SESSION_ID || '' } // a hint only: read once, so stale after /clear (CR-33)
 		: { agent: agent || 'unknown' }; // Codex: the board finds the session from the calling process itself
 
 const failure = (msg, error, code) => mcp.rpcResult(msg.id, mcp.toolResult({ error, code }, true));
@@ -44,7 +45,8 @@ function forward(msg) {
 				port,
 				method: 'POST',
 				path: '/mcp',
-				timeout: 30000, // longer than the board's slowest path (a rebuild waits up to 20 s for `claude agents`)
+				// Longer than the board's slowest path (a rebuild waits up to 20 s for `claude agents`); tests shorten it.
+				timeout: Number(kenv.env('MCP_TIMEOUT_MS')) || 30000,
 				headers: {
 					Host: `127.0.0.1:${port}`,
 					Authorization: `Bearer ${token}`,
@@ -70,8 +72,12 @@ function forward(msg) {
 				});
 			},
 		);
-		req.on('timeout', () => req.destroy(new Error('timeout')));
-		req.on('error', () => resolve(failure(msg, 'Kanbash is not running. Start the board and try again.', 'board-down')));
+		let slow = false;
+		req.on('timeout', () => ((slow = true), req.destroy(new Error('timeout'))));
+		// A board that took the request but did not answer in time runs: it is busy, not down (CR-38).
+		req.on('error', () =>
+			resolve(slow ? failure(msg, 'Kanbash did not answer in time. It may be busy; try again in a moment.', 'board-slow') : failure(msg, 'Kanbash is not running. Start the board and try again.', 'board-down')),
+		);
 		req.end(body);
 	});
 }
