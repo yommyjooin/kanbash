@@ -2141,10 +2141,12 @@ function restoreLayout() {
 
 function focusPane(id, focusTerm = true) {
 	if (!panes.has(id)) return;
+	const moved = focusedId !== id;
 	focusedId = id;
 	for (const p of panes.values()) p.el.classList.toggle('focused', p.id === id);
 	const p = panes.get(id);
 	if (focusTerm && p.term) p.term.focus();
+	if (moved) claimSize(p);
 	if (p.kind === 'card' && p.key) followFocus(p.key);
 }
 function focusNeighbor(dir) {
@@ -2607,6 +2609,23 @@ function fitPane(p) {
 		p.fit.fit();
 	} catch {}
 }
+/**
+ * A session open in two places (the app window and a browser tab, two panes, your own `tmux attach`) takes the size
+ * of the last active one, which cuts off the bottom of a smaller pane. The pane in view asks for its size again.
+ */
+function claimSize(p) {
+	if (!p || !p.term || !p.ws || p.ws.readyState !== 1 || !p.el.offsetWidth) return;
+	fitPane(p);
+	p.ws.send(JSON.stringify({ type: 'resize', cols: p.term.cols, rows: p.term.rows, claim: true }));
+}
+function claimVisible() {
+	if (document.hidden) return;
+	// The focused pane goes last, so it wins when two panes here show the same session.
+	for (const p of panes.values()) if (p.id !== focusedId) claimSize(p);
+	claimSize(panes.get(focusedId));
+}
+window.addEventListener('focus', claimVisible);
+document.addEventListener('visibilitychange', claimVisible);
 function fitAll() {
 	for (const p of panes.values()) fitPane(p);
 }

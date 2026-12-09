@@ -1845,7 +1845,7 @@ function pipePty(ws, term) {
 			return;
 		}
 		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
-		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+		else if (msg.type === 'resize') hosted.resizeTo((c, r) => term.resize(c, r), msg);
 	});
 	ws.on('close', () => {
 		try {
@@ -1952,7 +1952,7 @@ async function openHosted(ws, card, mode, cols, rows, say) {
 			return;
 		}
 		if (msg.type === 'in' && typeof msg.data === 'string') a.write(msg.data);
-		else if (msg.type === 'resize') a.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+		else if (msg.type === 'resize') hosted.resizeTo(a.resize, msg);
 	});
 	ws.on('close', a.detach);
 }
@@ -2069,7 +2069,7 @@ async function openTerminal(ws, q) {
 			return;
 		}
 		if (msg.type === 'in' && typeof msg.data === 'string') term.write(msg.data);
-		else if (msg.type === 'resize') term.resize(Math.min(Math.max(msg.cols | 0, 20), 400), Math.min(Math.max(msg.rows | 0, 5), 200));
+		else if (msg.type === 'resize') hosted.resizeTo((c, r) => term.resize(c, r), msg);
 	});
 	// Closing the panel only detaches: a background session keeps running in the daemon.
 	ws.on('close', () => {

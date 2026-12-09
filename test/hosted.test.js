@@ -78,3 +78,23 @@ test('no tmux: the board holds the terminal, replays output to a late pane, pass
 		hosted._setTmux(true);
 	}
 });
+
+test('tmux: a pane claims its size back from a bigger client of the same session', { skip: !hasTmux && 'no tmux ≥ 3.2' }, async (t) => {
+	const s = await hosted.start({ id: 'T4', cwd: tmp(), cmd: ['/bin/sh', ['-c', 'sleep 30']], cols: 200, rows: 60 });
+	t.after(() => hosted.kill(s.name));
+	const pty = require('node-pty');
+	const a = hosted.attach(s.name, {});
+	const size = () => execFileSync(a.cmd[0], ['-L', hosted.SOCKET, 'display', '-p', '-t', '=' + s.name + ':', '#{window_width}x#{window_height}'], { encoding: 'utf8' }).trim();
+	const small = pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols: 80, rows: 20 });
+	await wait(500);
+	const big = pty.spawn(a.cmd[0], a.cmd[1], { name: 'xterm-256color', cols: 150, rows: 45 });
+	t.after(() => (small.kill(), big.kill()));
+	await wait(500);
+	assert.equal(size(), '150x45', 'the last client sets the size: the small pane is cut off');
+	hosted.resizeTo((c, r) => small.resize(c, r), { cols: 80, rows: 20 });
+	await wait(400);
+	assert.equal(size(), '150x45', 'a same-size resize changes nothing');
+	hosted.resizeTo((c, r) => small.resize(c, r), { cols: 80, rows: 20, claim: true });
+	await wait(400);
+	assert.equal(size(), '80x20', 'a claim gives the window the pane size');
+});
