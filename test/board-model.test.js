@@ -144,7 +144,8 @@ test('CR-27: an approved request leaves In Review once the session works after i
 	assert.deepEqual([c.column, c.needs[0] && c.needs[0].kind], ['needs', 'approval'], 'waiting for the user, though the status is busy');
 	await wait(20);
 	status(Date.now()); // the user approved in the terminal; the tool runs and PostToolUse comes when it ends
-	c = (await b.req('GET', '/api/board')).body.cards.find((x) => x.sessionId === SID);
+	// A file change outside the board shows within the board cache's 2 s (CR-19).
+	c = (await until(b, (x) => x.cards.find((y) => y.sessionId === SID).column === 'working')).cards.find((x) => x.sessionId === SID);
 	assert.equal(c.column, 'working');
 	assert.ok(!c.needs.some((n) => n.kind === 'approval'));
 });

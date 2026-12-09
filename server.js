@@ -101,6 +101,24 @@ let lastBoard = { cards: [], edges: [], at: null };
 let lastBoardAt = 0;
 let building = null; // the rebuild in flight
 let again = null; // one rebuild queued behind it
+// GET /api/board serves the last build while it is younger than FRESH_MS and nothing changed since it started (CR-19).
+// Every store save, every non-GET request and changedNow() bump boardGen; a build remembers the generation it began at.
+const FRESH_MS = 2000;
+let boardGen = 0;
+let builtGen = -1;
+store.onChange(() => boardGen++);
+/** The board for a page poll: the cached build when it is fresh, else a rebuild. */
+function boardForPoll() {
+	return builtGen === boardGen && Date.now() - lastBoardAt < FRESH_MS ? Promise.resolve(lastBoard) : board();
+}
+// Card fields only the server reads (CR-20): up to 300 paths a card, megabytes a poll, that no page uses.
+const SERVER_ONLY = ['touchedPaths', 'messagingSocket'];
+let view = { of: null, body: null };
+/** lastBoard without the server-only fields; one copy per build. */
+function boardView(b) {
+	if (view.of !== b) view = { of: b, body: { ...b, cards: b.cards.map((c) => Object.fromEntries(Object.entries(c).filter(([k]) => !SERVER_ONLY.includes(k)))) } };
+	return view.body;
+}
 /**
  * The board, rebuilt. One rebuild runs at a time (review R4): a caller during a rebuild gets the next one, which
  * starts when the current one ends, so it sees every change made before it asked and rebuilds never finish out of order.
@@ -133,6 +151,7 @@ function noteFirstSeen(cards) {
  */
 const startOf = (x) => (x.startedAt ? Date.parse(x.startedAt) : firstSeen.get(x.key) || NaN);
 async function buildBoard() {
+	const gen = boardGen;
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
 	// Agents whose source failed in this build: their missing cards are not "gone" (CR-28, lib/turns.js expiry).
@@ -313,6 +332,7 @@ async function buildBoard() {
 	live.hostedVia = hosted.info().via;
 	lastBoard = live;
 	lastBoardAt = Date.now();
+	builtGen = gen;
 	return live;
 }
 
@@ -807,6 +827,8 @@ const server = http.createServer((req, res) =>
 );
 async function route(req, res) {
 	if (!goodHost(req)) return send(res, 421, { error: 'bad host' });
+	// A change a request made shows in the next poll: the answer goes out after the change (CR-19).
+	if (req.method !== 'GET') res.on('finish', () => boardGen++);
 	const url = urlOf(req);
 	if (!url) return send(res, 400, { error: 'bad url' });
 	if (url.searchParams.get('t') === TOKEN) {
@@ -1046,6 +1068,7 @@ async function runTool(me, name, a) {
 }
 /** Rebuilds the board and tells open pages (the event stream) that something changed. */
 function changedNow() {
+	boardGen++;
 	board()
 		.then(() => events.ping())
 		.catch(() => {});
@@ -1054,7 +1077,7 @@ function changedNow() {
 async function api(req, res, url) {
 	const p = url.pathname;
 	const M = req.method;
-	if (M === 'GET' && p === '/api/board') return send(res, 200, await board());
+	if (M === 'GET' && p === '/api/board') return send(res, 200, boardView(await boardForPoll()));
 	if (M === 'GET' && p === '/api/stream') {
 		// Server-sent "changed" after each hook event, so a waiting approval shows within a second, not at the next poll.
 		res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
