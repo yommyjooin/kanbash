@@ -672,11 +672,15 @@ function renderBoard() {
 		const again = [...el.querySelectorAll('.card')].find((x) => x.dataset.key === focusedKey);
 		if (again) ((focusedAt >= 0 && again.querySelectorAll('button, a[href]')[focusedAt]) || again).focus({ preventScroll: true });
 	}
-	$('#counts').innerHTML = `<span class="chip working">${esc(t('top.countWorking', { n: cards.filter((c) => c.column === 'working').length }))}</span>
-		<span class="chip needs">${esc(t('top.countNeeds', { n: cards.filter((c) => c.column === 'needs').length }))}</span>`;
+	$('#counts').innerHTML = topCountsHtml(cards);
 	if (typeof Office !== 'undefined' && Office.shown) Office.update(cards); // Phase G: the same cards as an office
 }
 
+/** UX2: the top bar chips count the cards shown (filters apply); the In Review button counts items (renderInbox). */
+function topCountsHtml(cards) {
+	const n = (col) => cards.filter((c) => c.column === col).length;
+	return `<span class="chip working">${esc(t('top.countWorking', { n: n('working') }))}</span><span class="chip needs" title="${esc(t('top.countNeedsTip'))}">${esc(tn('top.countNeeds', n('needs')))}</span>`;
+}
 // Worktree sessions count under their original repository.
 function groupedHtml(list, openKeys) {
 	const groups = new Map();
@@ -3642,6 +3646,8 @@ function renderInbox() {
 	const badge = $('#inboxCount');
 	badge.textContent = items.length;
 	badge.classList.toggle('hot', items.length > 0);
+	$('#btnInbox').title = t('top.inboxTip', { n: items.length });
+	$('#btnInbox').setAttribute('aria-label', `${t('top.inbox')} ${items.length}`);
 	document.title = POPOUT ? `${t('pane.termWindow')} · Kanbash` : items.length ? `(${items.length}) Kanbash` : 'Kanbash';
 	const ids = new Set(items.map((i) => i.id));
 	if (!POPOUT && seenInbox && notifyOn && 'Notification' in window && Notification.permission === 'granted') {

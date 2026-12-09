@@ -357,3 +357,29 @@ test('reviewAction: the main button answers while a question, approval or first 
 	assert.match(read('app.js'), /a === 'done'\) reviewMain\(p\.key\)/, 'the pane button goes through reviewMain');
 	assert.match(read('office.js'), /reviewMain\(c\.key\)/, 'office R goes through reviewMain');
 });
+
+/** The real I18N table with t and tn in one language, for tests that check the words a user reads. */
+function i18nFns(lang) {
+	const src = read('i18n.js');
+	const ctx = vm.createContext({ LANG: lang });
+	vm.runInContext(`${src.slice(src.indexOf('const I18N = '), src.indexOf('\n};', src.indexOf('const I18N = ')) + 3)}\n${fnSource('i18n.js', 't')}\nthis.I18N = I18N; this.t = t;`, ctx);
+	const t = ctx.t;
+	const tn = (key, n, vars) => t(n === 1 && ctx.I18N[lang][key + '.one'] ? key + '.one' : key, { n, ...vars });
+	return { t, tn, I18N: ctx.I18N };
+}
+
+test('top bar: the chip counts cards in review, the button counts items, each with its own words (UX2)', () => {
+	const esc = (s) => String(s);
+	const cards = [{ column: 'needs' }, { column: 'needs' }, { column: 'working' }, { column: 'idle' }];
+	for (const [lang, two, one] of [
+		['ko', '검토 카드 2', '검토 카드 1'],
+		['en', '2 cards in review', '1 card in review'],
+	]) {
+		const { t, tn } = i18nFns(lang);
+		const { topCountsHtml } = sandbox('app.js', ['topCountsHtml'], { t, tn, esc }).__fns;
+		assert.match(topCountsHtml(cards), new RegExp(`>${two}<`));
+		assert.match(topCountsHtml(cards.slice(1)), new RegExp(`>${one}<`));
+		assert.notEqual(t('top.inbox'), t('col.needs'), 'the button names items, not the column');
+		assert.match(t('office.countWaiting', { n: 3 }), lang === 'ko' ? /^검토 3$/ : /^In Review 3$/);
+	}
+});

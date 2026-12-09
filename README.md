@@ -129,6 +129,13 @@ A badge shows each card's agent when the board has more than one. Claude Code an
 | Idle | Claude: the session process is alive, nothing pending. Codex, opencode, Antigravity: the session wrote in the last 2 hours (they report no process state) |
 | Done · Stopped | Job `done`/`failed`/`stopped`, or the process is gone |
 
+Two In Review numbers in the top bar:
+
+| Where | Counts | Filters |
+| --- | --- | --- |
+| Chip "n cards in review" | Cards in the In Review column | Follows the search and the filters |
+| Button "Review items" | Items: questions, permission requests, results | Counts all of them |
+
 ### Filter row
 
 The row sits under the top bar, in the Board view. The search box stays in the top bar.
