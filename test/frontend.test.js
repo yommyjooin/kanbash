@@ -383,3 +383,16 @@ test('top bar: the chip counts cards in review, the button counts items, each wi
 		assert.match(t('office.countWaiting', { n: 3 }), lang === 'ko' ? /^검토 3$/ : /^In Review 3$/);
 	}
 });
+
+test('i18n KO: Backlog is "할 일" and Idle is "쉬는 중"; no KO string uses "유휴" or the Backlog "대기" (UX3)', () => {
+	const { t } = i18nFns('ko');
+	assert.equal(t('col.backlog'), '할 일');
+	assert.equal(t('col.idle'), '쉬는 중');
+	assert.equal(t('newTask.backlog'), '할 일에 추가');
+	const { I18N } = i18nFns('ko');
+	for (const [k, v] of Object.entries(I18N.ko)) {
+		assert.doesNotMatch(v, /유휴|대기열/, k);
+		assert.doesNotMatch(v, /^대기$/, k);
+	}
+	assert.doesNotMatch(read('index.html'), /대기열/);
+});
