@@ -550,7 +550,7 @@ test('side panels: Esc or ✕ returns the focus to the opener; R opens In Review
 	inside.focus();
 	ctx.__fns.closePanelSide('inbox');
 	assert.equal(doc.activeElement, btnInbox, 'else the top bar button');
-	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r'\]/);
+	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r'/);
 	assert.match(fnSource('app.js', 'renderHelp'), /row\('r', 'help\.inbox'\)/, 'the help lists R');
 });
 
@@ -607,4 +607,22 @@ test('sign-in: a link that failed says it expired; signed out, the board stops p
 	assert.match(i18nFns('en').t('signin.expired'), /^This sign-in link expired or was already used\. Run <code>npm run url<\/code> in the Kanbash folder and open the new link\.$/);
 	assert.match(fnSource('app.js', 'pollTick'), /if \(signedOut\(\)\) return;/);
 	assert.match(read('app.js'), /showSignIn\(true, signinBodyKey\(code \|\| token\)\)/);
+});
+
+test('small gaps: ? opens the shortcuts; a bad model name marks the model field (UX25)', () => {
+	assert.match(read('app.js'), /\['\/', 'n', 'j', 'k', 'r', '\?'\]/);
+	assert.match(fnSource('app.js', 'renderHelp'), /row\('\?', 'help\.showHelp'\)/);
+	const f = { attrs: {}, setAttribute: (k, v) => (f.attrs[k] = v), focus: () => (f.focused = true) };
+	const els = { '#newForm': { model: f }, '#modelError': { textContent: '' }, '#newAdv': { open: false } };
+	const { markModelError } = sandbox('app.js', ['markModelError'], { $: (s) => els[s] }).__fns;
+	markModelError('Model name: 1 to 60 characters');
+	assert.equal(f.attrs['aria-invalid'], 'true');
+	assert.equal(els['#modelError'].textContent, 'Model name: 1 to 60 characters');
+	assert.equal(els['#newAdv'].open, true, 'the field is in the closed Advanced section');
+	assert.ok(f.focused);
+	markModelError('');
+	assert.equal(f.attrs['aria-invalid'], 'false');
+	assert.match(read('index.html'), /name="model"[^>]*aria-describedby="modelError"/);
+	assert.match(read('app.js'), /err\.data\.code === 'bad-model'\) markModelError\(err\.message\)/);
+	assert.doesNotMatch(read('../README.md'), /KO \/ EN switch in the top bar|switch with KO \/ EN in the top bar\./);
 });

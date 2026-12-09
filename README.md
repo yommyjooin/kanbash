@@ -1,6 +1,6 @@
 # Kanbash
 
-A local kanban for every coding-agent session on your machine (Claude Code, Codex, opencode, Antigravity). Click a card to open its terminal and keep working. Questions and results that wait on you collect in the In Review column. The UI is in Korean or English (KO / EN switch in the top bar).
+A local kanban for every coding-agent session on your machine (Claude Code, Codex, opencode, Antigravity). Click a card to open its terminal and keep working. Questions and results that wait on you collect in the In Review column. The UI is in Korean or English (KO / EN in the top bar's ⋯ menu, or Settings → Language).
 
 Formerly "Claude Board". These names stay, so existing installs keep working: the data folder `~/.claude-board`, the `CLAUDE_BOARD_*` environment variables, the service names `local.claude-board` / `claude-board.service`, and the keychain service `claude-board`.
 
@@ -92,7 +92,7 @@ Repository candidates come from three sources, merged and sorted by latest git a
 
 The service copies these values when it is installed. After you change one, run `npm run service:install` again (`service:restart` keeps the installed copy).
 
-UI labels below are the English ones; switch with KO / EN in the top bar.
+UI labels below are the English ones; switch with KO / EN in the top bar's ⋯ menu.
 
 ## Other agents
 
@@ -150,7 +150,7 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 | Clear filters | Shown only while a filter is on. Resets agents, repository and labels |
 | Showing n of m | Cards shown out of all cards on the board |
 
-Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item. Esc or ✕ on a side panel returns the focus to where it was.
+Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item, `?` the shortcuts. Esc or ✕ on a side panel returns the focus to where it was.
 
 Several values in one filter match any of them (OR). The filters together all apply (AND). Keys: arrows move, Space toggles a row, Esc closes. The filters apply to the Office view too and are saved in the browser.
 
@@ -411,7 +411,7 @@ New task → Agent **Codex**, **opencode** or **Antigravity** starts the agent's
 | Where it runs | tmux 3.2 or later, on the board's own socket (`tmux -L cb-<hash>`, no tmux config): your tmux server and key bindings are untouched. It survives a board restart |
 | Without tmux (and on Windows) | The board holds the terminal. The task ends when the board stops; the form and the pane say so |
 | Own worktree | On by default for new tasks (both agents): a new branch `agent/<title>-<6 hex>` in `<repo>--<title>` beside the repository. Not a repository: the task runs in its folder |
-| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`. Suggestions come from Codex's own model list. Hidden for opencode |
+| Model | Free text, 1 to 60 characters (letters, digits, `. _ - / [ ] :`); a bad name is refused with 400 `bad-model`; the form marks the field and shows the message under it. Suggestions come from Codex's own model list. Hidden for opencode |
 | The card | One card: the task joins the agent session it started. Closing the pane only detaches |
 | Ended | The card moves to Done. Open it → **Continue with …** runs the agent's continue command in a new hosted terminal. Nothing resumes by itself |
 | Another writer | Before any Codex Resume, the board checks whether another process (the Codex app, another terminal) writes that session now. If so, it names the process and asks before it continues: two writers can mix up or lose turns. If the check fails, the pane shows the error and a Reconnect button; it never continues unasked |

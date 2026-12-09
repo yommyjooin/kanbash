@@ -400,8 +400,9 @@
 						</label>
 						<label id="modelWrap"
 							><span data-i18n="newTask.model">모델</span>
-							<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
+							<input class="input h10" name="model" list="modelList" autocomplete="off" maxlength="40" aria-describedby="modelError" data-i18n-placeholder="newTask.modelPh" placeholder="비우면 기본 설정" />
 							<datalist id="modelList"></datalist>
+							<span class="form-error field-error" id="modelError" aria-hidden="true"></span>
 						</label>
 						<label id="baseWrap"
 							><span data-i18n="newTask.base">기준 브랜치</span>

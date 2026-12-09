@@ -2848,6 +2848,7 @@ function renderHelp() {
 		row('/', 'help.search'),
 		row('n', 'help.newTask'),
 		row('r', 'help.inbox'),
+		row('?', 'help.showHelp'),
 		row('j / k', 'help.moveCard'),
 		row('Enter', 'help.openCard'),
 		row('i', 'help.openDetails'),
@@ -3762,7 +3763,7 @@ document.addEventListener(
 
 // Board shortcuts (PM-B12): only while no field, terminal or dialog has the keys.
 document.addEventListener('keydown', (e) => {
-	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k', 'r'].includes(e.key)) return;
+	if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !['/', 'n', 'j', 'k', 'r', '?'].includes(e.key)) return;
 	const a = document.activeElement;
 	if (a && a.closest('input, textarea, select, [contenteditable], .pane, .xterm')) return;
 	if ([...document.querySelectorAll('.modal-backdrop')].some((m) => !m.hidden)) return;
@@ -3777,6 +3778,10 @@ document.addEventListener('keydown', (e) => {
 	if (e.key === 'r') {
 		e.preventDefault();
 		return openInbox();
+	}
+	if (e.key === '?') {
+		e.preventDefault();
+		return $('#btnHelp').click();
 	}
 	if (!$('#drawer').hidden) return;
 	const cards = [...document.querySelectorAll('#board .card')].filter((x) => x.offsetParent);
@@ -5307,6 +5312,7 @@ $('#findRepo').addEventListener('change', syncFindRepo);
 $('#btnNew').addEventListener('click', () => {
 	openModal($('#newModal'));
 	$('#newError').textContent = '';
+	markModelError('');
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
 	syncDrafter();
@@ -5362,11 +5368,22 @@ $('#newForm').addEventListener('submit', async (e) => {
 		// A backlog card opens no pane by itself: the user is still adding cards.
 		else toast(t('newTask.added', { title: card.title }), { label: t('newTask.open'), run: () => (popped ? toTerminals({ type: 'open', key, start: false }) : openCardPane(key)) });
 	} catch (err) {
-		$('#newError').textContent = err.message;
+		if (err.data && err.data.code === 'bad-model') markModelError(err.message);
+		else $('#newError').textContent = err.message;
 	} finally {
 		for (const b of submits) b.disabled = false;
 	}
 });
+/** UX25: a bad model name is shown at the field itself: marked invalid, the message beside it, the focus on it. */
+function markModelError(msg) {
+	const f = $('#newForm').model;
+	$('#modelError').textContent = msg || '';
+	f.setAttribute('aria-invalid', msg ? 'true' : 'false');
+	if (!msg) return;
+	$('#newAdv').open = true;
+	f.focus();
+}
+$('#newForm').model.addEventListener('input', () => markModelError(''));
 
 // A side panel's ✕ returns the focus like Esc does (UX17); a modal's goes through closeModal.
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => (PANEL_BUTTON[b.dataset.close] ? closePanelSide(b.dataset.close) : closeModal($('#' + b.dataset.close)))));

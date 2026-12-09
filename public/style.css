@@ -653,6 +653,14 @@ textarea {
 	min-height: 18px;
 	font-size: 12px;
 }
+/* UX25: a message under its own field; no space kept while it is empty */
+.field-error {
+	display: block;
+	min-height: 0;
+}
+.input[aria-invalid='true'] {
+	border-color: var(--failed);
+}
 .row {
 	display: flex;
 	gap: 8px;
