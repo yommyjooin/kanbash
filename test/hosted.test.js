@@ -122,3 +122,32 @@ test('tmux: a pane claims its size back from a bigger client of the same session
 	await wait(400);
 	assert.equal(size(), '80x20', 'a claim gives the window the pane size');
 });
+
+test('no tmux: the replay buffer stays bounded, and an ended terminal with no pane keeps only its tail (CR-24)', async () => {
+	hosted._setTmux(false);
+	try {
+		// About 400 KB of output, then a last line, then exit.
+		const s = await hosted.start({ id: 'B24', cwd: tmp(), cmd: [process.execPath, ['-e', "for (let i = 0; i < 4000; i++) process.stdout.write('x'.repeat(99) + '\\n'); console.log('the-end'); process.exit(2)"]] });
+		for (let i = 0; i < 50 && (await hosted.alive(s.name)); i++) await wait(100);
+		assert.ok(hosted._bufSize(s.name) <= hosted.EXITED_MAX, 'ended with no pane: only the tail is kept');
+		let out = '';
+		let code = null;
+		const a = hosted.attach(s.name, { data: (d) => (out += d), exit: (c) => (code = c) });
+		assert.match(out, /the-end/, 'a late pane still sees the last output');
+		assert.equal(code, 2);
+		a.detach();
+		await hosted.kill(s.name);
+
+		// While it runs, the buffer holds about BUFFER_MAX characters, never the whole output.
+		const r = await hosted.start({ id: 'B24b', cwd: tmp(), cmd: [process.execPath, ['-e', "for (let i = 0; i < 4000; i++) process.stdout.write('y'.repeat(99) + '\\n'); setTimeout(() => {}, 5000)"]] });
+		let seen = '';
+		const b = hosted.attach(r.name, { data: (d) => (seen += d), exit: () => {} });
+		for (let i = 0; i < 50 && seen.length < 400000; i++) await wait(100);
+		const size = hosted._bufSize(r.name);
+		assert.ok(size >= hosted.BUFFER_MAX && size < hosted.BUFFER_MAX + 70000, `kept ${size} characters`);
+		b.detach();
+		await hosted.kill(r.name);
+	} finally {
+		hosted._setTmux(true);
+	}
+});
