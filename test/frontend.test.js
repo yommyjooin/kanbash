@@ -179,3 +179,49 @@ test('cards: no role=button around controls; label, diff and sub-agent chips are
 	assert.doesNotMatch(fnSource('app.js', 'cardHtml'), /role="button"/);
 	assert.match(fnSource('app.js', 'cardHtml'), /class="card [^`]*tabindex="0"/);
 });
+
+/** The keys of one language block in i18n.js ('ko' or 'en'). */
+function i18nKeys(lang) {
+	const src = read('i18n.js');
+	const ko = src.indexOf('\tko: {');
+	const en = src.indexOf('\ten: {');
+	const block = lang === 'ko' ? src.slice(ko, en) : src.slice(en, src.indexOf('\n};', en));
+	return new Set([...block.matchAll(/^\t\t'([^']+)':/gm)].map((m) => m[1]));
+}
+
+test('i18n: every server error code that reaches the UI has KO and EN text (CR-46)', () => {
+	const ko = i18nKeys('ko');
+	const en = i18nKeys('en');
+	// MCP tool answers: agents read the server's English text; the board UI never shows these.
+	const AGENT_ONLY = ['no-claim', 'no-session', 'peer-unsupported', 'peer-', 'not-claude', 'bad-claim', 'not-codex', 'codex-unsupported', 'codex-many', 'codex-none', 'not-on-board', 'gone', 'other-repo', 'archived', 'rate', 'blocked'];
+	// The message is the tool's own output, or the UI wraps it in its own text.
+	const OWN_TEXT = ['rm-refused', 'cli', 'editor-missing', 'no-auth'];
+	// Codes the scan below cannot see (set from a variable).
+	const EXTRA = ['parse', 'claude-not-found'];
+	const files = [path.join(__dirname, '..', 'server.js'), ...fs.readdirSync(path.join(__dirname, '..', 'lib')).filter((f) => f.endsWith('.js')).map((f) => path.join(__dirname, '..', 'lib', f))];
+	const found = new Set(EXTRA);
+	for (const f of files) {
+		const src = fs.readFileSync(f, 'utf8');
+		for (const m of src.matchAll(/\bcode: '([a-z0-9-]+)'|\bfail\((?:\d+, )?'([a-z0-9-]+)'/g)) found.add(m[1] || m[2]);
+	}
+	const skip = new Set([...AGENT_ONLY, ...OWN_TEXT]);
+	for (const code of skip) assert.ok(found.has(code), `${code} is listed here but no longer in the server: take it out`);
+	const ui = [...found].filter((c) => !skip.has(c)).sort();
+	assert.ok(ui.length > 50, 'the scan finds the codes');
+	for (const code of ui) {
+		assert.ok(ko.has(`err.${code}`), `err.${code} has Korean text`);
+		assert.ok(en.has(`err.${code}`), `err.${code} has English text`);
+	}
+	for (const k of ko) if (k.startsWith('err.')) assert.ok(en.has(k), `${k} has English text`);
+	for (const k of en) if (k.startsWith('err.')) assert.ok(ko.has(k), `${k} has Korean text`);
+});
+
+test('errText: a translation keeps the server message when the reply lacks a value it names (CR-46)', () => {
+	const src = read('i18n.js');
+	const ctx = vm.createContext({ LANG: 'ko' });
+	vm.runInContext(`${src.slice(src.indexOf('const I18N = '), src.indexOf('\n};', src.indexOf('const I18N = ')) + 3)}\n${fnSource('i18n.js', 't')}\n${fnSource('i18n.js', 'errText')}\nthis.f = { t, errText };`, ctx);
+	assert.equal(ctx.f.errText({ code: 'no-folder', error: 'Folder does not exist: /x', path: '/x' }), '폴더가 없습니다: /x');
+	assert.equal(ctx.f.errText({ code: 'no-folder', error: 'the task folder does not exist' }), 'the task folder does not exist');
+	assert.equal(ctx.f.errText({ code: 'off', error: 'Automations are off.' }), '자동화가 꺼져 있습니다.');
+	assert.equal(ctx.f.errText({ error: 'plain' }), 'plain');
+});
