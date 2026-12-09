@@ -119,19 +119,36 @@ function board() {
 			});
 	return again;
 }
+// card key -> when this board first listed it (ms); 0 for cards of its first build, whose start it cannot tell.
+const firstSeen = new Map();
+let seenOnce = false;
+function noteFirstSeen(cards) {
+	for (const c of cards) if (!firstSeen.has(c.key)) firstSeen.set(c.key, seenOnce ? Date.now() : 0);
+	seenOnce = true;
+	if (firstSeen.size > 5000) firstSeen.delete(firstSeen.keys().next().value);
+}
+/**
+ * When a session started, for matching a hosted task to it: its own start time, else (Antigravity gives none) when the
+ * board first listed it. Never its update time: an older session that is still written would match (CR-26).
+ */
+const startOf = (x) => (x.startedAt ? Date.parse(x.startedAt) : firstSeen.get(x.key) || NaN);
 async function buildBoard() {
 	const live = await collectBoard();
 	for (const c of live.cards) c.agent = 'claude';
+	// Agents whose source failed in this build: their missing cards are not "gone" (CR-28, lib/turns.js expiry).
+	live.failed = live.error ? ['claude'] : [];
 	// Other agents are read-only providers (docs/plans/multi-agent.md); one failing never hides the others.
 	try {
 		live.cards.push(...codex.listCards());
 	} catch (e) {
+		live.failed.push('codex');
 		console.error('codex provider:', e.message);
 	}
 	for (const p of Object.values(OBSERVED)) {
 		try {
 			live.cards.push(...(await p.listCards()));
 		} catch (e) {
+			live.failed.push(p.id);
 			console.error(`${p.id} provider:`, e.message);
 		}
 	}
@@ -147,32 +164,35 @@ async function buildBoard() {
 	}
 	// Phase 2b: a hosted task becomes one card with the agent session it started: the session id once known
 	// (it survives a resume), else the first unclaimed session in the same folder that started after the task.
+	// Two passes (CR-26): every stored session id is claimed first, so a task still looking for its session never takes
+	// one that a later task already holds.
 	const running = await hosted.list().catch(() => ({}));
 	const linked = new Set();
-	const claimed = new Set();
 	const unlinked = new Map(); // board card id -> hosted view, for a task whose session has not shown yet
-	for (const bc of s.cards) {
-		if (!bc.hosted) continue;
+	const tasks = s.cards.filter((bc) => bc.hosted);
+	const claimed = new Set(tasks.filter((bc) => bc.sessionId).map((bc) => `${agentOf(bc)}:${bc.sessionId}`));
+	noteFirstSeen(live.cards);
+	const link = (bc, c) => {
 		const h = { name: bc.hosted.name, via: bc.hosted.via, alive: !!running[bc.hosted.name], boardCard: bc.id };
-		const agentCards = live.cards.filter((x) => x.agent === agentOf(bc) && !claimed.has(x.key));
-		const c =
-			(bc.sessionId && agentCards.find((x) => x.sessionId === bc.sessionId)) ||
-			(!bc.sessionId &&
-				agentCards
-					.filter((x) => x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && Date.parse(x.startedAt || x.updatedAt || 0) >= Date.parse(bc.hosted.at) - 15000)
-					.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0]);
-		if (!c) {
-			unlinked.set(bc.id, h);
-			continue;
-		}
+		if (!c) return unlinked.set(bc.id, h);
 		if (!bc.sessionId) store.patchCard(bc.id, { sessionId: c.sessionId });
-		claimed.add(c.key);
+		claimed.add(`${c.agent}:${c.sessionId}`);
 		linked.add(bc.id);
 		Object.assign(c, { hosted: h, boardCard: bc.id, name: bc.title, title: bc.title, kind: 'hosted', live: h.alive, worktree: c.worktree || (bc.worktree ? { name: path.basename(bc.worktree.path), path: bc.worktree.path, branch: bc.worktree.branch, originalCwd: bc.cwd } : null) });
 		if (!c.spec) c.spec = bc.spec;
 		if (!c.labels || !c.labels.length) c.labels = bc.labels || [];
 		if (h.alive && c.column === 'done') c.column = 'idle';
 		if (!h.alive && c.column !== 'done' && c.column !== 'needs') c.column = 'done';
+		if (c.restColumn) c.restColumn = h.alive ? (c.restColumn === 'done' ? 'idle' : c.restColumn) : 'done';
+	};
+	for (const bc of tasks) if (bc.sessionId) link(bc, live.cards.find((x) => x.agent === agentOf(bc) && x.sessionId === bc.sessionId && !x.hosted));
+	for (const bc of tasks) {
+		if (bc.sessionId) continue;
+		const after = Date.parse(bc.hosted.at) - 15000;
+		const c = live.cards
+			.filter((x) => x.agent === agentOf(bc) && x.sessionId && !claimed.has(`${x.agent}:${x.sessionId}`) && x.cwd && pathKey(x.cwd) === pathKey(bc.runCwd || bc.cwd) && startOf(x) >= after)
+			.sort((a, b) => startOf(a) - startOf(b))[0];
+		link(bc, c);
 	}
 	// Board-made cards: backlog until started; "starting" until the session shows in `claude agents`.
 	for (const bc of s.cards) {
@@ -303,7 +323,10 @@ function reviewItems(cards, s) {
 		if (c.kind === 'board') continue;
 		const working = c.column === 'working';
 		const extra = [];
-		const w = events.waiting(c.agent || 'claude', sessionOf(c));
+		// An open request ends at the next hook event, but PostToolUse comes only after the approved tool ends (CR-27).
+		// A session that works and wrote a newer status or record after the request was answered in its terminal.
+		const req = events.waiting(c.agent || 'claude', sessionOf(c));
+		const w = req && !(working && c.updatedAt && Date.parse(c.updatedAt) > Date.parse(req.at)) ? req : null;
 		if (w) extra.push({ kind: 'approval', text: w.tool || '?', id: `${c.key}:approval:${w.at}` });
 		const fresh = !c.updatedAt || c.updatedAt >= since;
 		if (!working && fresh && c.result) extra.push({ kind: 'result', text: c.result, id: `${c.key}:result:${hash(c.result + '\0' + (c.lastText || ''))}` });
@@ -315,7 +338,8 @@ function reviewItems(cards, s) {
 		c.needs = all.filter((n) => !s.dismissed[itemId(c, n)]);
 		if (w && !s.dismissed[itemId(c, extra[0])]) c.column = 'needs';
 		else if (c.needs.length && !working) c.column = 'needs';
-		else if (c.column === 'needs') c.column = c.live === true ? 'idle' : 'done'; // every item marked done: out of In Review
+		// Every item marked done: out of In Review, to the column the provider gives without items (CR-34).
+		else if (c.column === 'needs') c.column = c.restColumn || (c.live === true ? 'idle' : 'done');
 		c.reviewRank = c.needs.some((n) => n.kind !== 'result') ? 0 : c.needs.length ? 1 : 2;
 		// Latest "Mark reviewed" on this card: the card shows a check mark while nothing new came after it.
 		const mine = Object.entries(s.dismissed).filter(([id]) => id.startsWith(c.key + ':')).map(([, at]) => at);
@@ -864,8 +888,9 @@ const missed = new Map(); // session id -> time of a rebuild that did not find i
 /**
  * The calling session's card: { card } or { error, code }. The board finds the process at the other end of the
  * connection and its parent chain (lib/peer.js, review R7), then checks the shim's claim against it:
- * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json is the Claude
- *   process; that file names the session, and must agree with CLAUDE_CODE_SESSION_ID. A card's known pid must match.
+ * - Claude: the nearest process in the chain that has Claude Code's own ~/.claude/sessions/<pid>.json (with its
+ *   procStart, when given, matching the live process) is the Claude process; that file names the session. The
+ *   claim's CLAUDE_CODE_SESSION_ID is a hint only (CR-33). A card's known pid must match.
  *   Claude Code gives MCP servers no CLAUDE_PID (C16, 2026-12-09): the variable only reaches a server when Claude
  *   itself runs inside another Claude, and then it names the outer one.
  * - Codex: the nearest process named codex in the chain must hold exactly one thread-writer lock. The walk stops at
@@ -877,8 +902,6 @@ async function identify(req) {
 		c = JSON.parse(String(req.headers['x-kanbash-claim'] || ''));
 	} catch {}
 	if (!c || typeof c !== 'object' || !['claude', 'codex'].includes(c.agent)) return { error: 'The call has no session claim. Connect through scripts/mcp-stdio.js.', code: 'no-claim' };
-	if (c.agent === 'claude' && !/^[\w-]{8,100}$/.test(String(c.session || '')))
-		return { error: 'This Claude Code version does not tell MCP servers its session id (CLAUDE_CODE_SESSION_ID).', code: 'no-session' };
 	const client = await peerProc.clientPid(req.socket.remotePort);
 	if (client.error)
 		return client.error === 'unsupported'
@@ -894,9 +917,12 @@ async function identify(req) {
 	let session;
 	let ownerPid = null;
 	if (c.agent === 'claude') {
-		const own = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).find((x) => x.file);
+		const files = procs.map((p) => ({ pid: p.pid, file: claudeSessionFile(p.pid) })).filter((x) => x.file);
+		// A file whose procStart is not its pid's start time was left by a dead process; that pid now runs another (CR-36).
+		const starts = await peerProc.startTimes(files.filter((x) => x.file.procStart).map((x) => x.pid));
+		const own = files.find((x) => !x.file.procStart || peerProc.sameStart(x.file.procStart, starts.get(x.pid)) !== false);
 		if (!own) return { error: 'No Claude Code process above the caller.', code: 'not-claude' };
-		if (own.file.sessionId !== c.session) return { error: 'The session id does not belong to the Claude Code process above the caller.', code: 'bad-claim' };
+		// The process decides, the claim is a hint (CR-33): after /clear or /resume the shim still sends the old id.
 		session = own.file.sessionId;
 		ownerPid = own.pid;
 	} else {
@@ -2290,7 +2316,7 @@ takeLock()
 		messages.init(store.DIR);
 		automations.init();
 		// Turns are watched even with no board page open; the card list then refreshes here every 10 s.
-		turns.start(() => lastBoard.cards);
+		turns.start(() => lastBoard.cards, () => lastBoard.failed || []);
 		setInterval(() => Date.now() - lastBoardAt > 10000 && board().catch(() => {}), 10000).unref();
 		server.listen(PORT, HOST);
 	})

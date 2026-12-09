@@ -10,11 +10,11 @@ const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
 const DAY = 86400000;
 const id = (n) => `0000000${n}-aaaa-4bbb-8ccc-dddddddddddd`;
 const rollout = (board, n, dir, agoMs, lastText, open = false) => {
-	const at = (extra) => iso(agoMs - extra);
+	const at = (later) => iso(agoMs - later); // records in time order: the user message comes before the answer
 	const file = codexRollout(board.codexHome, id(n), [
-		{ timestamp: at(3000), type: 'session_meta', payload: { id: id(n), cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli' } },
-		{ timestamp: at(2000), type: 'event_msg', payload: { type: 'task_started', turn_id: 't1' } },
-		{ timestamp: at(2000), type: 'event_msg', payload: { type: 'user_message', message: `task ${n}` } },
+		{ timestamp: at(0), type: 'session_meta', payload: { id: id(n), cwd: dir, cli_version: '0.174.0', originator: 'codex_cli_rs', source: 'cli' } },
+		{ timestamp: at(500), type: 'event_msg', payload: { type: 'task_started', turn_id: 't1' } },
+		{ timestamp: at(500), type: 'event_msg', payload: { type: 'user_message', message: `task ${n}` } },
 		...(open ? [] : [{ timestamp: at(1000), type: 'event_msg', payload: { type: 'task_complete', turn_id: 't1', last_agent_message: lastText } }]),
 	]);
 	const when = new Date(Date.now() - agoMs);

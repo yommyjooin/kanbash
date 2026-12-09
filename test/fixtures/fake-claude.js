@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS; `--version` prints 9.9.9.
+// Stand-in for the `claude` CLI in tests. `agents --json --all` prints FAKE_CLAUDE_AGENTS (or FAKE_CLAUDE_AGENTS_FILE);
+// `--version` prints 9.9.9.
 // `mcp add|remove --scope user` edits mcpServers in $CLAUDE_CONFIG_DIR/.claude.json.
 // With FAKE_CLAUDE_UNTRUSTED: `--bg …` fails until the folder is trusted; plain `claude` records the trust.
 // `--bg …` appends its args and folder to FAKE_CLAUDE_BG_LOG (one JSON line) and prints a job id, when that is set.
@@ -64,7 +65,11 @@ if (args[0] === '--version') {
 		console.log(process.env.FAKE_CLAUDE_DRAFT || JSON.stringify({ title: 'Claude draft', goal: 'Drafted by Claude', doing: '', dos: ['claude do'], donts: [], done: ['claude done'], verify: [] }));
 	});
 } else if (args[0] === 'agents' && args.includes('--json')) {
-	console.log(process.env.FAKE_CLAUDE_AGENTS || '[]');
+	// FAKE_CLAUDE_AGENTS_FILE: the list is read on each call; a file that says FAIL makes the call fail.
+	const f = process.env.FAKE_CLAUDE_AGENTS_FILE;
+	const list = f ? require('fs').readFileSync(f, 'utf8') : process.env.FAKE_CLAUDE_AGENTS || '[]';
+	if (list.trim() === 'FAIL') (console.error('fake-claude: agents failed'), process.exit(1));
+	console.log(list);
 } else {
 	console.error(`fake-claude: unsupported command: ${args.join(' ')}`);
 	process.exit(2);
