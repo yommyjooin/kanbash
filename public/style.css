@@ -63,6 +63,12 @@
 	--office-hair-1: #5b3a24;
 	--office-hair-2: #9a5b32;
 	--office-hair-3: #cfa862;
+	/* G3: the meeting room, the parrot and the dinosaurs' bellies */
+	--office-meeting: #e4eaee;
+	--office-parrot: #43a05c;
+	--office-parrot-wing: #2f7fc1;
+	--office-beak: #f0a11a;
+	--office-dino-belly: #fbf0d6;
 	--radius: 8px;
 	font-family:
 		-apple-system,
@@ -129,6 +135,11 @@
 		--office-shadow: rgba(0, 0, 0, 0.38);
 		--office-pants: #5b5650;
 		--office-eye: #18181b;
+		--office-meeting: #1c2529;
+		--office-parrot: #3b8c51;
+		--office-parrot-wing: #2b6ea6;
+		--office-beak: #d8921a;
+		--office-dino-belly: #d8ccb0;
 	}
 }
 * {
@@ -2250,6 +2261,20 @@ body.resizing {
 }
 .office-map-btns .spacer {
 	flex: 1;
+}
+.office-pet {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin: 0;
+	gap: 6px;
+	color: var(--fg-2);
+}
+.office-pet select {
+	flex: 1;
+	min-width: 0;
+	height: 28px; /* the HUD's small buttons */
+	padding: 0 6px;
 }
 .office-help {
 	left: 12px;

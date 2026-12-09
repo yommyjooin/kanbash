@@ -1,4 +1,4 @@
-// Office world (plan multi-agent Phase G2): the floor plan, the pathfinding and the bubble placement of the walkable
+// Office world (plan multi-agent Phase G2, G3): the floor plan, the pathfinding and the bubble placement of the walkable
 // office. Pure functions, no DOM: public/office.js draws and drives them, and test/office.test.js runs them in node.
 // Coordinates are tiles: (x, y) is a tile's top-left corner; x + 0.5, y + 0.5 is its centre.
 'use strict';
@@ -11,6 +11,7 @@ const OfficeWorld = (() => {
 	const NOTES_MAX = 6;
 	const LOUNGE_MAX = 16;
 	const VISIT_MAX = 10;
+	const MEET_SEATS = 6;
 	const LEFT_W = 7; // coffee corner column
 	const LOUNGE_W = 10;
 	const CENTRE_MIN = 22; // room for the reception, the kiosk and the visitor queue
@@ -32,6 +33,17 @@ const OfficeWorld = (() => {
 	const byStart = (a, b) => String(a.startedAt || a.updatedAt || '').localeCompare(String(b.startedAt || b.updatedAt || '')) || String(a.key).localeCompare(String(b.key));
 	const newest = (a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || String(a.key).localeCompare(String(b.key));
 	const PEOPLE = new Set(['working', 'needs', 'idle']);
+	const PETS = ['cat', 'dog', 'parrot'];
+	/** A person or a dinosaur, fixed per card key (G3): about half each. A salt keeps it apart from the looks. */
+	const castOf = (key) => (hash('cast:' + key) % 2 ? 'dino' : 'person');
+	/** About one session in three keeps a pet at its desk (G3): a cat, a dog or a parrot, fixed per card key. */
+	function petOf(key) {
+		const h = hash('pet:' + key);
+		return h % 3 === 0 ? PETS[Math.floor(h / 3) % 3] : null;
+	}
+	/** An In Review card whose every item is a result presents in the meeting room; a question visits the user's desk. */
+	const presents = (c) => c.column === 'needs' && !!(c.needs && c.needs.length) && c.needs.every((n) => n.kind === 'result');
+	const oldest = (a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')) || String(a.key).localeCompare(String(b.key));
 
 	/**
 	 * The floor plan for a list of board cards. `opts.repoKey(card)` names the repository the way the board's
@@ -100,6 +112,21 @@ const OfficeWorld = (() => {
 		put('table', 4, 5, 1, 1, { round: true });
 		put('plant', 1, 7);
 		const coffeeSpots = [2, 3, 4].map((x) => ({ x, y: 3, face: 'n' }));
+
+		// Meeting room (left, under the coffee corner): a fixed size, so a full room moves no pod and no lounge.
+		// The screen wall on top, the presenter's spot beside the screen, a table with 3 + 3 seats, a glass side wall.
+		const meeting = { kind: 'meeting', x: 1, y: 9, w: LEFT_W, h: 7 };
+		zones.push(meeting);
+		const screen = put('screen', 1, 9, LEFT_W, 2);
+		put('glass', LEFT_W, 11, 1, 3);
+		put('meettable', 3, 12, 3, 3);
+		const presenterSpot = { x: 6, y: 11, face: 's', zone: 'present' };
+		const meetSeats = [];
+		for (const y of [12, 13, 14])
+			for (const [x, face] of [[2, 'e'], [6, 'w']]) {
+				meetSeats.push({ x, y, face, zone: 'meet', chair: true });
+				put('chair', x, y, 1, 1, { face }, false);
+			}
 
 		// Lounge (top right): two sofa groups of 4 + 4 seats, a bookshelf, a lamp, plants.
 		const lounge = { kind: 'lounge', x: LX, y: 2, w: LOUNGE_W, h: 12 };
@@ -186,21 +213,29 @@ const OfficeWorld = (() => {
 			if (y === RY) put('chair', dcx + 2 * k, y, 1, 1, { face: 's', visitor: true }, false);
 		}
 
-		// In Review: questions and approvals first (the board's reviewRank), then newest.
+		// A session with no desk (pod full) leaves from the front of its pod's whiteboard.
+		const homeOf = (c) => {
+			if (homes.has(c.key)) return true;
+			const pod = pods.find((p) => p.people.includes(c));
+			if (!pod) return false;
+			homes.set(c.key, { ...pod.at, face: 's', zone: 'board' });
+			cardsByKey.set(c.key, c);
+			return true;
+		};
+		// In Review questions and approvals visit the user's desk: the board's reviewRank, then newest.
 		const visitors = cards
-			.filter((c) => c.column === 'needs')
+			.filter((c) => c.column === 'needs' && !presents(c))
 			.sort((a, b) => (a.reviewRank || 0) - (b.reviewRank || 0) || newest(a, b))
 			.slice(0, VISIT_MAX);
-		visitors.forEach((c, k) => {
-			if (!homes.has(c.key)) {
-				// A visitor with no desk (pod full) comes from the front of its pod's whiteboard.
-				const pod = pods.find((p) => p.people.includes(c));
-				if (!pod) return;
-				homes.set(c.key, { ...pod.at, face: 's', zone: 'board' });
-				cardsByKey.set(c.key, c);
-			}
-			targets.set(c.key, visitorSpots[k]);
-		});
+		visitors.forEach((c, k) => homeOf(c) && targets.set(c.key, visitorSpots[k]));
+		// Results present in the meeting room, oldest first: one at the screen, the next six seated, the rest at home.
+		const results = cards.filter(presents).sort(oldest);
+		const queue = [];
+		for (const c of results) {
+			if (queue.length > MEET_SEATS || !homeOf(c)) continue;
+			targets.set(c.key, queue.length ? meetSeats[queue.length - 1] : presenterSpot);
+			queue.push(c.key);
+		}
 
 		const done = cards.filter((c) => c.column === 'done').sort(newest);
 		done.slice(0, LOUNGE_MAX).forEach((c, k) => {
@@ -209,11 +244,19 @@ const OfficeWorld = (() => {
 		});
 		for (const [k, h] of homes) if (!targets.has(k)) targets.set(k, h);
 		for (const p of pods) delete p.people;
+		// Agent pets live beside their owner's desk, on the pod's outer margin; an owner in the lounge has left.
+		const pets = [];
+		for (const p of pods)
+			for (const d of p.desks) {
+				const kind = petOf(d.key);
+				if (kind) pets.push({ owner: d.key, kind, x: d.seat.face === 'e' ? p.x : p.x + POD_W - 1, y: d.seat.y, face: d.seat.face === 'e' ? 'e' : 'w' });
+			}
 
 		const objects = [
 			{ kind: 'desk', x: dcx + 0.5, y: RY + 3.5, item: userDesk },
 			{ kind: 'kiosk', x: kiosk.x + 0.5, y: kiosk.y + 0.5, item: kiosk },
 			...pods.map((p) => ({ kind: 'board', x: p.at.x, y: p.at.y, pod: p })),
+			{ kind: 'screen', x: 4.5, y: 10.5, item: screen },
 		];
 		return {
 			tile: TILE,
@@ -234,6 +277,9 @@ const OfficeWorld = (() => {
 			targets,
 			cards: cardsByKey,
 			waiting: visitors.length,
+			meeting: { ...meeting, screen, spot: presenterSpot, seats: meetSeats, presenter: queue[0] || null, queue, count: results.length, more: Math.max(0, results.length - queue.length) },
+			pets,
+			petSpot: { x: dcx + 1, y: RY + 4, face: 'w' }, // beside the user's chair
 			objects,
 			start: { x: dcx, y: RY + 4, face: 'n' },
 			empty: !P,
@@ -374,7 +420,7 @@ const OfficeWorld = (() => {
 		return placed;
 	}
 
-	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, hash, clip, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps };
+	return { TILE, DESKS_MAX, NOTES_MAX, LOUNGE_MAX, VISIT_MAX, MEET_SEATS, PETS, hash, clip, castOf, petOf, presents, buildWorld, isSolid, nearestOpen, findPath, besideTile, placeBubbles, overlaps };
 })();
 
 if (typeof module !== 'undefined') module.exports = OfficeWorld;

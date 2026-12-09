@@ -150,6 +150,7 @@ Top bar → Office shows the same cards as a walkable office. The board stays th
 | --- | --- |
 | Your desk (bottom centre) | Your character ("You"), the In Review tray and the visitor queue |
 | Pods | One per repository. A desk per session (at most 8, then "+N"). The whiteboard shows counts and backlog cards |
+| Meeting room (left, under the coffee corner) | A screen, a presenter spot and 6 seats. Sessions with a result present here |
 | Lounge | Done · Stopped sessions, the 16 newest |
 | Coffee corner | Idle sessions go there now and then |
 | Kiosk | New task |
@@ -163,13 +164,26 @@ Top bar → Office shows the same cards as a walkable office. The board stays th
 | Double-click a character | Open its terminal |
 | Tab, Shift+Tab | Walk to the next character, nearest first |
 | X | Open the terminal. Near an object: open In Review, New task or the repository on the board |
+| E | Near the meeting room screen: open the presented card (Overview). Near a pet: take it, put it down or give it back |
 | I, R, M | Details, Mark reviewed (In Review only), Message (live Claude only) |
 | Esc | Close the card |
 
-- A session waiting for you walks to your desk. Its bubble shows the question (`?`), the approval (`!`) or the result (`✓`).
+- A session with a question or an approval walks to your desk. Its bubble shows the question (`?`) or the approval (`!`).
+- A session whose In Review items are all results walks to the meeting room. The oldest result presents at the screen. The next 6 sit and wait. More than that shows "+N" on the room label.
+- The screen shows the card title, the result line, the Done-when progress and the changes. Mark reviewed sends the presenter back. The next one steps up.
 - A working session shows its latest line for 6 seconds, then "…".
 - A message between two sessions makes the sender walk to the receiver and say it.
 - "Reduce motion" turns off walking and animation. Dark mode is an evening office.
+
+Cast and pets:
+
+| Who | What you see |
+| --- | --- |
+| Sessions | A person or a dinosaur, about half each. The card key decides, so a session always looks the same. The body has the agent colour |
+| You | Always a person |
+| My pet (map box → My pet) | None, Cat, Dog or Parrot. A cat or a dog walks behind you and sits beside your chair. A parrot flies around you and lands on your shoulder or desk when you stand still. Saved in the browser (`cb_office_pet`) |
+| Agent pets | About one session in three has a cat, a dog or a parrot beside its desk. It sleeps while the session works and hops while the session waits for you |
+| A taken pet | E takes an agent's pet; it follows you. E puts it down. E beside its owner's desk gives it back. One taken pet at a time. It goes home when its owner leaves (session gone or done). Saved in the browser (`cb_office_borrow`) |
 - Everything is drawn in code. There are no image files and no network requests.
 
 ### Stale signals and long Done lists
