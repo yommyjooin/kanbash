@@ -280,6 +280,7 @@ async function buildBoard() {
 		if (c.jobId && c.jobId !== c.key) messages.rekey(c.jobId, c.key);
 		if (c.hosted && c.hosted.boardCard && c.key !== 'card:' + c.hosted.boardCard) messages.rekey('card:' + c.hosted.boardCard, c.key);
 	}
+	messages.expire(new Set(live.cards.map((c) => c.key)), live.failed.length > 0);
 	// Phase 4: the agent's own status note (a day at most) and its unread messages.
 	for (const c of live.cards) {
 		const n = messages.noteOf(c.key);
@@ -986,6 +987,10 @@ async function runTool(me, name, a) {
 		if (!to || to.kind === 'board') throw Object.assign(new Error('No such session. Use a session id from list_sessions.'), { code: 'not-found' });
 		if (!visibleTo(me, to)) throw Object.assign(new Error('That session works in another repository. The user allows messages only within the same repository.'), { code: 'other-repo' });
 		if (to.archived) throw Object.assign(new Error(`${cardName(to)} is archived; it will not read messages.`), { code: 'archived' });
+		// Targets that can never call read_messages: the message would wait for ever (CR-12).
+		if (to.key === me.key) throw Object.assign(new Error('That is your own session. Send to another session from list_sessions.'), { code: 'same-session' });
+		if (OBSERVED[to.agent]) throw Object.assign(new Error(`${cardName(to)} is an ${OBSERVED[to.agent].label} session; it cannot read messages.`), { code: 'cannot-read' });
+		if (to.column === 'done') throw Object.assign(new Error(`${cardName(to)} has ended; it will not read messages.`), { code: 'cannot-read' });
 		const r = messages.send(peer(me), peer(to), a.text);
 		changedNow();
 		return { ...r, note: r.status === 'held' ? 'This is your first message to this session: it waits until the user allows it. You hear the decision through read_messages.' : 'Delivered. The session reads it when it calls read_messages.' };

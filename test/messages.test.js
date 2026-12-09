@@ -17,6 +17,7 @@ const A = '11111111-aaaa-4aaa-8aaa-111111111111';
 const B = '22222222-bbbb-4bbb-8bbb-222222222222';
 const C = '01a254d4-84f0-7c53-9cfc-f16f2fe0dc0c';
 const D = '01a254d4-84f0-7c53-9cfc-f16f2fe0dd0d';
+const E = '33333333-cccc-4ccc-8ccc-333333333333';
 const SHIM = path.join(ROOT, 'scripts', 'mcp-stdio.js');
 const HOLDER = path.join(__dirname, 'fixtures', 'agent-holder.js');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,7 +70,8 @@ async function setup(t, env = {}, opts = {}) {
 		...env,
 		FAKE_CLAUDE_AGENTS: JSON.stringify([
 			{ sessionId: A, cwd: dir, state: 'idle', status: 'idle', name: 'alpha', startedAt: Date.now() - 60000, pid: process.pid },
-			{ sessionId: B, cwd: dir, state: 'idle', status: 'idle', name: 'beta', startedAt: Date.now() - 60000 },
+			{ sessionId: B, cwd: dir, state: 'working', status: 'busy', name: 'beta', startedAt: Date.now() - 60000 },
+			{ sessionId: E, cwd: dir, state: 'done', name: 'gamma', startedAt: Date.now() - 60000 },
 		]),
 	});
 	t.after(() => b.stop());
@@ -199,7 +201,11 @@ test('messages: first contact waits for the user, envelope, block, rate limit, a
 	const over = await call(as.a, 'send_message', { to: B, text: 'too many' });
 	assert.equal(over.code, 'rate');
 	assert.equal((await call(as.a, 'send_message', { to: 'nobody', text: 'x' })).code, 'not-found');
-	assert.equal((await call(as.a, 'send_message', { to: A, text: 'me' })).code, 'bad-input');
+	// CR-12: targets that can never read are refused, so nothing waits for ever.
+	assert.equal((await call(as.a, 'send_message', { to: A, text: 'me' })).code, 'same-session');
+	const ended = await call(as.a, 'send_message', { to: E, text: 'are you there?' });
+	assert.equal(ended.code, 'cannot-read');
+	assert.match(ended.error, /ended/);
 
 	// ask_user: an In Review item; the answer goes to the asker only.
 	const q = await call(as.c, 'ask_user', { question: 'Which port?' });
@@ -416,13 +422,51 @@ test('messages store: trimming keeps open items; rekey moves a card\'s messages 
 	assert.equal(messages.noteOf('sess1').note, 'x');
 	assert.equal(messages.noteOf('job1'), null);
 
-	// R12: a file that cannot be read is kept aside, never overwritten.
+	// CR-12: take() with nothing to read does not write the file.
+	fs.rmSync(path.join(dir, 'messages.json'));
+	assert.deepEqual(messages.take('nobody'), []);
+	assert.ok(!fs.existsSync(path.join(dir, 'messages.json')), 'an empty read saves nothing');
+
+		// R12: a file that cannot be read is kept aside, never overwritten.
 	fs.writeFileSync(path.join(dir, 'messages.json'), '{not json');
 	messages.init(dir);
 	messages.setNote('p', 'working', 'n');
 	const aside = fs.readdirSync(dir).filter((f) => f.startsWith('messages.json.corrupt-'));
 	assert.equal(aside.length, 1);
 	assert.equal(fs.readFileSync(path.join(dir, aside[0]), 'utf8'), '{not json');
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('messages expire: held and unread after 7 days, open questions of gone sessions; dead pairs go (CR-12)', () => {
+	const dir = tmp();
+	const old = iso((messages.EXPIRE_DAYS + 1) * 86400000);
+	const fresh = iso(5000);
+	const m = (id, state, extra = {}) => ({ id, kind: 'message', from: 'p', fromName: 'p', to: 'q', toName: 'q', text: id, at: old, state, ...extra });
+	fs.writeFileSync(
+		path.join(dir, 'messages.json'),
+		JSON.stringify({
+			messages: [
+				m('held', 'held'),
+				m('unread', 'delivered'),
+				m('new', 'delivered', { at: fresh }),
+				m('askGone', 'open', { kind: 'ask', from: 'gone', to: 'user' }),
+				m('askHere', 'open', { kind: 'ask', from: 'p', to: 'user' }),
+			],
+			pairs: { 'p|q': 'allowed', 'p|z': 'allowed', 'x|y': 'blocked' },
+		}),
+	);
+	messages.init(dir);
+	assert.equal(messages.unread('q'), 2);
+	assert.equal(messages.expire(new Set(['p', 'q']), true), 2, 'a failed source: only age counts');
+	assert.equal(messages.expire(new Set(['p', 'q'])), 3);
+	const saved = JSON.parse(fs.readFileSync(path.join(dir, 'messages.json'), 'utf8'));
+	assert.deepEqual(Object.fromEntries(saved.messages.map((x) => [x.id, x.state])), { held: 'expired', unread: 'expired', new: 'delivered', askGone: 'expired', askHere: 'open' });
+	assert.deepEqual(Object.keys(saved.pairs), ['p|q'], 'pairs of sessions gone from the board and from every message go');
+	assert.equal(messages.unread('q'), 1, 'the index follows the change');
+	assert.equal(messages.itemsFor('p').length, 1);
+	const at = fs.statSync(path.join(dir, 'messages.json')).mtimeMs;
+	assert.equal(messages.expire(new Set(['p', 'q'])), 0);
+	assert.equal(fs.statSync(path.join(dir, 'messages.json')).mtimeMs, at, 'nothing changed: nothing saved');
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -443,7 +487,7 @@ test('U10: "Same repository only" hides other repositories from list_sessions an
 	assert.ok((await names()).includes('Codex session'));
 	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'some' } })).status, 400);
 	assert.equal((await b.req('PUT', '/api/settings', { body: { sessionsScope: 'repo' } })).body.sessionsScope, 'repo');
-	assert.deepEqual(await names(), ['alpha'], 'the Codex session works in another repository');
+	assert.deepEqual(await names(), ['alpha', 'beta'], 'the Codex session works in another repository');
 	assert.equal((await call(as.a, 'send_message', { to: `codex:${C}`, text: 'hi' })).code, 'other-repo');
 	assert.equal((await call(as.a, 'send_message', { to: B, text: 'hi' })).status, 'held', 'the same repository still works');
 });

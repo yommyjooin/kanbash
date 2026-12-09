@@ -300,6 +300,8 @@ Agents can message each other and you through the board's own tools. Settings â†
 | `propose_task(title, spec, repo)` | Makes a backlog card labelled `proposed`. It starts only when you start it: the board shows the spec and asks first, and the first prompt says another session proposed it |
 
 - "Same repository only" also refuses `send_message` to a session of another repository (`other-repo`). "All" is the default.
+- `send_message` refuses a target that can never read it: your own session (`same-session`), an opencode or Antigravity session, or a session that has ended (`cannot-read`).
+- A held or unread message that waits for more than 7 days becomes **Expired**, and so does an open question of a session that has left the board. The sender's thread in the Messages panel shows it.
 - Delivery is pull-only. A message reaches an agent only when it calls `read_messages`; the board never types it into a prompt.
 - The Messages panel shows each pair's thread and the state of each message.
 - Limits per session: 10 messages a minute, 60 an hour, 3 open questions, 5 proposals an hour.

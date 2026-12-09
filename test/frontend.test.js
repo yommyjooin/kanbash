@@ -193,7 +193,7 @@ test('i18n: every server error code that reaches the UI has KO and EN text (CR-4
 	const ko = i18nKeys('ko');
 	const en = i18nKeys('en');
 	// MCP tool answers: agents read the server's English text; the board UI never shows these.
-	const AGENT_ONLY = ['no-claim', 'peer-unsupported', 'peer-', 'not-claude', 'bad-claim', 'not-codex', 'codex-unsupported', 'codex-many', 'codex-none', 'not-on-board', 'gone', 'other-repo', 'archived', 'rate', 'blocked'];
+	const AGENT_ONLY = ['no-claim', 'peer-unsupported', 'peer-', 'not-claude', 'bad-claim', 'not-codex', 'codex-unsupported', 'codex-many', 'codex-none', 'not-on-board', 'gone', 'other-repo', 'archived', 'rate', 'blocked', 'cannot-read'];
 	// The message is the tool's own output, or the UI wraps it in its own text.
 	const OWN_TEXT = ['rm-refused', 'cli', 'editor-missing', 'no-auth'];
 	// Codes the scan below cannot see (set from a variable).
