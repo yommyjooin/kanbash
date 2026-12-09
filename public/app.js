@@ -3302,6 +3302,7 @@ document.addEventListener(
 		if (e.key === 'Escape' && !$('#drawerMenu').hidden) return closeDrawerMenu(true);
 		if (e.key === 'Escape' && !$('#filterPop').hidden) return closeFilterPop(true);
 		if (e.key === 'Escape' && document.activeElement && document.activeElement.matches('.li-text[aria-expanded="true"]')) return; // the label list closes first
+		if (e.key === 'Escape' && document.activeElement && document.activeElement.id === 'setSearch' && document.activeElement.value) return; // the first Esc clears the search
 		if (e.key === 'Escape' && !(document.activeElement && document.activeElement.closest('.pane'))) {
 			for (const id of ['basePop', 'overlapPop', 'converseModal', 'newModal', 'comms', 'inbox', 'help', 'settings', 'agentsMenu', 'moreMenu']) if (!$('#' + id).hidden) return ($('#' + id).hidden = true);
 			if (!$('#drawer').hidden) closeDetails();
@@ -3413,6 +3414,93 @@ function togglePanelSide(id) {
 }
 $('#btnInbox').addEventListener('click', () => togglePanelSide('inbox'));
 $('#btnHelp').addEventListener('click', () => togglePanelSide('help'));
+
+// ---------- settings: groups and search (decision U17) ----------
+// One entry per group; a section joins a group with data-group in index.html. Adding a group is one entry here.
+const SET_GROUPS = [
+	{ id: 'general', key: 'settings.g.general' },
+	{ id: 'agents', key: 'settings.g.agents' },
+	{ id: 'repos', key: 'settings.g.repos' },
+	{ id: 'templates', key: 'settings.g.templates' },
+	{ id: 'app', key: 'settings.g.app' },
+];
+let setGroup = (SET_GROUPS.find((g) => g.id === store.get('cb_set_group', '')) || SET_GROUPS[0]).id;
+const setSections = () => [...$('#setMain').querySelectorAll(':scope > section[data-group]')];
+// Search text of a section: its title and help text in both languages, so "worktree" finds it in Korean too.
+const secText = new Map();
+function sectionText(sec) {
+	if (secText.has(sec)) return secText.get(sec);
+	const g = SET_GROUPS.find((x) => x.id === sec.dataset.group);
+	const keys = [g && g.key];
+	for (const el of sec.querySelectorAll('h3, h4, p')) keys.push(el.dataset.i18n || el.dataset.i18nHtml);
+	const text = keys
+		.filter(Boolean)
+		.flatMap((k) => [I18N.ko[k], I18N.en[k]])
+		.filter(Boolean)
+		.join(' ')
+		.replace(/<[^>]*>/g, ' ')
+		.toLowerCase();
+	secText.set(sec, text);
+	return text;
+}
+const setQuery = () => lc($('#setSearch').value.trim());
+const groupHasMatch = (gid, q) => setSections().some((s) => s.dataset.group === gid && sectionText(s).includes(q));
+function renderSettingsFrame() {
+	const q = setQuery();
+	$('#setNav').innerHTML = SET_GROUPS.map((g) => `<button type="button" class="set-nav-btn${q && !groupHasMatch(g.id, q) ? ' dim' : ''}" data-g="${g.id}" tabindex="${g.id === setGroup ? 0 : -1}"${g.id === setGroup && !q ? ' aria-current="true"' : ''}>${esc(t(g.key))}</button>`).join('');
+	let shown = 0;
+	for (const sec of setSections()) {
+		let head = sec.querySelector(':scope > .set-gname');
+		if (!head) {
+			head = document.createElement('div');
+			head.className = 'set-gname';
+			sec.prepend(head);
+		}
+		head.textContent = t(SET_GROUPS.find((g) => g.id === sec.dataset.group).key);
+		head.hidden = !q;
+		sec.hidden = q ? !sectionText(sec).includes(q) : sec.dataset.group !== setGroup;
+		if (!sec.hidden) shown++;
+	}
+	$('#setNone').hidden = !q || shown > 0;
+}
+function openSettingsGroup(id) {
+	setGroup = id;
+	store.set('cb_set_group', id);
+	$('#setSearch').value = '';
+	renderSettingsFrame();
+	$('#setMain').scrollTop = 0;
+}
+$('#setNav').addEventListener('click', (e) => {
+	const b = e.target.closest('[data-g]');
+	if (b) {
+		openSettingsGroup(b.dataset.g);
+		$('#setNav').querySelector(`[data-g="${b.dataset.g}"]`).focus();
+	}
+});
+// Roving focus: arrows move between the buttons, Enter or Space opens the focused one (a plain button click).
+$('#setNav').addEventListener('keydown', (e) => {
+	const keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+	const btns = [...$('#setNav').querySelectorAll('[data-g]')];
+	const at = btns.indexOf(document.activeElement);
+	if (at < 0) return;
+	let to = null;
+	if (keys[e.key]) to = (at + keys[e.key] + btns.length) % btns.length;
+	else if (e.key === 'Home') to = 0;
+	else if (e.key === 'End') to = btns.length - 1;
+	if (to === null) return;
+	e.preventDefault();
+	for (const b of btns) b.tabIndex = -1;
+	btns[to].tabIndex = 0;
+	btns[to].focus();
+});
+$('#setSearch').addEventListener('input', renderSettingsFrame);
+$('#setSearch').addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && $('#setSearch').value) {
+		e.preventDefault();
+		$('#setSearch').value = '';
+		renderSettingsFrame();
+	}
+});
 
 // ---------- settings: language, repository folders ----------
 let settingsData = null;
@@ -3767,6 +3855,8 @@ $('#btnSettings').addEventListener('click', () => {
 	togglePanelSide('settings');
 	$('#setError').textContent = '';
 	if (!$('#settings').hidden) {
+		renderSettingsFrame();
+		loadTemplates();
 		renderAppSettings();
 		loadWorktrees();
 		loadHooks();
@@ -3825,6 +3915,9 @@ window.addEventListener('langchange', () => {
 	for (const p of panes.values()) if (p.kind === 'changes') drawChangesPane(p);
 	renderHelp();
 	renderSettings();
+	renderSettingsFrame();
+	renderTemplates();
+	renderTplChips();
 	renderAgentsMenu();
 	renderViewSettings();
 	renderErrorBar();
@@ -4206,15 +4299,257 @@ async function loadBranches() {
 }
 $('#newForm').cwd.addEventListener('change', syncAdv);
 $('#ownWorktree').addEventListener('change', syncAdv);
-// Templates fill empty fields only; the lines come from i18n in the current language.
-function applyTemplate(id) {
+// ---------- templates (decision U18) ----------
+// The server owns the list (GET /api/templates). In the form a template is one choice: it fills the fields it sets,
+// and the next choice replaces those fields again, except the ones the user edited by hand since.
+let templates = [];
+let tplChosen = null;
+const tplOwned = new Set(); // fields the chosen template filled and the user has not touched
+const tplTouched = new Set(); // fields the user edited by hand: no template overwrites them
+const TPL_FIELDS = ['agent', 'readOnly', 'labels', 'goal', 'done', 'dos', 'donts', 'verify', 'worktree', 'base'];
+const TPL_LISTS = ['dos', 'donts', 'done', 'verify'];
+const TPL_DEFAULT = { agent: 'claude', readOnly: false, labels: [], goal: '', done: [], dos: [], donts: [], verify: [], worktree: true, base: '' };
+const tplDefined = (k, tpl) => (Array.isArray(tpl[k]) ? tpl[k].length > 0 : k === 'goal' ? !!tpl.goal : tpl[k] !== null && tpl[k] !== undefined);
+function tplTouch(field, keep = true) {
+	tplOwned.delete(field);
+	if (keep) tplTouched.add(field);
+	else tplTouched.delete(field);
+}
+function tplSnapshot() {
 	const f = $('#newForm');
-	for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && I18N.en[`tpl.${id}.${k}`] !== undefined) f[k].value = t(`tpl.${id}.${k}`);
-	if (id === 'investigate' && !$('#modeSeg [data-mode="readonly"]').disabled) setMode('readonly');
+	return { agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.get().join('\n'), goal: f.goal.value, done: f.done.value, dos: f.dos.value, donts: f.donts.value, verify: f.verify.value, worktree: $('#ownWorktree').checked, base: f.base.value };
+}
+function tplSetField(k, v) {
+	const f = $('#newForm');
+	if (k === 'agent') {
+		const opt = f.agent.querySelector(`option[value="${v}"]`);
+		if (!opt || opt.disabled) return;
+		f.agent.value = v;
+		syncAgent();
+	} else if (k === 'readOnly') {
+		if (v && $('#modeSeg [data-mode="readonly"]').disabled) return;
+		setMode(v ? 'readonly' : 'edit');
+	} else if (k === 'labels') newLabels.set(v);
+	else if (k === 'worktree') {
+		$('#ownWorktree').checked = v;
+		syncAdv();
+	} else if (k === 'base') {
+		f.base.value = v;
+		if (v) $('#newAdv').open = true; // the field sits in Advanced: show the change
+	} else f[k].value = Array.isArray(v) ? v.join('\n') : v;
+}
+function tplFlash(k) {
+	const f = $('#newForm');
+	const el = { readOnly: $('#modeSeg'), labels: $('#newLabels .li-box'), worktree: $('#ownWorktree').closest('label') }[k] || f[k];
+	if (!el) return;
+	el.classList.remove('tpl-flash');
+	void el.offsetWidth; // restart the animation when the same field changes twice
+	el.classList.add('tpl-flash');
+	setTimeout(() => el.classList.remove('tpl-flash'), 700);
+}
+/** Chooses a template (id) or None (null): clears what the previous one filled, then fills what this one sets. */
+function chooseTemplate(id) {
+	const tpl = templates.find((x) => x.id === id) || null;
+	const before = tplSnapshot();
+	for (const k of TPL_FIELDS) if (tplOwned.has(k)) tplSetField(k, TPL_DEFAULT[k]);
+	tplOwned.clear();
+	tplChosen = tpl ? tpl.id : null;
+	if (tpl) {
+		for (const k of TPL_FIELDS) {
+			if (!tplDefined(k, tpl) || tplTouched.has(k)) continue;
+			tplSetField(k, tpl[k]);
+			tplOwned.add(k);
+			// Read-only unticks "own worktree" by itself; the template owns that change unless it sets the box too.
+			if (k === 'readOnly' && tpl.readOnly && !tplTouched.has('worktree') && !tplDefined('worktree', tpl)) tplOwned.add('worktree');
+		}
+	}
+	const after = tplSnapshot();
+	for (const k of TPL_FIELDS) if (before[k] !== after[k]) tplFlash(k);
+	renderTplChips();
+}
+function tplForgetChoice() {
+	tplChosen = null;
+	tplOwned.clear();
+	tplTouched.clear();
+	renderTplChips();
+}
+function renderTplChips() {
+	const items = [{ id: null, name: t('tpl.none') }, ...templates];
+	$('#tplChips').innerHTML = items.map((x) => `<button type="button" class="chip click${x.id === tplChosen ? ' on' : ''}" role="radio" aria-checked="${x.id === tplChosen}" tabindex="${x.id === tplChosen ? 0 : -1}" data-tpl="${esc(x.id ?? '')}">${esc(x.name)}</button>`).join('');
+	const cur = templates.find((x) => x.id === tplChosen);
+	$('#tplPurpose').textContent = cur ? cur.purpose : '';
+	$('#tplPurpose').hidden = !(cur && cur.purpose);
 }
 $('#tplChips').addEventListener('click', (e) => {
 	const b = e.target.closest('[data-tpl]');
-	if (b) applyTemplate(b.dataset.tpl);
+	if (b) chooseTemplate(b.dataset.tpl || null);
+});
+// Radio-group keys: an arrow moves the choice and the focus together.
+$('#tplChips').addEventListener('keydown', (e) => {
+	const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+	if (!step) return;
+	const btns = [...$('#tplChips').querySelectorAll('[data-tpl]')];
+	const at = btns.indexOf(document.activeElement);
+	if (at < 0) return;
+	e.preventDefault();
+	const to = btns[(at + step + btns.length) % btns.length];
+	chooseTemplate(to.dataset.tpl || null);
+	$('#tplChips').querySelector('[aria-checked="true"]').focus();
+});
+// A hand edit makes the field the user's. An emptied text box goes back to the template's reach.
+for (const k of ['goal', ...TPL_LISTS]) $('#newForm')[k].addEventListener('input', (e) => tplTouch(k, !!e.target.value.trim()));
+$('#newForm').base.addEventListener('input', (e) => tplTouch('base', !!e.target.value.trim()));
+$('#newForm').agent.addEventListener('change', () => tplTouch('agent'));
+$('#ownWorktree').addEventListener('change', () => tplTouch('worktree'));
+$('#modeSeg').addEventListener('click', (e) => e.target.closest('[data-mode]') && tplTouch('readOnly'));
+async function loadTemplates() {
+	try {
+		templates = (await api('/api/templates?lang=' + LANG)).templates;
+	} catch {
+		return;
+	}
+	if (tplChosen && !templates.some((x) => x.id === tplChosen)) {
+		tplChosen = null;
+		tplOwned.clear();
+	}
+	renderTplChips();
+	renderTemplates();
+}
+$('#btnSaveTpl').addEventListener('click', async () => {
+	const f = $('#newForm');
+	const name = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.saveName') }, confirm: t('settings.save') });
+	if (name === null) return;
+	if (name.length > TPL_MAX.name) return toast(t('tplset.err.nameLong', { n: TPL_MAX.name }));
+	const purpose = await askDialog({ title: t('tpl.saveTitle'), input: { label: t('tpl.savePurpose'), required: false }, confirm: t('settings.save') });
+	if (purpose === null) return;
+	const worktree = $('#ownWorktree').checked && !$('#findRepo').checked;
+	const body = { name, purpose, agent: f.agent.value, readOnly: newMode === 'readonly', labels: newLabels.flush(), goal: f.goal.value, dos: f.dos.value, donts: f.donts.value, done: f.done.value, verify: f.verify.value, worktree, base: worktree ? f.base.value.trim() || null : null };
+	try {
+		const tpl = await api('/api/templates', { method: 'POST', body });
+		templates.push(tpl);
+		// The form already holds the template's values; they belong to it, so "None" or another choice replaces them.
+		tplTouched.clear();
+		tplOwned.clear();
+		tplChosen = tpl.id;
+		for (const k of TPL_FIELDS) if (tplDefined(k, tpl)) tplOwned.add(k);
+		renderTplChips();
+		renderTemplates();
+		toast(t('tpl.saved', { name: tpl.name }));
+	} catch (err) {
+		toast(err.message);
+	}
+});
+
+// ---------- Settings → Templates ----------
+const TPL_MAX = { name: 40, purpose: 200, goal: 2000, lines: 30, line: 300 };
+let tplEdit = null; // null: the list; else { id: string | null } while the editor is open
+const TPL_AGENTS = ['claude', 'codex', 'opencode', 'antigravity'];
+function renderTemplates() {
+	const box = $('#setTemplates');
+	if (tplEdit) return drawTplEditor(box.querySelector('#tedName') ? readTplEditor() : tplDraft(tplEdit.id));
+	box.innerHTML = `<div class="tpl-top"><button type="button" class="btn primary small" data-tpl-new>${esc(t('tplset.new'))}</button></div><ul class="tpl-list clean">${templates
+		.map(
+			(x) =>
+				`<li class="tpl-item"><div class="tpl-main"><div class="tpl-name">${esc(x.name)}${x.builtIn ? ` <span class="chip">${esc(t('tplset.builtIn'))}</span>` : ''}</div>${x.purpose ? `<div class="muted small">${esc(x.purpose)}</div>` : ''}</div><div class="tpl-actions"><button type="button" class="btn small" data-tpl-edit="${esc(x.id)}">${esc(t('tplset.edit'))}</button>${x.builtIn ? `<button type="button" class="btn small" data-tpl-reset="${esc(x.id)}">${esc(t('tplset.reset'))}</button>` : `<button type="button" class="btn small danger" data-tpl-del="${esc(x.id)}">${esc(t('tplset.delete'))}</button>`}</div></li>`,
+		)
+		.join('')}</ul>`;
+}
+/** Editor values as the form holds them: lists as text, tri-state choices as '' / value. */
+function tplDraft(id) {
+	const x = templates.find((y) => y.id === id) || {};
+	return { name: x.name || '', purpose: x.purpose || '', agent: x.agent || '', mode: x.readOnly == null ? '' : x.readOnly ? 'readonly' : 'edit', worktree: x.worktree == null ? '' : x.worktree ? 'on' : 'off', labels: x.labels || [], goal: x.goal || '', dos: (x.dos || []).join('\n'), donts: (x.donts || []).join('\n'), done: (x.done || []).join('\n'), verify: (x.verify || []).join('\n'), base: x.base || '' };
+}
+let tedLabels = null;
+function drawTplEditor(d) {
+	const opt = (v, label, cur) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`;
+	const list = (k, key) => `<label><span>${esc(t(key).replace(/\s*\(.*\)$/, ''))} <span class="muted">(${esc(t('tplset.listHint'))})</span></span> <textarea id="ted-${k}" rows="3" spellcheck="false">${esc(d[k])}</textarea></label>`;
+	$('#setTemplates').innerHTML = `<div class="ted">
+		<div class="ted-title">${esc(tplEdit.id ? t('tplset.editTitle') : t('tplset.newTitle'))}</div>
+		<label><span>${esc(t('tplset.name'))}</span> <input class="input h10" id="tedName" maxlength="${TPL_MAX.name}" value="${esc(d.name)}" /></label>
+		<label><span>${esc(t('tplset.purpose'))}</span> <input class="input h10" id="tedPurpose" maxlength="${TPL_MAX.purpose}" value="${esc(d.purpose)}" /></label>
+		<div class="grid2">
+			<label><span>${esc(t('tplset.agent'))}</span> <select class="input h10" id="tedAgent">${opt('', t('tplset.any'), d.agent)}${TPL_AGENTS.map((a) => opt(a, agentLabel(a), d.agent)).join('')}</select></label>
+			<label><span>${esc(t('tplset.mode'))}</span> <select class="input h10" id="tedMode">${opt('', t('tplset.any'), d.mode)}${opt('edit', t('newTask.modeEdit'), d.mode)}${opt('readonly', t('newTask.modeRead'), d.mode)}</select></label>
+			<label><span>${esc(t('tplset.worktree'))}</span> <select class="input h10" id="tedWorktree">${opt('', t('tplset.any'), d.worktree)}${opt('on', t('tplset.on'), d.worktree)}${opt('off', t('tplset.off'), d.worktree)}</select></label>
+			<label><span>${esc(t('tplset.base'))}</span> <input class="input h10" id="tedBase" maxlength="100" value="${esc(d.base)}" /></label>
+		</div>
+		<div class="field"><span class="field-label">${esc(t('label.title'))}</span><div id="tedLabels"></div></div>
+		<label><span>${esc(t('spec.goal'))}</span> <textarea id="ted-goal" rows="3">${esc(d.goal)}</textarea></label>
+		${list('done', 'spec.done')}
+		<div class="grid2">${list('dos', 'spec.dos')}${list('donts', 'spec.donts')}</div>
+		${list('verify', 'spec.verify')}
+		<!-- E3 (ADR 0004): "Automations on In Review" goes here. It reads and writes template.automation (null today). -->
+		<div id="tedAutomation"></div>
+		<div class="form-error" id="tedError"></div>
+		<div class="row-end ted-foot"><button type="button" class="btn h10" data-ted-cancel>${esc(t('misc.cancel'))}</button><button type="button" class="btn primary h10" data-ted-save>${esc(t('settings.save'))}</button></div>
+	</div>`;
+	tedLabels = labelInput($('#tedLabels'), { value: d.labels, label: t('label.title') });
+}
+function readTplEditor() {
+	const v = (id) => $('#' + id).value;
+	return { name: v('tedName'), purpose: v('tedPurpose'), agent: v('tedAgent'), mode: v('tedMode'), worktree: v('tedWorktree'), labels: tedLabels.flush(), goal: v('ted-goal'), dos: v('ted-dos'), donts: v('ted-donts'), done: v('ted-done'), verify: v('ted-verify'), base: v('tedBase').trim() };
+}
+/** The server's checks, with messages in the interface language. Returns '' when the draft is fine. */
+function checkTplDraft(d) {
+	const n = d.name.trim();
+	if (!n) return t('tplset.err.name');
+	if (n.length > TPL_MAX.name) return t('tplset.err.nameLong', { n: TPL_MAX.name });
+	if (d.purpose.trim().length > TPL_MAX.purpose) return t('tplset.err.purposeLong', { n: TPL_MAX.purpose });
+	if (d.goal.trim().length > TPL_MAX.goal) return t('tplset.err.goalLong', { n: TPL_MAX.goal });
+	for (const [k, key] of [['done', 'spec.done'], ['dos', 'spec.dos'], ['donts', 'spec.donts'], ['verify', 'spec.verify']]) {
+		const lines = d[k].split('\n').map((x) => x.trim()).filter(Boolean);
+		const field = t(key).replace(/\s*\(.*\)$/, '');
+		if (lines.length > TPL_MAX.lines) return t('tplset.err.lines', { field, n: TPL_MAX.lines });
+		if (lines.some((x) => x.length > TPL_MAX.line)) return t('tplset.err.line', { field, n: TPL_MAX.line });
+	}
+	if (d.base && (!/^[A-Za-z0-9._/-]{1,100}$/.test(d.base) || d.base.startsWith('-') || d.base.includes('..'))) return t('tplset.err.base');
+	return '';
+}
+$('#setTemplates').addEventListener('click', async (e) => {
+	const q = (a) => e.target.closest(`[${a}]`);
+	const find = (a) => templates.find((x) => x.id === q(a).getAttribute(a));
+	try {
+		if (q('data-tpl-new')) {
+			tplEdit = { id: null };
+			drawTplEditor(tplDraft(null));
+			$('#tedName').focus();
+		} else if (q('data-tpl-edit')) {
+			tplEdit = { id: q('data-tpl-edit').getAttribute('data-tpl-edit') };
+			drawTplEditor(tplDraft(tplEdit.id));
+			$('#tedName').focus();
+		} else if (q('data-ted-cancel')) {
+			tplEdit = null;
+			renderTemplates();
+		} else if (q('data-ted-save')) {
+			const d = readTplEditor();
+			const bad = checkTplDraft(d);
+			$('#tedError').textContent = bad;
+			if (bad) return;
+			const body = { name: d.name, purpose: d.purpose, agent: d.agent || null, readOnly: d.mode ? d.mode === 'readonly' : null, worktree: d.worktree ? d.worktree === 'on' : null, labels: d.labels, goal: d.goal, dos: d.dos, donts: d.donts, done: d.done, verify: d.verify, base: d.base || null };
+			try {
+				await api(tplEdit.id ? `/api/templates/${encodeURIComponent(tplEdit.id)}` : '/api/templates', { method: tplEdit.id ? 'PUT' : 'POST', body });
+			} catch (err) {
+				return ($('#tedError').textContent = err.message);
+			}
+			tplEdit = null;
+			toast(t('tplset.saved'));
+			await loadTemplates();
+		} else if (q('data-tpl-reset')) {
+			const x = find('data-tpl-reset');
+			if (!(await askDialog({ title: t('tplset.title'), body: t('tplset.confirmReset', { name: x.name }), confirm: t('tplset.reset'), danger: true }))) return;
+			await api(`/api/templates/${encodeURIComponent(x.id)}/reset?lang=${LANG}`, { method: 'POST' });
+			toast(t('tplset.resetDone'));
+			await loadTemplates();
+		} else if (q('data-tpl-del')) {
+			const x = find('data-tpl-del');
+			if (!(await askDialog({ title: t('tplset.title'), body: t('tplset.confirmDelete', { name: x.name }), confirm: t('tplset.delete'), danger: true }))) return;
+			await api(`/api/templates/${encodeURIComponent(x.id)}`, { method: 'DELETE' });
+			toast(t('tplset.deleted'));
+			await loadTemplates();
+		}
+	} catch (err) {
+		toast(err.message);
+	}
 });
 function syncDrafter() {
 	const has = !!(board && board.drafter);
@@ -4239,6 +4574,7 @@ $('#btnDraft').addEventListener('click', async () => {
 		if (!f.title.value.trim()) f.title.value = d.title || '';
 		if (!f.goal.value.trim()) f.goal.value = d.goal || text;
 		for (const k of ['dos', 'donts', 'done', 'verify']) if (!f[k].value.trim() && d[k] && d[k].length) f[k].value = d[k].join('\n');
+		for (const k of ['goal', ...TPL_LISTS]) if (f[k].value.trim() && !tplOwned.has(k)) tplTouch(k); // drafted text is the user's
 		if (f.done.value.trim()) $('#doneWarn').hidden = true;
 		msg.textContent = t('newTask.drafted');
 	} catch (err) {
@@ -4289,9 +4625,10 @@ $('#btnNew').addEventListener('click', () => {
 	syncAgent();
 	syncAdv();
 	loadRepos();
+	loadTemplates();
 	$('#describe').focus();
 });
-const newLabels = labelInput($('#newLabels'), { label: t('label.title') });
+const newLabels = labelInput($('#newLabels'), { label: t('label.title'), onChange: (l) => tplTouch('labels', l.length > 0) });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
 	const startNow = e.submitter && e.submitter.value === 'start';
@@ -4315,6 +4652,7 @@ $('#newForm').addEventListener('submit', async (e) => {
 		const card = await api('/api/cards', { method: 'POST', body });
 		e.target.reset();
 		newLabels.set([]);
+		tplForgetChoice();
 		setMode('edit');
 		branchesFor = null;
 		$('#newAdv').open = false;
@@ -4336,6 +4674,7 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 setLang(LANG);
 applyPanel();
 refresh();
+loadTemplates();
 setInterval(refresh, POLL_MS);
 // Phase 3: the board says "changed" after a hook event; refresh at once. EventSource reconnects by itself.
 if (window.EventSource) new EventSource('/api/stream').onmessage = () => refresh();

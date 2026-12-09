@@ -162,84 +162,96 @@
 				<div class="title" data-i18n="settings.title">설정</div>
 				<button class="btn icon" data-close="settings" data-i18n-aria-label="misc.close" aria-label="Close">✕</button>
 			</div>
+			<div class="set-search">
+				<input class="input h10" type="search" id="setSearch" data-i18n-placeholder="settings.search" data-i18n-aria-label="settings.search" placeholder="설정 찾기" aria-label="설정 찾기" autocomplete="off" spellcheck="false" />
+			</div>
 			<div class="panel-body settings">
-				<section>
-					<h3 data-i18n="settings.lang">언어</h3>
-					<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
-						<button type="button" class="seg-btn" data-lang="ko">한국어</button>
-						<button type="button" class="seg-btn" data-lang="en">English</button>
-					</div>
-				</section>
-				<section>
-					<h3 data-i18n="app.title">앱으로 설치</h3>
-					<p class="muted small" id="setAppState"></p>
-					<ul class="clean small" data-i18n-html="app.steps"></ul>
-					<label class="toggle"><input type="checkbox" id="setNotify" /> <span data-i18n="app.notify">검토 항목이 생기면 알림 (제목과 종류만)</span></label>
-					<p class="muted small" data-i18n="app.portNote"></p>
-				</section>
-				<section>
-					<h3 data-i18n="layout.title">화면 배치</h3>
-					<p class="muted small" data-i18n="layout.help"></p>
-					<div class="preset-row" id="setLayout"></div>
-					<div class="row-between">
-						<span class="muted small" id="setCustomInfo"></span>
-						<button type="button" class="btn small" id="setCustomSave" data-i18n="layout.saveCustom">지금 배치를 내 배치로 저장</button>
-					</div>
-				</section>
-				<section>
-					<h3 data-i18n="viewset.title">변경 사항 보기</h3>
-					<label class="toggle"><input type="checkbox" id="setViewChanges" /> <span data-i18n="viewset.changes">변경 사항 창과 드로어 탭</span></label>
-					<label class="toggle"><input type="checkbox" id="setViewNumbers" /> <span data-i18n="viewset.numbers">카드의 +/− 숫자</span></label>
-				</section>
-				<section>
-					<h3 data-i18n="editor.title">에디터</h3>
-					<p class="muted small" data-i18n="editor.help"></p>
-					<input class="input mono h10" id="setEditor" spellcheck="false" autocomplete="off" />
-					<div class="form-error" id="setEditorError"></div>
-					<div class="row-end"><button class="btn primary small" id="setEditorSave" data-i18n="settings.save">저장</button></div>
-				</section>
-				<section>
-					<h3 data-i18n="inv.title">에이전트</h3>
-					<p class="muted small" data-i18n="inv.help"></p>
-					<div id="setAgents"></div>
-					<h4 data-i18n="hook.title">상태 연결</h4>
-					<p class="muted small" data-i18n="hook.help"></p>
-					<div id="setHooks"></div>
-					<h4 data-i18n="mcp.title">메시지 연결</h4>
-					<p class="muted small" data-i18n="mcp.help"></p>
-					<div id="setMcp"></div>
-					<div class="row-end"><button type="button" class="btn small" id="setAgentsFresh" data-i18n="inv.refresh">다시 읽기</button></div>
-				</section>
-				<section>
-					<h3><span data-i18n="wt.title">워크트리</span> <span class="muted small" id="setWtCount"></span></h3>
-					<p class="muted small" data-i18n="wt.help"></p>
-					<div id="setWorktrees"></div>
-					<div class="row-end"><button type="button" class="btn small" id="setWtFresh" data-i18n="inv.refresh">다시 읽기</button></div>
-				</section>
-				<section>
-					<h3 data-i18n="host.title">호스팅 서비스</h3>
-					<p class="muted small" data-i18n="host.help"></p>
-					<div id="setHosts"></div>
-					<div class="row-end"><button type="button" class="btn small" id="setHostsCheck" data-i18n="host.check">로그인 다시 확인</button></div>
-				</section>
-				<section>
-					<h3 data-i18n="settings.roots">저장소 폴더</h3>
-					<p class="muted small" data-i18n="settings.rootsHelp"></p>
-					<textarea class="input mono" id="setRoots" rows="4" spellcheck="false"></textarea>
-					<div class="muted small" id="setAuto"></div>
-					<div class="muted small" id="setEffective"></div>
-					<div class="notice" id="setEnv" hidden data-i18n="settings.envLocked"></div>
-					<div class="form-error" id="setError"></div>
-					<div class="row-end"><button class="btn primary small" id="setSave" data-i18n="settings.save">저장</button></div>
-				</section>
-				<section>
-					<h3 data-i18n="settings.dataDir">보드 데이터 폴더</h3>
-					<div class="mono small" id="setData"></div>
-					<div class="row-between">
-						<span class="muted small" id="setSnap"></span>
-						<button type="button" class="btn small" id="setSnapClear" data-i18n="snap.clear">기준점 비우기</button>
-					</div>
-				</section>
+				<div class="set-nav" id="setNav" role="group" data-i18n-aria-label="settings.groups" aria-label="Groups"></div>
+				<div class="set-main" id="setMain">
+					<section data-group="general" data-sec="lang">
+						<h3 data-i18n="settings.lang">언어</h3>
+						<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
+							<button type="button" class="seg-btn" data-lang="ko">한국어</button>
+							<button type="button" class="seg-btn" data-lang="en">English</button>
+						</div>
+					</section>
+					<section data-group="general" data-sec="layout">
+						<h3 data-i18n="layout.title">화면 배치</h3>
+						<p class="muted small" data-i18n="layout.help"></p>
+						<div class="preset-row" id="setLayout"></div>
+						<div class="row-between">
+							<span class="muted small" id="setCustomInfo"></span>
+							<button type="button" class="btn small" id="setCustomSave" data-i18n="layout.saveCustom">지금 배치를 내 배치로 저장</button>
+						</div>
+					</section>
+					<section data-group="general" data-sec="view">
+						<h3 data-i18n="viewset.title">변경 사항 보기</h3>
+						<label class="toggle"><input type="checkbox" id="setViewChanges" /> <span data-i18n="viewset.changes">변경 사항 창과 드로어 탭</span></label>
+						<label class="toggle"><input type="checkbox" id="setViewNumbers" /> <span data-i18n="viewset.numbers">카드의 +/− 숫자</span></label>
+					</section>
+					<section data-group="general" data-sec="editor">
+						<h3 data-i18n="editor.title">에디터</h3>
+						<p class="muted small" data-i18n="editor.help"></p>
+						<input class="input mono h10" id="setEditor" spellcheck="false" autocomplete="off" />
+						<div class="form-error" id="setEditorError"></div>
+						<div class="row-end"><button class="btn primary small" id="setEditorSave" data-i18n="settings.save">저장</button></div>
+					</section>
+					<section data-group="agents" data-sec="agents">
+						<h3 data-i18n="inv.title">에이전트</h3>
+						<p class="muted small" data-i18n="inv.help"></p>
+						<div id="setAgents"></div>
+						<h4 data-i18n="hook.title">상태 연결</h4>
+						<p class="muted small" data-i18n="hook.help"></p>
+						<div id="setHooks"></div>
+						<h4 data-i18n="mcp.title">메시지 연결</h4>
+						<p class="muted small" data-i18n="mcp.help"></p>
+						<div id="setMcp"></div>
+						<div class="row-end"><button type="button" class="btn small" id="setAgentsFresh" data-i18n="inv.refresh">다시 읽기</button></div>
+					</section>
+					<section data-group="repos" data-sec="roots">
+						<h3 data-i18n="settings.roots">저장소 폴더</h3>
+						<p class="muted small" data-i18n="settings.rootsHelp"></p>
+						<textarea class="input mono" id="setRoots" rows="4" spellcheck="false"></textarea>
+						<div class="muted small" id="setAuto"></div>
+						<div class="muted small" id="setEffective"></div>
+						<div class="notice" id="setEnv" hidden data-i18n="settings.envLocked"></div>
+						<div class="form-error" id="setError"></div>
+						<div class="row-end"><button class="btn primary small" id="setSave" data-i18n="settings.save">저장</button></div>
+					</section>
+					<section data-group="repos" data-sec="worktrees">
+						<h3><span data-i18n="wt.title">워크트리</span> <span class="muted small" id="setWtCount"></span></h3>
+						<p class="muted small" data-i18n="wt.help"></p>
+						<div id="setWorktrees"></div>
+						<div class="row-end"><button type="button" class="btn small" id="setWtFresh" data-i18n="inv.refresh">다시 읽기</button></div>
+					</section>
+					<section data-group="templates" data-sec="templates">
+						<h3 data-i18n="tplset.title">템플릿</h3>
+						<p class="muted small" data-i18n="tplset.help"></p>
+						<div id="setTemplates"></div>
+					</section>
+					<section data-group="app" data-sec="app">
+						<h3 data-i18n="app.title">앱으로 설치</h3>
+						<p class="muted small" id="setAppState"></p>
+						<ul class="clean small" data-i18n-html="app.steps"></ul>
+						<label class="toggle"><input type="checkbox" id="setNotify" /> <span data-i18n="app.notify">검토 항목이 생기면 알림 (제목과 종류만)</span></label>
+						<p class="muted small" data-i18n="app.portNote"></p>
+					</section>
+					<section data-group="app" data-sec="hosting">
+						<h3 data-i18n="host.title">호스팅 서비스</h3>
+						<p class="muted small" data-i18n="host.help"></p>
+						<div id="setHosts"></div>
+						<div class="row-end"><button type="button" class="btn small" id="setHostsCheck" data-i18n="host.check">로그인 다시 확인</button></div>
+					</section>
+					<section data-group="app" data-sec="data">
+						<h3 data-i18n="settings.dataDir">보드 데이터 폴더</h3>
+						<div class="mono small" id="setData"></div>
+						<div class="row-between">
+							<span class="muted small" id="setSnap"></span>
+							<button type="button" class="btn small" id="setSnapClear" data-i18n="snap.clear">기준점 비우기</button>
+						</div>
+					</section>
+					<p class="muted small" id="setNone" hidden data-i18n="settings.noMatch"></p>
+				</div>
 			</div>
 		</aside>
 
@@ -290,15 +302,10 @@
 					</div>
 				</div>
 				<div class="tpl-row">
-					<span class="muted small" data-i18n="newTask.templates" data-i18n-title="newTask.templatesTip" title="비어 있는 칸만 채웁니다">템플릿</span>
-					<div class="chips" id="tplChips">
-						<button type="button" class="chip click" data-tpl="bug" data-i18n="tpl.bug">버그 수정</button>
-						<button type="button" class="chip click" data-tpl="feature" data-i18n="tpl.feature">기능 추가</button>
-						<button type="button" class="chip click" data-tpl="refactor" data-i18n="tpl.refactor">리팩터링</button>
-						<button type="button" class="chip click" data-tpl="investigate" data-i18n="tpl.investigate">조사·검토</button>
-						<button type="button" class="chip click" data-tpl="docs" data-i18n="tpl.docs">문서</button>
-					</div>
+					<span class="muted small" id="tplLabel" data-i18n="newTask.templates" data-i18n-title="newTask.templatesTip" title="">템플릿</span>
+					<div class="chips" id="tplChips" role="radiogroup" aria-labelledby="tplLabel"></div>
 				</div>
+				<div class="muted small tpl-purpose" id="tplPurpose" role="status" hidden></div>
 				<div class="grid2">
 					<label
 						><span data-i18n="newTask.agent">에이전트</span>
@@ -372,6 +379,7 @@
 				</details>
 				<div class="form-error" id="newError"></div>
 				<div class="modal-foot">
+					<button type="button" class="link-btn small save-tpl" id="btnSaveTpl" data-i18n="tpl.saveAs">템플릿으로 저장…</button>
 					<button type="button" class="btn h10" data-close="newModal" data-i18n="misc.cancel">취소</button>
 					<button type="submit" class="btn h10" value="backlog" data-i18n="newTask.backlog">대기열에 추가</button>
 					<button type="submit" class="btn primary h10" value="start" data-i18n="newTask.start">추가하고 바로 시작</button>

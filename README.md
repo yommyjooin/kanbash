@@ -46,6 +46,18 @@ Docker is not used on purpose: the board must run the host `claude` binary with 
 
 ## Settings (⚙ in the top bar)
 
+Settings has two panes. The left list holds the groups. The sections of the chosen group show on the right. The board remembers the last group.
+
+| Group | Sections |
+| --- | --- |
+| General | Language, Layout, Changes view, Editor |
+| Agents | Agents, Connect status, Connect messages |
+| Repositories and worktrees | Repository folders, Worktrees |
+| Templates | Task templates |
+| App and data | Install as app, Hosting, Board data folder |
+
+The search box at the top filters all groups by section title and help text, in both languages. While you search, the right pane shows each matching section with its group name. Esc clears the search. Below 900 px the group list becomes a row above the sections. Arrow keys move between groups. Enter opens one.
+
 | Setting | Effect |
 | --- | --- |
 | Language | Korean or English. Stored per browser. The first visit follows the browser language |
@@ -537,12 +549,30 @@ One drafter serves two buttons. It uses `claude -p --model haiku` with tools off
 
 Review the draft, then save. A new board card sends its spec to the session as the first prompt and asks for `needs input:` / `result:` lines and for an up-to-date plan or todo list in the agent's own tool, so the card can track it.
 
+## Task templates
+
+A template holds: name, purpose, agent, mode, labels, goal, the four lists (Done when, Do, Don't, How to verify), own worktree and base branch. Templates live in the board data (`board.json`), not in a repository.
+
+- The first read seeds five built-in templates in the interface language: Bug fix, Feature, Refactor, Investigate, Docs.
+- Built-in templates can be edited and reset to the default. They cannot be deleted. User templates can be deleted.
+- Settings → Templates lists them, with New template, Edit, Reset and Delete.
+
+| Method | Path | Effect |
+| --- | --- | --- |
+| GET | `/api/templates?lang=ko\|en` | List. The first call seeds the built-ins in `lang` |
+| POST | `/api/templates` | Create. 201 with the template |
+| PUT | `/api/templates/:id` | Replace the fields. 404 for an unknown id |
+| DELETE | `/api/templates/:id` | Delete. 400 `built-in` for a built-in template |
+| POST | `/api/templates/:id/reset?lang=` | Reset a built-in template. 400 `not-built-in` otherwise |
+
+Bad input gives 400 `bad-template`: no name, name over 40 characters, a list over 30 lines, a line over 300 characters, or bad labels.
+
 ## New task form
 
 Top to bottom:
 
 1. **Describe the task**, then "Draft the card". The draft fills empty fields only. Goal takes your text when the draft has none.
-2. **Templates**: Bug fix, Feature, Refactor, Investigate, Docs. A template fills empty fields only, in the interface language. Investigate also sets Mode to Read-only.
+2. **Templates**: None, or one template (radio chips). The purpose of the chosen template shows in one line. A new choice replaces the fields the previous template filled. A field you edited by hand stays. The changed fields flash for 600 ms. None clears the fields a template filled. "Save as template…" in the footer stores the form values as a new template and selects it. See Task templates.
 3. Agent, repository, title, **labels**, goal, then **Done when**, Do, Don't, How to verify. An empty "Done when" shows a warning. Submit again to add the card anyway.
 4. **Mode**: Edit or Read-only, for every agent. Read-only turns off "own worktree". opencode has no read-only mode, so the segment is disabled for it.
 5. **Advanced** (closed by default): Claude permission mode, model, base branch and submodules (both only with an own worktree).

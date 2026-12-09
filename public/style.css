@@ -2771,3 +2771,156 @@ details.adv > summary:focus-visible {
 #drawerMenu .menu-sep {
 	margin: 2px 0;
 }
+
+/* Settings: group list and sections (decision U17) */
+#settings {
+	width: min(860px, 80vw);
+}
+.set-search {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--border);
+}
+.set-search .input {
+	width: 100%;
+}
+.panel-body.settings {
+	display: grid;
+	grid-template-columns: 200px minmax(0, 1fr);
+	gap: 0 16px;
+	overflow: hidden;
+	padding: 0 14px;
+}
+.set-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 12px 0;
+	overflow: auto;
+	align-self: start;
+	max-height: 100%;
+}
+.set-nav-btn {
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg-2);
+	font: inherit;
+	text-align: left;
+	min-height: 32px;
+	padding: 6px 10px;
+	width: 100%;
+	line-height: 1.3;
+	cursor: pointer;
+}
+.set-nav-btn:hover {
+	background: var(--surface-2);
+}
+.set-nav-btn[aria-current='true'] {
+	background: var(--surface-2);
+	color: var(--fg);
+	font-weight: 600;
+}
+.set-nav-btn.dim {
+	opacity: 0.4;
+}
+.set-main {
+	overflow: auto;
+	min-height: 0;
+	padding-right: 2px;
+}
+.set-gname {
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+}
+@media (max-width: 900px) {
+	.panel-body.settings {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
+		gap: 0;
+	}
+	.set-nav {
+		flex-direction: row;
+		overflow: auto hidden;
+		padding: 8px 0;
+		border-bottom: 1px solid var(--border);
+		max-height: none;
+	}
+	.set-nav-btn {
+		flex: none;
+		width: auto;
+		white-space: nowrap;
+	}
+}
+
+/* Templates: the choice row in New task, the list and the editor in Settings (decision U18) */
+.tpl-row .chip.on {
+	background: var(--accent);
+	color: var(--accent-fg);
+}
+.tpl-purpose {
+	margin: -6px 0 10px;
+}
+.save-tpl {
+	margin-right: auto;
+	align-self: center;
+	font-size: 12px;
+}
+.tpl-flash {
+	animation: tplflash 600ms ease-out;
+}
+@keyframes tplflash {
+	from {
+		background-color: var(--working-bg);
+	}
+	to {
+		background-color: var(--surface);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.tpl-flash {
+		animation: none;
+	}
+}
+.tpl-top {
+	margin-bottom: 8px;
+}
+.tpl-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.tpl-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+.tpl-name {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+.tpl-actions {
+	display: flex;
+	gap: 6px;
+	flex: none;
+}
+.ted {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.ted-title {
+	font-weight: 600;
+}
+.ted-foot {
+	gap: 8px;
+}
