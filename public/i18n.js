@@ -1039,7 +1039,7 @@ const I18N = {
 		// Terminal links (TL)
 		'tl.tipMac': '⌘+클릭으로 열기',
 		'tl.tipOther': 'Ctrl+클릭으로 열기',
-		'err.bad-path': '열 수 없는 경로입니다.',
+		'err.bad-path': '경로가 올바르지 않습니다.',
 		'err.no-base': '상대 경로의 기준 폴더를 알 수 없습니다: {path}',
 		'err.no-file': '파일을 찾을 수 없습니다: {path}',
 		'err.editor-opener': '에디터 설정이 파일을 기본 앱으로 엽니다. 설정 → 에디터에서 에디터 명령을 지정하세요.',
@@ -2090,7 +2090,7 @@ const I18N = {
 		// Terminal links (TL)
 		'tl.tipMac': '⌘-click to open',
 		'tl.tipOther': 'Ctrl-click to open',
-		'err.bad-path': 'This path cannot be opened.',
+		'err.bad-path': 'The path is not valid.',
 		'err.no-base': 'No folder to resolve a relative path: {path}',
 		'err.no-file': 'File not found: {path}',
 		'err.editor-opener': 'The editor setting opens files with their default app. Set an editor command in Settings → Editor.',
