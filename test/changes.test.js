@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { repo, git, tmp } = require('./helpers');
+process.env.CLAUDE_BOARD_DIR = tmp('kanbash-changes-'); // baseOf reads the board's settings: never the real ones
 const changes = require('../lib/changes');
 
 test('branchList: local and remote branches; the remote HEAD pointer is not a branch', async () => {
@@ -56,4 +57,16 @@ test('reposOf: the same card answers from memory; a new touched path is seen; mi
 	assert.notEqual(second, first);
 	assert.equal(second.length, 1, 'scratch folders (temp) count only as home');
 	assert.equal(second[0].home, true);
+});
+
+test('defaultBranch: cached per folder, and follows a branch change at once (CR-23)', async () => {
+	const dir = repo({ 'a.txt': 'a\n' });
+	git(dir, 'checkout', '-q', '-b', 'feat');
+	git(dir, 'commit', '-q', '--allow-empty', '-m', 'work');
+	let base = await changes.baseOf(dir, 'branch');
+	assert.deepEqual([base.label, base.rule, base.ahead], ['main', 'local', 1]);
+	assert.equal((await changes.baseOf(dir, 'branch')).label, 'main', 'the second answer is the same');
+	git(dir, 'branch', '-m', 'main', 'release');
+	base = await changes.baseOf(dir, 'branch');
+	assert.deepEqual([base.label, base.rule], ['release', 'guess'], 'a renamed branch shows without waiting');
 });
