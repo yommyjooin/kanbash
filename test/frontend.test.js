@@ -634,3 +634,39 @@ test('small gaps: ? opens the shortcuts; a bad model name marks the model field 
 	assert.match(read('app.js'), /err\.data\.code === 'bad-model'\) markModelError\(err\.message\)/);
 	assert.doesNotMatch(read('../README.md'), /KO \/ EN switch in the top bar|switch with KO \/ EN in the top bar\./);
 });
+
+test('task edit: the dialog starts from the card and sends only what changed (feature U)', () => {
+	const ctx = sandbox('app.js', ['editable', 'cardEditValues', 'editPatch'], {
+		short: (p) => String(p || '').replace('/home/u', '~'),
+		TPL_LISTS: ['dos', 'donts', 'done', 'verify'],
+	});
+	const { editable, cardEditValues, editPatch } = ctx.__fns;
+	const card = {
+		key: 'card:1',
+		kind: 'board',
+		name: 'Fix login',
+		cwd: '/home/u/app',
+		labels: ['web'],
+		spec: { goal: 'G', dos: ['a', 'b'], donts: [], done: ['ok'], verify: [] },
+		options: { agent: 'claude', readOnly: true, permissionMode: 'plan', model: 'haiku', worktree: false, base: null, submodules: true, findRepo: false, templateId: 't1' },
+	};
+	assert.equal(editable(card), true);
+	assert.equal(editable({ ...card, jobId: 'j' }), false);
+	assert.equal(editable({ ...card, hosted: { name: 'h' } }), false);
+	assert.equal(editable({ ...card, kind: 'background' }), false);
+
+	const before = cardEditValues(card);
+	assert.equal(JSON.stringify(before), JSON.stringify({ title: 'Fix login', findRepo: false, cwd: '~/app', agent: 'claude', labels: ['web'], goal: 'G', done: 'ok', dos: 'a\nb', donts: '', verify: '', readOnly: true, worktree: false, base: '', submodules: true, permissionMode: '', model: 'haiku' }), 'the default plan mode shows as "default"');
+	assert.equal(cardEditValues({ ...card, options: { ...card.options, readOnly: false, permissionMode: 'plan' } }).permissionMode, 'plan', 'a chosen mode shows');
+
+	const same = { ...before, dos: 'a \n\nb\n', labels: ['web'] };
+	assert.equal(JSON.stringify(editPatch(before, same)), '{}', 'blank lines and spaces are no change');
+	const changed = editPatch(before, { ...before, title: 'Fix the login', agent: 'codex', labels: ['web', 'auth'], goal: 'G2', readOnly: false, worktree: true, base: 'dev', model: '' });
+	assert.equal(JSON.stringify(changed), JSON.stringify({ title: 'Fix the login', agent: 'codex', labels: ['web', 'auth'], goal: 'G2', readOnly: false, worktree: true, base: 'dev', model: null }));
+	// "Repository unknown" sends no folder; leaving it sends the folder.
+	assert.equal(JSON.stringify(editPatch(before, { ...before, findRepo: true, cwd: '' })), JSON.stringify({ findRepo: true }));
+	const found = { ...before, findRepo: true, cwd: '' };
+	assert.equal(JSON.stringify(editPatch(found, { ...found, findRepo: false, cwd: '~/app' })), JSON.stringify({ findRepo: false, cwd: '~/app' }));
+	// Without a worktree, submodules are not sent.
+	assert.equal(JSON.stringify(editPatch(before, { ...before, submodules: false })), '{}');
+});

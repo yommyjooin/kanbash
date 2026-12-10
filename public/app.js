@@ -1108,7 +1108,7 @@ function cardHtml(c, inPane) {
 	if (c.messages.subagent) comm.push(`↔ ${c.messages.subagent}`);
 	if (c.messages.session) comm.push(t('card.commSession', { n: c.messages.session }));
 	const doing = (c.spec && c.spec.doing) || c.lastPrompt || c.intent;
-	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="Enter I" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
+	return `<div class="card ${c.key === detailKey ? 'selected' : ''} ${c.archived ? 'archived' : ''} ${inPane ? 'open-in-pane' : ''}" data-key="${esc(c.key)}" draggable="true" role="group" tabindex="0" aria-keyshortcuts="${editable(c) ? 'Enter I E' : 'Enter I'}" aria-label="${esc(t('card.aria', { title: c.title || c.name, state: stateText(c) }))}" title="${esc(t('card.tip'))}">
 		<div class="card-top"><div class="card-name">${esc(c.title || c.name)}</div><button class="info" data-info="${esc(c.key)}" title="${esc(t('card.infoTip'))}" aria-label="${esc(t('card.infoTip'))}">ⓘ</button></div>
 		<div class="card-meta">${boardStateChip(c)}${autoChip(c)}${staleChip(c)}${reviewedMark(c)}${kindText ? `<span class="chip">${esc(kindText)}</span>` : ''}${reviewChip}${c.worktree ? `<span class="chip wt" title="${esc(t('card.wtTip', { path: short(c.worktree.path), repo: short(c.repo) }))}">⑂ ${esc(wtText)}</span>` : ''}${c.live === false && c.kind !== 'board' && c.column !== 'done' ? `<span>${esc(t('card.ended'))}</span>` : ''}
 			<span title="${esc(c.cwd)}">${esc(tail2(short(c.cwd)))}</span>${showBranch ? `<span class="mono">${esc(c.branch)}</span>` : ''}</div>
@@ -1153,7 +1153,7 @@ $('#board').addEventListener('click', (e) => {
 	const card = e.target.closest('.card');
 	if (card) openCardPane(card.dataset.key);
 });
-// Keyboard (UX-8): Enter on a focused card opens its terminal, `i` its details.
+// Keyboard (UX-8): Enter on a focused card opens its terminal, `i` its details, `e` edits a task that has not started.
 $('#board').addEventListener('keydown', (e) => {
 	const card = e.target.classList && e.target.classList.contains('card') ? e.target : null;
 	if (!card || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1163,6 +1163,9 @@ $('#board').addEventListener('keydown', (e) => {
 	} else if (e.key === 'i' || e.key === 'I') {
 		e.preventDefault();
 		openDetails(card.dataset.key);
+	} else if ((e.key === 'e' || e.key === 'E') && editable(cardByKey(card.dataset.key))) {
+		e.preventDefault();
+		openTaskEdit(card.dataset.key);
 	}
 });
 $('#board').addEventListener('dragstart', (e) => {
@@ -1223,6 +1226,7 @@ function renderDrawerHead(c) {
 	if (review === 'answer') acts.push(`<button class="btn primary" data-act="answer" title="${esc(t('review.answerTip'))}">${esc(t('review.answer'))}</button>`);
 	else if (review === 'done') acts.push(`<button class="btn primary" data-act="done" title="${esc(t('review.doneTip'))}">✓ ${esc(t('review.done'))}</button>`);
 	else acts.push(`<button class="btn primary" data-act="terminal">${esc(t(notStarted ? 'drawer.start' : 'drawer.openTerminal'))}</button>`);
+	if (notStarted) acts.push(`<button class="btn" data-act="edit" title="${esc(t('edit.tip'))}">${esc(t('edit.button'))}</button>`);
 	if (inReview) acts.push(`<button class="btn" data-act="terminal">${esc(t('drawer.openTerminal'))}</button>`);
 	// Phase 2b: a read-only second opinion from the other agent, with this card's diff.
 	if (c.kind !== 'board' && reviewers().length) acts.push(`<button class="btn" data-act="ask" title="${esc(t('ask.tip'))}">${esc(t('ask.button'))}</button>`);
@@ -1276,7 +1280,7 @@ function drawerMenuHtml(c) {
 	const item = (act, key, tip, danger) => `<button type="button" class="menu-item${danger ? ' danger-text' : ''}" role="menuitem" data-act="${act}"${tip ? ` title="${esc(t(tip))}"` : ''}>${esc(t(key))}</button>`;
 	const results = reviewAction(c) === 'answer' && c.needs.some((n) => n.kind === 'result');
 	const work = [results && item('done', 'review.doneResults', 'review.doneTip'), c.cwd && c.kind !== 'board' && item('editor', 'editor.open', 'editor.tip'), canConverse(c) && item('converse', 'drawer.converse', 'drawer.converseTip')].filter(Boolean);
-	const organise = [item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')];
+	const organise = [editable(c) && item('edit', 'edit.button', 'edit.tip'), item(c.archived ? 'unarchive' : 'archive', c.archived ? 'drawer.unarchive' : 'drawer.archive', 'drawer.archiveTip')].filter(Boolean);
 	const danger = [c.jobId && c.live && c.kind === 'background' && item('stop', 'drawer.stop', null, true), removable(c) && item('remove', 'drawer.remove', 'drawer.removeTip', true)].filter(Boolean);
 	return [['drawer.grpWork', work], ['drawer.grpOrganise', organise], ['drawer.grpDanger', danger]]
 		.filter(([, items]) => items.length)
@@ -1340,6 +1344,7 @@ async function drawerAct(act) {
 		if (act === 'editor') return openEditor(c);
 		if (act === 'done') return markDone(c.key);
 		if (act === 'answer') return openReviewItem(c.key);
+		if (act === 'edit') return openTaskEdit(c.key);
 		if (act === 'ask') {
 			const picks = reviewers();
 			const got = await askDialog({
@@ -1415,6 +1420,9 @@ async function removeSession(c) {
 }
 
 // ---------- modal dialogs: focus trap, Esc and focus return (CR-44) ----------
+// Declared before closeModal, which ends an edit (feature U, below New task).
+let taskEdit = null; // { key, before } while the New task dialog edits a card
+let newDraft = null; // the New task form as it was before the edit
 const modalStack = []; // open modals, the top one last: only the top one takes Tab and Esc
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 /**
@@ -1449,6 +1457,7 @@ function openModal(el, { onEscape, onKey } = {}) {
 }
 function closeModal(el) {
 	el.hidden = true;
+	if (el.id === 'newModal' && taskEdit) endTaskEdit(); // Save, Cancel, ✕ and Esc all end an edit here
 	const at = modalStack.findIndex((m) => m.el === el);
 	if (at < 0) return;
 	const [entry] = modalStack.splice(at, 1);
@@ -2854,6 +2863,7 @@ function renderHelp() {
 		row('j / k', 'help.moveCard'),
 		row('Enter', 'help.openCard'),
 		row('i', 'help.openDetails'),
+		row('e', 'help.editCard'),
 		head('help.session'),
 		row('←', 'help.agentList'),
 		row('Ctrl Z', 'help.detach'),
@@ -5315,6 +5325,14 @@ function syncAgent() {
 }
 $('#newForm').agent.addEventListener('change', syncAgent);
 $('#findRepo').addEventListener('change', syncFindRepo);
+/** An agent whose CLI the board did not find cannot be chosen. */
+function syncAgentChoices() {
+	for (const id of ['codex', ...Object.keys(OBSERVED_UI)]) {
+		const opt = $('#newForm').agent.querySelector(`option[value="${id}"]`);
+		opt.disabled = !(board.clis && board.clis[id]);
+		opt.textContent = opt.disabled ? t('newTask.cliMissing', { agent: agentLabel(id) }) : agentLabel(id);
+	}
+}
 $('#btnNew').addEventListener('click', () => {
 	openModal($('#newModal'));
 	$('#newError').textContent = '';
@@ -5322,11 +5340,7 @@ $('#btnNew').addEventListener('click', () => {
 	doneWarned = false;
 	$('#doneWarn').hidden = true;
 	syncDrafter();
-	for (const id of ['codex', ...Object.keys(OBSERVED_UI)]) {
-		const opt = $('#newForm').agent.querySelector(`option[value="${id}"]`);
-		opt.disabled = !(board.clis && board.clis[id]);
-		opt.textContent = opt.disabled ? t('newTask.cliMissing', { agent: agentLabel(id) }) : agentLabel(id);
-	}
+	syncAgentChoices();
 	syncAgent();
 	syncAdv();
 	loadRepos();
@@ -5336,6 +5350,7 @@ $('#btnNew').addEventListener('click', () => {
 const newLabels = labelInput($('#newLabels'), { label: t('label.title'), onChange: (l) => tplTouch('labels', l.length > 0) });
 $('#newForm').addEventListener('submit', async (e) => {
 	e.preventDefault();
+	if (taskEdit) return saveTaskEdit(e.target);
 	const startNow = e.submitter && e.submitter.value === 'start';
 	const body = Object.fromEntries(new FormData(e.target));
 	body.labels = newLabels.flush();
@@ -5390,6 +5405,181 @@ function markModelError(msg) {
 	f.focus();
 }
 $('#newForm').model.addEventListener('input', () => markModelError(''));
+
+// ---------- Edit a task before it starts (feature U): the New task dialog in an edit mode ----------
+// The New task form keeps what was typed while it is closed; an edit sets that draft aside and puts it back after.
+/** Not started: a board card with no job and no hosted session (the drawer's notStarted). */
+function editable(c) {
+	return !!c && c.kind === 'board' && !c.jobId && !c.hosted;
+}
+/** A card's task fields in the form's own terms (text lists, a ~ folder), so a diff finds only real changes. */
+function cardEditValues(c) {
+	const o = c.options || {};
+	const s = c.spec || {};
+	const agent = o.agent || c.agent || 'claude';
+	const lines = (k) => (s[k] || []).join('\n');
+	return {
+		title: c.title || c.name || '',
+		findRepo: !!o.findRepo,
+		cwd: o.findRepo ? '' : short(c.cwd),
+		agent,
+		labels: c.labels || [],
+		goal: s.goal || '',
+		done: lines('done'),
+		dos: lines('dos'),
+		donts: lines('donts'),
+		verify: lines('verify'),
+		readOnly: !!o.readOnly,
+		worktree: !!o.worktree,
+		base: o.base || '',
+		submodules: o.submodules !== false,
+		// A read-only Claude task got `plan` by default: the form shows that as "default", as it was sent.
+		permissionMode: o.readOnly && agent === 'claude' && o.permissionMode === 'plan' ? '' : o.permissionMode || '',
+		model: o.model || '',
+	};
+}
+/** The edit dialog's fields now, in the terms of cardEditValues. */
+function formEditValues() {
+	const f = $('#newForm');
+	const findRepo = $('#findRepo').checked;
+	const worktree = $('#ownWorktree').checked && !findRepo;
+	return {
+		title: f.title.value.trim(),
+		findRepo,
+		cwd: findRepo ? '' : f.cwd.value.trim(),
+		agent: f.agent.value,
+		labels: newLabels.flush(),
+		goal: f.goal.value,
+		done: f.done.value,
+		dos: f.dos.value,
+		donts: f.donts.value,
+		verify: f.verify.value,
+		readOnly: newMode === 'readonly',
+		worktree,
+		base: worktree ? f.base.value.trim() : '',
+		submodules: $('#newSub').checked,
+		permissionMode: f.agent.value === 'claude' ? f.permissionMode.value : '',
+		model: f.model.value.trim(),
+	};
+}
+/** The PATCH body: only the fields that differ. Lists compare line by line; an emptied model or base clears it. */
+function editPatch(before, after) {
+	const lines = (v) => String(v || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
+	const out = {};
+	for (const k of Object.keys(after)) {
+		const same = Array.isArray(after[k]) ? after[k].join('\n') === (before[k] || []).join('\n') : TPL_LISTS.includes(k) ? lines(after[k]) === lines(before[k]) : after[k] === before[k];
+		if (!same) out[k] = after[k];
+	}
+	if (!after.worktree) delete out.submodules; // only a worktree updates submodules
+	if (after.findRepo) delete out.cwd; // the server picks the folder
+	else if ('findRepo' in out) out.cwd = after.cwd; // leaving "repository unknown" names the folder
+	for (const k of ['model', 'base']) if (k in out && !out[k]) out[k] = null;
+	return out;
+}
+/** Every control of the New task form and its own state, to put back after an edit. */
+function newDraftState() {
+	return {
+		fields: [...$('#newForm').elements].map((el) => [el, el.value, el.checked, el.disabled]),
+		labels: newLabels.get(),
+		mode: newMode,
+		adv: $('#newAdv').open,
+		tpl: { chosen: tplChosen, owned: [...tplOwned], touched: [...tplTouched] },
+		doneWarned,
+	};
+}
+function restoreNewDraft(d) {
+	setMode(d.mode);
+	// syncAgent first: it empties a model name outside the agent's list, and the draft's own name must stay.
+	$('#newForm').agent.value = d.fields.find(([el]) => el.name === 'agent')[1];
+	syncAgent();
+	for (const [el, value, checked, disabled] of d.fields) Object.assign(el, { value, checked, disabled });
+	newLabels.set(d.labels);
+	$('#newAdv').open = d.adv;
+	tplChosen = d.tpl.chosen;
+	tplOwned.clear();
+	tplTouched.clear();
+	for (const k of d.tpl.owned) tplOwned.add(k);
+	for (const k of d.tpl.touched) tplTouched.add(k);
+	doneWarned = d.doneWarned;
+	syncFindRepo();
+	renderTplChips();
+}
+/** The dialog's title, buttons and rows for an edit (on) or a new task (off). */
+function editLook(on) {
+	const name = (el, key) => ((el.dataset.i18n = key), (el.textContent = t(key)));
+	name($('#newTitle'), on ? 'edit.title' : 'newTask.title');
+	const [add, start] = $('#newForm').querySelectorAll('button[type="submit"]');
+	add.hidden = on;
+	name(start, on ? 'edit.save' : 'newTask.start');
+	for (const el of [$('#newForm .describe'), $('#newForm .tpl-row'), $('#btnSaveTpl')]) el.hidden = on;
+}
+function openTaskEdit(key) {
+	const c = cardByKey(key);
+	if (!editable(c) || !$('#newModal').hidden) return;
+	newDraft = newDraftState();
+	taskEdit = { key: c.key, before: cardEditValues(c) };
+	const v = taskEdit.before;
+	const f = $('#newForm');
+	editLook(true);
+	syncAgentChoices();
+	setMode(v.readOnly ? 'readonly' : 'edit');
+	f.agent.value = v.agent;
+	syncAgent();
+	$('#findRepo').checked = v.findRepo;
+	f.cwd.value = v.cwd;
+	f.title.value = v.title;
+	newLabels.set(v.labels);
+	for (const k of ['goal', ...TPL_LISTS]) f[k].value = v[k];
+	$('#ownWorktree').checked = v.worktree;
+	f.base.value = v.base;
+	$('#newSub').checked = v.submodules;
+	f.permissionMode.value = v.permissionMode;
+	f.model.value = v.model; // after syncAgent, which empties a name outside its list
+	syncFindRepo();
+	$('#newAdv').open = !!(v.permissionMode || v.model || v.base || !v.submodules);
+	// The template the card came from is shown, never applied again: the fields already hold what it filled.
+	const tpl = c.options && c.options.templateId && templates.find((x) => x.id === c.options.templateId);
+	$('#tplPurpose').textContent = tpl ? t('edit.template', { name: tpl.name }) : '';
+	$('#tplPurpose').hidden = !tpl;
+	$('#newError').textContent = '';
+	markModelError('');
+	doneWarned = true; // the empty "Done when" warning is for a new task only
+	$('#doneWarn').hidden = true;
+	openModal($('#newModal'));
+	loadRepos();
+	f.title.focus();
+}
+function endTaskEdit() {
+	taskEdit = null;
+	editLook(false);
+	if (newDraft) restoreNewDraft(newDraft);
+	newDraft = null;
+	$('#newError').textContent = '';
+	markModelError('');
+}
+async function saveTaskEdit(form) {
+	const edit = taskEdit;
+	const body = editPatch(edit.before, formEditValues());
+	if (!Object.keys(body).length) return closeModal($('#newModal'));
+	// A second click before the answer would send the edit twice (CR-43).
+	const submits = [...form.querySelectorAll('button[type="submit"]')];
+	for (const b of submits) b.disabled = true;
+	try {
+		const card = await api(`/api/cards/${encodeURIComponent(edit.key)}`, { method: 'PATCH', body });
+		closeModal($('#newModal'));
+		toast(t('edit.saved', { title: card.title }));
+	} catch (err) {
+		const code = err.data && err.data.code;
+		if (code === 'started') {
+			closeModal($('#newModal'));
+			toast(err.message);
+		} else if (code === 'bad-model') markModelError(err.message);
+		else $('#newError').textContent = err.message;
+	} finally {
+		for (const b of submits) b.disabled = false;
+	}
+	refresh();
+}
 
 // A side panel's ✕ returns the focus like Esc does (UX17); a modal's goes through closeModal.
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => (PANEL_BUTTON[b.dataset.close] ? closePanelSide(b.dataset.close) : closeModal($('#' + b.dataset.close)))));

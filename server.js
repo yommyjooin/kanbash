@@ -210,6 +210,7 @@ async function buildBoard() {
 			labels: bc.labels || [],
 			kind: 'board',
 			agent: (bc.options && bc.options.agent) || 'claude',
+			options: bc.options || {}, // the Edit dialog fills its fields from these
 			hosted: unlinked.get(bc.id) || null,
 			column: bc.jobId || (unlinked.has(bc.id) && unlinked.get(bc.id).alive) ? 'working' : unlinked.has(bc.id) ? 'done' : 'backlog',
 			state: bc.jobId || unlinked.has(bc.id) ? 'starting' : 'backlog',
@@ -1171,6 +1172,7 @@ const ctx = {
 	draftTask,
 	draftSpec,
 	askCore,
+	isStarting: (id) => starting.has(id), // CR-08: a board card whose start runs now cannot be edited
 	typeIntoSession,
 	identify,
 	callTool,

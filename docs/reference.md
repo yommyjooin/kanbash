@@ -164,7 +164,7 @@ The row sits under the top bar, in the Board view. The search box stays in the t
 | Clear filters | Shown only while a filter is on. Resets agents, repository and labels |
 | Showing n of m | Cards shown out of all cards on the board |
 
-Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item, `?` the shortcuts. Esc or ✕ on a side panel returns the focus to where it was.
+Board keys (no field or terminal focused): `/` search, `n` New task (the focus starts in the task description), `j` / `k` next or previous card, `r` In Review with the focus on its first item, `?` the shortcuts. On a focused card: Enter opens its terminal, `i` its details, `e` edits a Backlog task that has not started. Esc or ✕ on a side panel returns the focus to where it was.
 
 Several values in one filter match any of them (OR). The filters together all apply (AND). Keys: arrows move, Space toggles a row, Esc closes. The filters apply to the Office view too and are saved in the browser.
 
@@ -660,6 +660,32 @@ Top to bottom:
 | Read-only | `--permission-mode plan`, unless Advanced sets a mode | `--sandbox read-only` | `--mode plan` |
 
 `POST /api/cards` accepts `readOnly` (boolean), `base` (a branch name, else 400 `bad-base`) and `submodules` (boolean). `GET /api/repos/branches?cwd=` lists the local branches of a folder's repository.
+
+## Edit a task before it starts
+
+A Backlog task that has not started can be edited. Not started means a board card with no job, no hosted session, no worktree and no start in progress.
+
+| Where | What |
+| --- | --- |
+| Card drawer | "Edit" next to "Start…" |
+| Card drawer ⋯ | Organise → "Edit" |
+| Board | `e` on the focused card |
+
+The New task dialog opens in an edit mode:
+
+- The title reads "Edit task". The fields hold the card's current values.
+- The template the card came from shows by name. It is not applied again.
+- "Save" sends only the changed fields. Cancel, ✕ and Esc discard the edit.
+- The New task draft stays as it was. An edit never writes into it.
+
+| # | Rule | Answer |
+| --- | --- | --- |
+| 1 | PATCH checks a field with the same rules as `POST /api/cards` | 400, the same code as POST |
+| 2 | A card that has started cannot change | 409 `started` |
+| 3 | The check and the write run in one step: a start sees the card before the edit or after it, never half of it | — |
+| 4 | A `plan` mode that a read-only Claude task got by default follows a new read-only setting. A chosen mode stays | — |
+
+`PATCH /api/cards/:key` takes any of `title`, `cwd`, `findRepo`, `labels`, `agent`, `model`, `readOnly`, `permissionMode`, `worktree`, `base`, `submodules`, `templateId`, `goal`, `dos`, `donts`, `done`, `verify`. `null` or `""` clears `model` and `base`. It answers 200 with the card, 404 for an unknown card.
 
 ## Review checklist
 
