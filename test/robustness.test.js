@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const WebSocket = require('ws');
 const signin = require('../lib/signin');
+const { BODY_MAX } = require('../lib/http');
 const { repo, tmp, startBoard, request } = require('./helpers');
 
 const skip = process.platform === 'win32' && 'the stand-in CLIs are #! scripts';
@@ -66,8 +67,9 @@ test('http: a bad Host or URL, big bodies, aborted bodies and bad % escapes neve
 	// A path the URL parser refuses, with a good Host: 400.
 	assert.match(await raw(b.port, `GET //[ HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\n\r\n`), /^HTTP\/1\.1 400/);
 
-	// A body over 1 MB: 413, and the connection closes.
-	const big = JSON.stringify({ title: 'x'.repeat(1.5e6), cwd: '/' });
+	// A body over 1 MB: 413, and the connection closes. One byte over: an unread byte makes the close a reset that can drop the 413.
+	const big = JSON.stringify({ title: 'x'.repeat(BODY_MAX + 1 - JSON.stringify({ title: '', cwd: '/' }).length), cwd: '/' });
+	assert.equal(Buffer.byteLength(big), BODY_MAX + 1);
 	const r413 = await raw(b.port, `POST /api/cards HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nX-Kanbash-Key: ${b.key}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(big)}\r\n\r\n${big}`);
 	assert.match(r413, /^HTTP\/1\.1 413/);
 	assert.match(r413, /too-large/);
