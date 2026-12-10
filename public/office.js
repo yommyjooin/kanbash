@@ -24,7 +24,6 @@ const Office = (() => {
 	const PERCH_MS = 3000; // the parrot lands after the user stands still this long
 	const mm = (q) => (window.matchMedia ? window.matchMedia(q) : { matches: false, addEventListener() {} });
 	const reduce = mm('(prefers-reduced-motion: reduce)');
-	const darkMq = mm('(prefers-color-scheme: dark)');
 
 	let wrap = null;
 	let canvas = null;
@@ -75,6 +74,7 @@ const Office = (() => {
 		const v = (n) => (cs.getPropertyValue(n) || '').trim();
 		const o = (n) => v('--office-' + n);
 		colors = {
+			dark: isDark(), // read with the tokens, so the evening details switch with them (UX25)
 			bg: v('--bg'),
 			surface: v('--surface'),
 			surface2: v('--surface-2'),
@@ -617,7 +617,7 @@ const Office = (() => {
 			}
 		}
 		// Pools of lamp light; stronger in the evening (dark mode).
-		const glow = darkMq.matches ? 4.5 : 3;
+		const glow = colors.dark ? 4.5 : 3;
 		for (const it of world.items) {
 			if (it.kind !== 'lamp') continue;
 			const cx = (it.x + 0.5) * T;
@@ -646,7 +646,7 @@ const Office = (() => {
 				fillRR(px, y + T * 0.6, 3 * T, T * 1.05, 3, colors.window, colors.wallTop);
 				ctx.fillStyle = colors.wallTop;
 				ctx.fillRect(px + 1.5 * T - 1, y + T * 0.6, 2, T * 1.05);
-				if (darkMq.matches) {
+				if (colors.dark) {
 					for (let k = 0; k < 4; k++) {
 						const h = WD.hash(wx * 7 + k);
 						circle(px + 6 + (h % (3 * T - 12)), y + T * 0.75 + ((h >> 8) % Math.round(T * 0.8)), 1.2, colors.lamp);
@@ -1964,7 +1964,8 @@ const Office = (() => {
 		else window.addEventListener('resize', () => shown && (resize(), update(visibleCards())));
 		document.addEventListener('visibilitychange', kick);
 		reduce.addEventListener('change', () => shown && update(visibleCards()));
-		darkMq.addEventListener('change', () => shown && update(visibleCards()));
+		// UX25: the Theme setting or the OS theme changed; update() reads the tokens again.
+		window.addEventListener('themechange', () => shown && update(visibleCards()));
 	}
 
 	/** Shows or hides the office; the board columns hide while it shows. The player starts at the user's desk. */

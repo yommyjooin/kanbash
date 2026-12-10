@@ -11,6 +11,8 @@
 		<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
 		<link rel="stylesheet" href="/vendor/xterm.css" />
 		<link rel="stylesheet" href="/style.css" />
+		<!-- UX25: sets the chosen theme before the first paint; it waits for style.css, so no flash of the wrong theme -->
+		<script src="/theme.js"></script>
 	</head>
 	<body>
 		<header class="topbar">
@@ -42,6 +44,11 @@
 					<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
 						<button type="button" class="seg-btn" data-lang="ko" title="한국어">KO</button>
 						<button type="button" class="seg-btn" data-lang="en" title="English">EN</button>
+					</div>
+					<div class="seg" role="group" data-i18n-aria-label="settings.theme" aria-label="테마">
+						<button type="button" class="seg-btn" data-theme-choice="system" data-i18n="theme.system">시스템</button>
+						<button type="button" class="seg-btn" data-theme-choice="light" data-i18n="theme.light">라이트</button>
+						<button type="button" class="seg-btn" data-theme-choice="dark" data-i18n="theme.dark">다크</button>
 					</div>
 				</div>
 			</div>
@@ -180,6 +187,15 @@
 						<div class="seg" role="group" data-i18n-aria-label="lang.label" aria-label="Language">
 							<button type="button" class="seg-btn" data-lang="ko">한국어</button>
 							<button type="button" class="seg-btn" data-lang="en">English</button>
+						</div>
+					</section>
+					<section data-group="general" data-sec="theme">
+						<h3 data-i18n="settings.theme">테마</h3>
+						<p class="muted small" data-i18n="theme.help"></p>
+						<div class="seg" role="group" data-i18n-aria-label="settings.theme" aria-label="테마">
+							<button type="button" class="seg-btn" data-theme-choice="system" data-i18n="theme.system">시스템</button>
+							<button type="button" class="seg-btn" data-theme-choice="light" data-i18n="theme.light">라이트</button>
+							<button type="button" class="seg-btn" data-theme-choice="dark" data-i18n="theme.dark">다크</button>
 						</div>
 					</section>
 					<section data-group="general" data-sec="layout">

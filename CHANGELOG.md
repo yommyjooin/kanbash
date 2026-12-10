@@ -29,6 +29,7 @@ All notable changes to Kanbash. The format follows [Keep a Changelog](https://ke
 - Claude's trust question for a new repository is answered in the task's pane ("Trust here and start").
 - **Terminal links.** ⌘-click or Ctrl-click a link or file path in a pane: web addresses open in a tab, files and folders only in your editor (never with the OS default app), with `file:line` for VS Code, Cursor, Windsurf, Zed and Sublime Text. Security rule 19.
 - **Edit a task before it starts.** A Backlog task that has not started opens in the New task dialog to edit (drawer "Edit", ⋯ → Edit, or `e`). `PATCH /api/cards/:key` checks fields with the same rules as `POST /api/cards` and answers 409 `started` once the task has started.
+- **Theme setting.** System, Light or Dark in Settings → General and the ⋯ menu, stored per browser. It applies at once, also to the office and open terminals, with no flash on load.
 - **Give a pet to a session** in the office, and take it back.
 - **In Review items in three types** (question, permission, result) with one set of actions; an Answer button on the card and in the drawer; "Close unanswered" for questions; a key `r` for the In Review panel and `/`, `n`, `j`, `k`, `?` board keys.
 

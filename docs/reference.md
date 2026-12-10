@@ -65,12 +65,14 @@ Settings has two panes. The left list holds the groups. The sections of the chos
 
 | Group | Sections |
 | --- | --- |
-| General | Language, Layout, Changes view, Editor |
+| General | Language, Theme, Layout, Changes view, Editor |
 | Agents | Agents, Connect status, Connect messages |
 | Repositories and worktrees | Repository folders, Worktrees, Repository commands |
 | Templates | Task templates |
 | Automations | The on/off switch, allowed commands, last runs |
 | App and data | Install as app, Hosting, Board data folder |
+
+**Theme**: System, Light or Dark, also in the top bar's ⋯ menu. The choice is stored per browser. System (the default) follows the OS setting. A change applies at once, also to the office and open terminals.
 
 The search box at the top filters all groups by section title and help text, in both languages. While you search, the right pane shows each matching section with its group name. Esc clears the search. Below 900 px the group list becomes a row above the sections. Arrow keys move between groups. Enter opens one.
 

@@ -98,8 +98,70 @@
 	color: var(--fg);
 	background: var(--bg);
 }
+/* Dark tokens (UX25): the Dark setting, or System on a dark OS. CSS cannot join a selector and a media query with OR,
+   so the token list appears twice; test/frontend.test.js keeps the two copies equal. */
+:root[data-theme='dark'] {
+	--bg: #111113;
+	--surface: #19191c;
+	--surface-2: #222226;
+	--border: #2e2e33;
+	--fg: #ececee;
+	--fg-2: #b4b4bb;
+	--fg-3: #8e8e97;
+	--accent: #ececee;
+	--accent-fg: #111113;
+	--working-bg: #16223d;
+	--working: #7aa2ff;
+	--needs-bg: #33260f;
+	--needs: #f2b25c;
+	--done-bg: #13281b;
+	--done: #6fcf8f;
+	--failed-bg: #351616;
+	--failed: #ff8a8a;
+	--agent-claude: #fb923c;
+	--agent-codex: #2dd4bf;
+	--agent-opencode: #a78bfa;
+	--agent-antigravity: #f472b6;
+	--office-floor: #1f1c19;
+	--office-floor-line: #262220;
+	--office-wall: #2e2a26;
+	--office-wall-top: #3e3832;
+	--office-window: #1b2540;
+	--office-carpet-0: #1e2533;
+	--office-carpet-1: #1f2a21;
+	--office-carpet-2: #2d241b;
+	--office-carpet-3: #272030;
+	--office-lounge: #2b221b;
+	--office-coffee: #262320;
+	--office-reception: #2b2620;
+	--office-wood: #7a5a3d;
+	--office-wood-edge: #5c432d;
+	--office-desk: #36322d;
+	--office-desk-edge: #27241f;
+	--office-chair: #4b5563;
+	--office-sofa: #4a5a6e;
+	--office-sofa-edge: #374452;
+	--office-plant: #4a8a59;
+	--office-plant-dark: #33683f;
+	--office-pot: #8a4f36;
+	--office-lamp: #ffd98a;
+	--office-lamp-glow: rgba(255, 186, 90, 0.17);
+	--office-screen: #18181b;
+	--office-paper: #e8e2d4;
+	--office-note: #e3c25a;
+	--office-whiteboard: #dcdad4;
+	--office-shadow: rgba(0, 0, 0, 0.38);
+	--office-pants: #5b5650;
+	--office-eye: #18181b;
+	--office-meeting: #1c2529;
+	--office-parrot: #3b8c51;
+	--office-parrot-wing: #2b6ea6;
+	--office-beak: #d8921a;
+	--office-dino-belly: #d8ccb0;
+	--edge-shadow: rgba(0, 0, 0, 0.5);
+}
 @media (prefers-color-scheme: dark) {
-	:root {
+	:root:not([data-theme='light']) {
 		--bg: #111113;
 		--surface: #19191c;
 		--surface-2: #222226;

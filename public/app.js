@@ -2746,6 +2746,10 @@ $('#layoutRoot').addEventListener('drop', (e) => {
 });
 
 // ---------- xterm per pane ----------
+/** xterm colours from the --term-* tokens, read again on each theme change (UX25). */
+function termTheme() {
+	return { background: getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim() || '#0f0f10' };
+}
 function ensureTerm(p) {
 	if (p.term) return;
 	const term = new Terminal({
@@ -2754,7 +2758,7 @@ function ensureTerm(p) {
 		cursorBlink: true,
 		allowProposedApi: true,
 		scrollback: 8000,
-		theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim() || '#0f0f10' },
+		theme: termTheme(),
 	});
 	const fit = new FitAddon.FitAddon();
 	term.loadAddon(fit);
@@ -4554,6 +4558,12 @@ $('#setSave').addEventListener('click', async () => {
 document.addEventListener('click', (e) => {
 	const b = e.target.closest('[data-lang]');
 	if (b) setLang(b.dataset.lang);
+	const th = e.target.closest('[data-theme-choice]');
+	if (th) setTheme(th.dataset.themeChoice);
+});
+// UX25: CSS tokens switch by themselves; open terminals take their colours from the tokens again.
+window.addEventListener('themechange', () => {
+	for (const p of panes.values()) if (p.term) p.term.options.theme = termTheme();
 });
 // Re-render everything built in JS; static markup is handled by applyI18n in i18n.js.
 window.addEventListener('langchange', () => {
@@ -5585,6 +5595,7 @@ async function saveTaskEdit(form) {
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => (PANEL_BUTTON[b.dataset.close] ? closePanelSide(b.dataset.close) : closeModal($('#' + b.dataset.close)))));
 
 setLang(LANG);
+applyTheme();
 applyPanel();
 refresh();
 loadTemplates();

@@ -670,3 +670,92 @@ test('task edit: the dialog starts from the card and sends only what changed (fe
 	// Without a worktree, submodules are not sent.
 	assert.equal(JSON.stringify(editPatch(before, { ...before, submodules: false })), '{}');
 });
+
+test('theme: the setting maps to data-theme; isDark honours the setting and the OS (UX25)', () => {
+	const stored = { value: null };
+	const globals = { THEMES: ['system', 'light', 'dark'], darkOs: { matches: false }, localStorage: { getItem: () => stored.value } };
+	const { themeSetting, themeAttr, isDark } = sandbox('theme.js', ['themeSetting', 'themeAttr', 'isDark'], globals).__fns;
+	for (const [v, want] of [[null, 'system'], ['light', 'light'], ['dark', 'dark'], ['system', 'system'], ['purple', 'system']]) {
+		stored.value = v;
+		assert.equal(themeSetting(), want, `cb_theme ${v}`);
+	}
+	assert.equal(themeAttr('system'), null, 'System sets no data-theme: the OS decides');
+	assert.equal(themeAttr('light'), 'light');
+	assert.equal(themeAttr('dark'), 'dark');
+	for (const [setting, os, want] of [
+		['system', false, false],
+		['system', true, true],
+		['light', false, false],
+		['light', true, false],
+		['dark', false, true],
+		['dark', true, true],
+	])
+		assert.equal(isDark(setting, os), want, `${setting} on a ${os ? 'dark' : 'light'} OS`);
+	stored.value = 'dark';
+	assert.equal(isDark(), true, 'no arguments: the stored setting and the OS now');
+	stored.value = null;
+	globals.darkOs.matches = true;
+	assert.equal(isDark(), true);
+});
+
+test('theme: applyTheme sets data-theme, the browser bar colour and the pressed button (UX25)', () => {
+	const attrs = {};
+	const root = { setAttribute: (k, v) => (attrs[k] = v), removeAttribute: (k) => delete attrs[k] };
+	const node = (extra = {}) => {
+		const n = { ...extra, setAttribute: (k, v) => (n[k] = v) };
+		return n;
+	};
+	const metas = [node(), node()];
+	const btns = ['system', 'light', 'dark'].map((c) => node({ dataset: { themeChoice: c } }));
+	const stored = { value: 'dark' };
+	const { applyTheme } = sandbox('theme.js', ['themeSetting', 'themeAttr', 'applyTheme'], {
+		THEMES: ['system', 'light', 'dark'],
+		localStorage: { getItem: () => stored.value },
+		document: { documentElement: root, querySelectorAll: (s) => (s.startsWith('meta') ? metas : btns) },
+		getComputedStyle: () => ({ getPropertyValue: () => (attrs['data-theme'] === 'dark' ? ' #111113' : ' #f6f6f5') }),
+	}).__fns;
+	applyTheme();
+	assert.equal(attrs['data-theme'], 'dark');
+	assert.deepEqual(metas.map((m) => m.content), ['#111113', '#111113'], 'both theme-color tags take the page colour');
+	assert.deepEqual(btns.map((b) => b['aria-pressed']), ['false', 'false', 'true']);
+	stored.value = 'system';
+	applyTheme();
+	assert.equal('data-theme' in attrs, false, 'System removes the attribute');
+	assert.deepEqual(btns.map((b) => b['aria-pressed']), ['true', 'false', 'false']);
+});
+
+test('theme: style.css applies the dark tokens under data-theme="dark" and under a dark OS unless Light is set (UX25)', () => {
+	const css = read('style.css').replace(/\/\*[\s\S]*?\*\//g, '');
+	const tokens = (re) => {
+		const m = css.match(re);
+		assert.ok(m, String(re));
+		return m[1]
+			.split(';')
+			.map((d) => d.trim())
+			.filter(Boolean);
+	};
+	const explicit = tokens(/\n:root\[data-theme='dark'\] \{([^}]*)\}/);
+	const os = tokens(/@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme='light'\]\) \{([^}]*)\}\s*\}/);
+	assert.deepEqual(os, explicit, 'the two copies of the dark tokens stay equal');
+	assert.ok(explicit.includes('--bg: #111113') && explicit.includes('--edge-shadow: rgba(0, 0, 0, 0.5)'));
+	assert.equal(css.match(/prefers-color-scheme: dark/g).length, 1, 'one OS rule only');
+});
+
+test('theme: loaded before the first paint; Settings and ⋯ offer System, Light and Dark; everything redraws on change (UX25)', () => {
+	const html = read('index.html');
+	const head = html.slice(0, html.indexOf('</head>'));
+	assert.ok(head.indexOf('<script src="/theme.js">') > head.indexOf('href="/style.css"'), 'theme.js runs in <head>, after style.css');
+	const choices = html.match(/data-theme-choice="(system|light|dark)"/g);
+	assert.equal(choices.length, 6, 'three choices in Settings → General and three in ⋯');
+	assert.match(html, /<section data-group="general" data-sec="theme">/);
+	const { I18N } = i18nFns('en');
+	for (const k of ['settings.theme', 'theme.system', 'theme.light', 'theme.dark', 'theme.help']) assert.ok(I18N.ko[k] && I18N.en[k], k);
+	assert.equal(I18N.ko['theme.dark'], '다크');
+	const office = read('office.js');
+	assert.doesNotMatch(office, /prefers-color-scheme/, 'the office reads isDark(), which honours the setting');
+	assert.match(office, /dark: isDark\(\)/);
+	assert.match(office, /addEventListener\('themechange', \(\) => shown && update\(visibleCards\(\)\)\)/);
+	assert.match(read('app.js'), /addEventListener\('themechange', \(\) => \{\s*for \(const p of panes\.values\(\)\) if \(p\.term\) p\.term\.options\.theme = termTheme\(\);/);
+	assert.match(read('../lib/routes/static.js'), /'\/theme\.js'/);
+	assert.match(read('../docs/reference.md'), /\*\*Theme\*\*: System, Light or Dark/);
+});
