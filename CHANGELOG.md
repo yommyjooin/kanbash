@@ -44,6 +44,7 @@ All notable changes to Kanbash. The format follows [Keep a Changelog](https://ke
 - The background service code moved to `lib/service.js`; `scripts/service.js` is a thin wrapper.
 - `KANBASH_OPENCODE`, `KANBASH_AGY`, `KANBASH_EXTRA_PATH` and `KANBASH_TMUX` join the settings; like the others, the `CLAUDE_BOARD_*` names still work.
 - CI runs macOS on Node 22 only.
+- A sign-in key or code made just before the clock steps back (time sync) is no longer refused: the expiry check allows 60 s of skew.
 
 ## [0.2.0] - 2026-12-08
 

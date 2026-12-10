@@ -186,3 +186,12 @@ test('service install text holds a one-time link, never the token (review F1)', 
 	assert.doesNotMatch(out, new RegExp(token));
 	assert.match(out, /\/\?c=/);
 });
+
+test('signin: a clock that steps back a little still takes a key or code just made (time sync)', () => {
+	const token = 'b'.repeat(48);
+	const t0 = Date.now();
+	assert.ok(signin.checkKey(token, signin.mintKey(token, t0), t0 - 5));
+	assert.ok(signin.checkKey(token, signin.mintKey(token, t0), t0 - 50000));
+	assert.equal(signin.checkKey(token, signin.mintKey(token, t0 + 5 * 60000), t0), false, 'a key from the far future is still refused');
+	assert.ok(signin.takeCode(token, signin.mintCode(token, t0, signin.LINK_TTL_MS), new Map(), t0 - 5));
+});
